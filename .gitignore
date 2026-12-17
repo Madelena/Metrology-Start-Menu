@@ -1,0 +1,4 @@
+# Build output lives in %TEMP%; nothing generated belongs here.
+*.dll
+*.log
+.vs/

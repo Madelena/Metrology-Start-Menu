@@ -1,0 +1,99 @@
+# Metrology Start Menu
+
+A Windhawk mod (`metrology-start-menu.wh.cpp`, one file) that hides the
+Windows 11 Start menu's content and builds a Windows 10 style Start in its
+place, inside `StartMenuExperienceHost.exe`: a left rail, an All apps list,
+tile groups in columns with four tile sizes, drag and drop, live tiles fed by
+the Windows notification database, and RSS tiles. The original design is in
+`_docs/plan.md`; its status note says which parts were superseded.
+
+The comment conventions in the user's global CLAUDE.md apply to every file
+here, including the PowerShell scripts.
+
+## Build, deploy, verify
+
+```powershell
+.\scripts\deploy.ps1 -BuildOnly   # compile only, prints warnings and errors
+.\scripts\deploy.ps1              # compile and install, no admin prompt
+```
+
+VS Code has the same as tasks: Build mod, Deploy mod (default build task),
+Tail mod log.
+
+- Deploy needs the `MetrologyStartMenu-Deploy` scheduled task, created once by
+  `scripts\setup-dev-deploy.ps1` (one admin prompt). It runs a copy of
+  `scripts\install.ps1` kept in admin-only `C:\ProgramData\MetrologyStartMenu`.
+  **After editing `install.ps1`, rerun the setup script**, or the task keeps
+  running the old copy.
+- `install.ps1` pins the mod id, `Include` and `Architecture` instead of
+  reading them from the staged source, because the staging folder is
+  user-writable. Changing `@include` in the mod header therefore does nothing
+  until `install.ps1` changes too. Keep it that way: it is what stops a deploy
+  from injecting into elevated processes.
+- Installing restarts Windhawk, which restarts Start. The mod re-injects every
+  2s, so Start shows the mod within a few seconds.
+- Verify after a deploy:
+  - `(Get-ItemProperty HKLM:\SOFTWARE\Windhawk\Engine\Mods\metrology-start-menu).Version`
+  - `(Get-Process StartMenuExperienceHost).Modules | ? ModuleName -like 'metrology*'`
+  - `Get-Content $env:TEMP\metrology-start-menu.log -Tail 20`. The mod writes
+    its own log because Wh_Log output is lost unless Windhawk's log viewer is
+    open.
+- The user's layout is `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.
+
+## Facts about Start that the code depends on
+
+Found by experiment on Windows 11 build 26300. Recheck them after a Windows
+update breaks something.
+
+- **Start is not sandboxed.** `StartMenuExperienceHost` is not an AppContainer
+  process. It reads `%LOCALAPPDATA%\Microsoft\Windows\Notifications\wpndatabase.db`
+  (through Windows' own `winsqlite3.dll`) and reaches the network directly, so
+  no helper process is needed. The plan's explorer.exe provider was dropped
+  for this reason.
+- **Anchor:** `Window::Current().Content()` is `StartMenu.StartBlendedFlexFrame`,
+  and the mod uses its `Grid#FrameRoot`. FrameRoot's children are
+  `Grid#AnimationRoot` and `Button#CloseStartAccessibleButton`. The mod
+  collapses them and appends `Win10StartTilesRoot`. Start has no XAML
+  backdrop layer of its own to reuse.
+- **Thread access:** the UI thread is reached with a one-shot `WH_CALLWNDPROC`
+  hook on Start's `Windows.UI.Core.CoreWindow` (the Start Menu Groups mod's
+  pattern).
+- **Notification database:** the types are `badge`, `tile`, `toast` and
+  `toastCondensed`, and `toastCondensed` payloads are empty. Apps keep their
+  last 20 toasts. `ExpiryTime` 0 means never expires. Join `HandlerId` to
+  `NotificationHandler.RecordId` to get the AUMID.
+
+## XAML traps already hit
+
+- **AcrylicBrush:** a `HostBackdrop` AcrylicBrush turns solid whenever Start
+  loses focus, which happens on every launch and every drag. The backdrop is
+  therefore a composition `CreateHostBackdropBrush` visual with a tint layer
+  over it (`BuildBackdrop`).
+- **PlaneProjection:** XAML hit-tests through a PlaneProjection, so tilting a
+  pressed tile with one starts phantom drags. The tilt sets the composition
+  visual's `TransformMatrix` instead (`AddTilt`).
+- **Matrix helpers:** the MinGW `Foundation.Numerics` headers declare
+  `make_float4x4_rotation_x/y` and `make_float4x4_scale` but do not define
+  them, so linking fails. Build those matrices by hand.
+- **Window::Activated:** it also fires on clicks inside Start. The entrance
+  animation plays only after more than 1s out of focus.
+- **Popups:** Flyouts and other popups are clipped at Start's frame edge, so
+  inline UI is used instead, like the RSS URL bar.
+- **Rebuilding during a drag:** rebuilding tiles mid-drag destroys the drag
+  source, and the drag never ends. `Commit` defers `RenderTiles` until
+  `FinishDrag`.
+- **Compile errors that were missing headers or libraries:**
+
+  | Error | Fix |
+  | --- | --- |
+  | "deduced return type" on `begin` | include `winrt/Windows.Foundation.Collections.h` |
+  | "deduced return type" on `Position` | include `winrt/Windows.UI.Input.h` |
+  | undefined `FOLDERID_*` | link `-luuid` |
+
+## Known gaps
+
+- Tile images with `ms-appx:` or `ms-appdata:` sources are not resolved.
+  Only `http(s)` and `file` images render.
+- There is no touch dragging.
+- Settings live only in the right-click menus. There are no Windhawk mod
+  settings.

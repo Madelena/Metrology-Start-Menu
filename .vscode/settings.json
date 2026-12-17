@@ -1,0 +1,8 @@
+{
+  "clangd.path": "C:\\Program Files\\Windhawk\\Compiler\\bin\\clangd.exe",
+  "clangd.arguments": ["--header-insertion=never"],
+  "files.associations": { "*.wh.cpp": "cpp" },
+  "C_Cpp.intelliSenseEngine": "disabled",
+  "files.eol": "\n",
+  "editor.rulers": [80]
+}
