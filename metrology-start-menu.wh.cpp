@@ -2116,9 +2116,11 @@ UIElement BuildTileArea() {
     area.Children().Append(bar);
 
     xc::ScrollViewer scroll;
-    scroll.Padding(ThicknessHelper::FromLengths(24, 16, 0, 16));
     g_tileColumns = xc::StackPanel();
     g_tileColumns.Orientation(xc::Orientation::Horizontal);
+    // A margin on the content rather than ScrollViewer.Padding, which insets
+    // the clip and left a band where scrolled tiles vanished short of the frame.
+    g_tileColumns.Margin(ThicknessHelper::FromLengths(24, 16, 0, 16));
     scroll.Content(g_tileColumns);
     xc::Grid::SetRow(scroll, 1);
     area.Children().Append(scroll);
