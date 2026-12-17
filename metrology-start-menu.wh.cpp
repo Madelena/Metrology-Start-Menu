@@ -665,10 +665,11 @@ bool ReadNotifications(std::map<std::wstring, AppLive>& out) {
 
     void* db = nullptr;
     void* stmt = nullptr;
-    constexpr int kReadOnly = 0x1, kRow = 100;
+    constexpr int kReadOnly = 0x1, kRow = 100, kDone = 101;
     bool ok = open(path.c_str(), &db, kReadOnly, nullptr) == 0 &&
               prepare(db, sql.c_str(), -1, &stmt, nullptr) == 0;
-    while (ok && step(stmt) == kRow) {
+    int rc = 0;
+    while (ok && (rc = step(stmt)) == kRow) {
         auto col = [&](int i) {
             auto p = (const char*)text(stmt, i);
             return p ? winrt::to_hstring(p) : winrt::hstring();
@@ -691,8 +692,12 @@ bool ReadNotifications(std::map<std::wstring, AppLive>& out) {
             // A payload the XML parser rejects is skipped, not fatal.
         }
     }
+    // A step that stops short, such as on a busy database, is a partial read.
+    if (ok && rc != kDone) {
+        ok = false;
+    }
     if (!ok) {
-        Log(L"[live] database query failed");
+        Log(L"[live] database query failed (step %d)", rc);
     }
     if (stmt) finalize(stmt);
     if (db) close(db);
@@ -814,11 +819,15 @@ Feed FetchFeed(std::wstring const& url) {
 
 
 // LIVE DATA POLLER
-// Polls notifications and due feeds once, and hands a snapshot to the UI
-// thread when anything changed since the last poll.
+// Polls notifications and due feeds once, keeping the last data for any read
+// that fails, and hands a snapshot to the UI thread when anything changed.
 void PollLiveData(LiveSnapshot& last, std::string& lastSignature) {
     auto snap = std::make_shared<LiveSnapshot>();
-    ReadNotifications(snap->apps);
+    // An empty snapshot would turn every live tile static until the next poll.
+    if (!ReadNotifications(snap->apps)) {
+        snap->apps = last.apps;
+        Log(L"[live] keeping the last %zu apps' live data", snap->apps.size());
+    }
 
     std::vector<std::wstring> urls;
     {
@@ -829,7 +838,16 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature) {
         auto it = last.feeds.find(url);
         bool due = it == last.feeds.end() ||
                    GetTickCount64() - it->second.fetched > kFeedRefreshMs;
-        snap->feeds[url] = due ? FetchFeed(url) : it->second;
+        Feed feed = due ? FetchFeed(url) : it->second;
+        // A failed refresh keeps the old headlines until the next one is due.
+        if (due && feed.items.empty() && it != last.feeds.end() &&
+            !it->second.items.empty()) {
+            Log(L"[live] %s: refresh failed, keeping %zu old items", url.c_str(),
+                it->second.items.size());
+            feed.title = it->second.title;
+            feed.items = it->second.items;
+        }
+        snap->feeds[url] = std::move(feed);
     }
 
     // A cheap fingerprint, so an unchanged poll does not redraw the tiles.
@@ -1337,6 +1355,8 @@ struct FlipState {
     int current = 0;
     double height = 0;
     ULONGLONG next = 0;
+    ULONGLONG flippedAt = 0;     // tick when sb began, to spot a frozen slide
+    xa::Storyboard sb{nullptr};  // the last flip's slide, stopped by the next
 };
 
 LiveSnapshot g_live;
@@ -1353,8 +1373,15 @@ void ApplyPendingLive() {
         snap.swap(g_pendingLive);
     }
     if (snap) {
+        Log(L"[live] new snapshot: %zu apps, %zu feeds; redrawing tiles",
+            snap->apps.size(), snap->feeds.size());
         g_live = std::move(*snap);
-        RenderTiles();
+        // Rebuilding mid-drag destroys the drag source; FinishDrag redraws.
+        if (g_dragActive) {
+            g_renderPending = true;
+        } else {
+            RenderTiles();
+        }
     }
 }
 
@@ -1611,14 +1638,24 @@ FrameworkElement MakeBadge(std::wstring const& value, int size) {
 // FACE FLIPPER
 // Flips a live tile to its next face: the old face slides up and out while
 // the new one slides up into place.
-void Flip(FlipState& flip) {
-    if (flip.faces.size() < 2) {
+void Flip(std::shared_ptr<FlipState> const& flip) {
+    if (flip->faces.size() < 2) {
         return;
     }
-    auto old = flip.faces[flip.current];
-    flip.current = (flip.current + 1) % (int)flip.faces.size();
-    auto now = flip.faces[flip.current];
-    now.Visibility(Visibility::Visible);
+    // Stop the last slide and set visibility here, so a slide that finishes
+    // late (such as one started while Start was hidden) cannot hide the
+    // current face.
+    if (flip->sb) {
+        flip->sb.Stop();
+    }
+    int prev = flip->current;
+    flip->current = (prev + 1) % (int)flip->faces.size();
+    for (int i = 0; i < (int)flip->faces.size(); i++) {
+        bool shown = i == prev || i == flip->current;
+        flip->faces[i].Visibility(shown ? Visibility::Visible : Visibility::Collapsed);
+    }
+    auto old = flip->faces[prev];
+    auto now = flip->faces[flip->current];
 
     xa::Storyboard sb;
     auto slide = [&](FrameworkElement const& el, double from, double to) {
@@ -1634,9 +1671,22 @@ void Flip(FlipState& flip) {
         xa::Storyboard::SetTargetProperty(a, L"Y");
         sb.Children().Append(a);
     };
-    slide(old, 0, -flip.height);
-    slide(now, flip.height, 0);
-    sb.Completed([old](auto&&, auto&&) { old.Visibility(Visibility::Collapsed); });
+    slide(old, 0, -flip->height);
+    slide(now, flip->height, 0);
+    std::weak_ptr<FlipState> weak = flip;
+    sb.Completed([weak, prev](auto&&, auto&&) {
+        auto f = weak.lock();
+        if (!f) {
+            return;
+        }
+        if (f->current == prev) {
+            Log(L"[live] stale flip completion ignored");
+            return;
+        }
+        f->faces[prev].Visibility(Visibility::Collapsed);
+    });
+    flip->sb = sb;
+    flip->flippedAt = GetTickCount64();
     sb.Begin();
 }
 
@@ -1654,9 +1704,39 @@ void OnFlipTick() {
         if (now < flip->next || !flip->host.get()) {
             continue;
         }
-        Flip(*flip);
+        Flip(flip);
         flip->next = now + 6000 + rand() % 4000;
     }
+}
+
+
+// FLIP SETTLER
+// Settles every live tile on its current face at rest when Start opens, so a
+// flip begun while Start was hidden neither plays nor finishes on screen.
+void SettleFlips() {
+    int frozen = 0;
+    ULONGLONG now = GetTickCount64(), oldest = 0;
+    for (auto const& flip : g_flips) {
+        if (flip->sb) {
+            // A 700ms slide still Active well past its length means its clock
+            // stalled while Start was hidden; a recent one proves nothing.
+            ULONGLONG age = now - flip->flippedAt;
+            if (age > 700 && flip->sb.GetCurrentState() == xa::ClockState::Active) {
+                frozen++;
+                oldest = (std::max)(oldest, age);
+            }
+            // Stopping also returns each face's slide offset to 0.
+            flip->sb.Stop();
+            flip->sb = nullptr;
+        }
+        for (int i = 0; i < (int)flip->faces.size(); i++) {
+            flip->faces[i].Visibility(i == flip->current ? Visibility::Visible
+                                                         : Visibility::Collapsed);
+        }
+        flip->next = now + 2000 + rand() % 6000;
+    }
+    Log(L"[live] open: %zu live tiles, %d slides frozen, oldest %llums",
+        g_flips.size(), frozen, oldest);
 }
 
 
@@ -2429,6 +2509,7 @@ void Inject() {
                     opened ? L", playing entrance" : L"");
                 deactivatedAt = 0;
                 if (opened) {
+                    SettleFlips();
                     PlayEntrance();
                 }
             });
