@@ -1988,11 +1988,15 @@ UIElement BuildGroup(int gi) {
     });
     header.PointerExited([weakGrip](wf::IInspectable const& s,
                                     xi::PointerRoutedEventArgs const& e) {
-        // Exits bubble up from the name box and the handle, so only a
-        // pointer actually outside the header hides the handle.
+        // The header's own exit is trusted even inside its rect, which a
+        // clipped or popup-covered header leaves without moving outside it.
+        auto src = e.OriginalSource();
+        bool own = src && src.as<wf::IUnknown>() == s.as<wf::IUnknown>();
+        // Exits bubbled up from the name box and the handle hide it only
+        // when the pointer is actually outside the header.
         auto h = s.as<FrameworkElement>();
         auto p = e.GetCurrentPoint(h).Position();
-        if (p.X >= 0 && p.Y >= 0 && p.X < h.ActualWidth() &&
+        if (!own && p.X >= 0 && p.Y >= 0 && p.X < h.ActualWidth() &&
             p.Y < h.ActualHeight()) {
             return;
         }
