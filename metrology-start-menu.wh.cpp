@@ -1017,6 +1017,20 @@ void ScheduleRender() {
 bool g_dragActive = false;
 bool g_renderPending = false;
 ULONGLONG g_dragStartTick = 0;
+// One per group column, rebuilt by RenderTiles and shown only during a drag.
+std::vector<winrt::weak_ref<xc::Grid>> g_newGroupZones;
+
+
+// NEW GROUP ZONE TOGGLER
+// Toggles every new group zone's visibility in place, since rebuilding the
+// tiles mid-drag would end the drag.
+void ToggleNewGroupZones(bool show) {
+    for (auto const& weak : g_newGroupZones) {
+        if (auto zone = weak.get()) {
+            zone.Visibility(show ? Visibility::Visible : Visibility::Collapsed);
+        }
+    }
+}
 
 
 // LAYOUT COMMITTER
@@ -1033,11 +1047,13 @@ void Commit() {
 
 
 // DRAG FINISHER
-// Finishes a drag: clears its state and runs any redraw it held back.
+// Finishes a drag, dropped, cancelled or timed out: clears its state, hides
+// the new group zones, and runs any redraw it held back.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
     g_drag = {};
     g_dragActive = false;
+    ToggleNewGroupZones(false);
     if (g_renderPending) {
         g_renderPending = false;
         ScheduleRender();
@@ -1080,6 +1096,7 @@ void EnableDrag(UIElement const& el) {
         g_dragActive = true;
         g_dragStartTick = GetTickCount64();
         Log(L"[drag] started");
+        ToggleNewGroupZones(true);
         auto op = s.as<UIElement>().StartDragAsync(pt);
         op.Completed([](auto&&, auto&&) {
             if (auto d = g_dispatcher) {
@@ -1271,6 +1288,8 @@ UIElement BuildAppRow(AppEntry const& app) {
     row.DragStarting([id](UIElement const&, DragStartingEventArgs const& e) {
         g_drag = {DragState::App, id, -1, -1};
         e.Data().SetText(id);
+        // Pinning copies, so AcceptDrag must answer Copy or XAML refuses the drop.
+        e.AllowedOperations(dt::DataPackageOperation::Copy);
         e.Data().RequestedOperation(dt::DataPackageOperation::Copy);
     });
     return row;
@@ -1406,7 +1425,7 @@ DispatcherTimer g_flipTimer{nullptr};
 
 // LIVE APPLIER
 // Applies a snapshot the worker published: badges alone change in place,
-// anything else redraws the tiles.
+// anything else redraws the tiles now or, during a drag, once it ends.
 void ApplyPendingLive() {
     std::shared_ptr<LiveSnapshot> snap;
     {
@@ -1961,12 +1980,15 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
 
 
 // DRAG ACCEPTOR
-// Accepts any of this mod's drags over a drop target.
+// Accepts any of this mod's drags over a drop target, as the operation its
+// source allows: Copy for an app row, Move for a tile or a group.
 void AcceptDrag(xc::Panel const& target) {
     target.AllowDrop(true);
     target.DragOver([](auto&&, DragEventArgs const& e) {
         if (g_drag.kind != DragState::None) {
-            e.AcceptedOperation(dt::DataPackageOperation::Move);
+            e.AcceptedOperation(g_drag.kind == DragState::App
+                                    ? dt::DataPackageOperation::Copy
+                                    : dt::DataPackageOperation::Move);
         }
     });
 }
@@ -2198,6 +2220,30 @@ UIElement BuildGroup(int gi) {
     xc::ToolTipService::SetToolTip(grip, winrt::box_value(L"Drag to move group"));
     xc::Grid::SetColumn(grip, 1);
     AddHover(grip, Brush(0, 0, 0, 0));
+    // Opacity, not Visibility, so the header never reflows and the handle
+    // stays hit-testable the moment the pointer arrives.
+    grip.Opacity(0);
+    header.Background(Brush(0, 0, 0, 0));
+    auto weakGrip = winrt::make_weak(grip);
+    header.PointerEntered([weakGrip](auto&&, auto&&) {
+        if (auto g = weakGrip.get()) g.Opacity(1);
+    });
+    header.PointerExited([weakGrip](wf::IInspectable const& s,
+                                    xi::PointerRoutedEventArgs const& e) {
+        // The header's own exit is trusted even inside its rect, which a
+        // clipped or popup-covered header leaves without moving outside it.
+        auto src = e.OriginalSource();
+        bool own = src && src.as<wf::IUnknown>() == s.as<wf::IUnknown>();
+        // Exits bubbled up from the name box and the handle hide it only
+        // when the pointer is actually outside the header.
+        auto h = s.as<FrameworkElement>();
+        auto p = e.GetCurrentPoint(h).Position();
+        if (!own && p.X >= 0 && p.Y >= 0 && p.X < h.ActualWidth() &&
+            p.Y < h.ActualHeight()) {
+            return;
+        }
+        if (auto g = weakGrip.get()) g.Opacity(0);
+    });
     EnableDrag(grip);
     grip.DragStarting([gi](UIElement const&, DragStartingEventArgs const& e) {
         g_drag = {DragState::GroupItem, L"", gi, -1};
@@ -2233,11 +2279,14 @@ UIElement BuildGroup(int gi) {
 
 
 // NEW GROUP ZONE BUILDER
-// Builds the faint drop zone at the bottom of a column that starts a group.
+// Builds the faint drop zone at the bottom of a column that starts a group,
+// visible only during a drag (ToggleNewGroupZones).
 UIElement BuildNewGroupZone(int column) {
     xc::Grid zone;
     zone.Width(kGroupWidth);
     zone.Height(56);
+    zone.Visibility(g_dragActive ? Visibility::Visible : Visibility::Collapsed);
+    g_newGroupZones.push_back(winrt::make_weak(zone));
     zone.Background(Brush(0, 0, 0, 0));
     xc::TextBlock t;
     t.Text(L"Drop here to start a new group");
@@ -2264,6 +2313,7 @@ void RenderTiles() {
     g_tileColumns.Children().Clear();
     g_flips.clear();
     g_chromes.clear();
+    g_newGroupZones.clear();
     {
         std::vector<std::wstring> urls;
         for (auto const& g : g_layout.groups) {
