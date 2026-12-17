@@ -86,3 +86,7 @@ uses Windhawk's own clangd, so headers and errors match the real build.
 | **Tail mod log** | Follows the mod's log. |
 
 Report bugs and suggest features in GitHub Issues.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
