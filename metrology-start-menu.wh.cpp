@@ -1355,6 +1355,7 @@ struct FlipState {
     int current = 0;
     double height = 0;
     ULONGLONG next = 0;
+    ULONGLONG flippedAt = 0;     // tick when sb began, to spot a frozen slide
     xa::Storyboard sb{nullptr};  // the last flip's slide, stopped by the next
 };
 
@@ -1641,9 +1642,9 @@ void Flip(std::shared_ptr<FlipState> const& flip) {
     if (flip->faces.size() < 2) {
         return;
     }
-    // Storyboards freeze while Start is hidden but the flip timer does not, so
-    // a pile of stale slides would all complete at the next open and collapse
-    // every face; stop the last slide and set each face's visibility here.
+    // Stop the last slide and set visibility here, so a slide that finishes
+    // late (such as one started while Start was hidden) cannot hide the
+    // current face.
     if (flip->sb) {
         flip->sb.Stop();
     }
@@ -1685,6 +1686,7 @@ void Flip(std::shared_ptr<FlipState> const& flip) {
         f->faces[prev].Visibility(Visibility::Collapsed);
     });
     flip->sb = sb;
+    flip->flippedAt = GetTickCount64();
     sb.Begin();
 }
 
@@ -1712,24 +1714,29 @@ void OnFlipTick() {
 // Settles every live tile on its current face at rest when Start opens, so a
 // flip begun while Start was hidden neither plays nor finishes on screen.
 void SettleFlips() {
-    int running = 0, bare = 0;
-    ULONGLONG now = GetTickCount64();
+    int frozen = 0;
+    ULONGLONG now = GetTickCount64(), oldest = 0;
     for (auto const& flip : g_flips) {
         if (flip->sb) {
-            if (flip->sb.GetCurrentState() == xa::ClockState::Active) running++;
+            // A 700ms slide still Active well past its length means its clock
+            // stalled while Start was hidden; a recent one proves nothing.
+            ULONGLONG age = now - flip->flippedAt;
+            if (age > 700 && flip->sb.GetCurrentState() == xa::ClockState::Active) {
+                frozen++;
+                oldest = (std::max)(oldest, age);
+            }
             // Stopping also returns each face's slide offset to 0.
             flip->sb.Stop();
             flip->sb = nullptr;
         }
-        if (flip->faces[flip->current].Visibility() != Visibility::Visible) bare++;
         for (int i = 0; i < (int)flip->faces.size(); i++) {
             flip->faces[i].Visibility(i == flip->current ? Visibility::Visible
                                                          : Visibility::Collapsed);
         }
         flip->next = now + 2000 + rand() % 6000;
     }
-    Log(L"[live] open: %zu live tiles, %d mid-flip, %d with a hidden face",
-        g_flips.size(), running, bare);
+    Log(L"[live] open: %zu live tiles, %d slides frozen, oldest %llums",
+        g_flips.size(), frozen, oldest);
 }
 
 
