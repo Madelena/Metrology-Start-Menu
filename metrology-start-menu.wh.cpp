@@ -168,6 +168,7 @@ std::wstring g_filter;
 
 void RenderTiles();
 void RenderAppList();
+void UpdateBadges();
 
 
 
@@ -463,6 +464,8 @@ struct LiveNode {
 struct LiveBinding {
     std::wstring background, peek;
     int overlay = 20;  // hint-overlay, percent darkening over the background
+    bool brandName = true, brandLogo = true;  // from the branding attribute
+    size_t payloadHash = 0;  // of the whole notification, for LiveFingerprint
     std::vector<LiveNode> nodes;
 };
 
@@ -577,6 +580,7 @@ void ParseLiveNodes(wx::IXmlNode const& parent, LiveBinding& binding,
 void ParseTilePayload(std::wstring const& xml, AppLive& live) {
     wx::XmlDocument doc;
     doc.LoadXml(xml);
+    size_t hash = std::hash<std::wstring>{}(xml);
     for (auto const& b : doc.GetElementsByTagName(L"binding")) {
         auto tmpl = Attr(b, L"template");
         int size = TemplateSize(tmpl);
@@ -587,6 +591,15 @@ void ParseTilePayload(std::wstring const& xml, AppLive& live) {
         bool legacyBg = tmpl.find(L"Image") != std::wstring::npos &&
                         tmpl.find(L"Peek") == std::wstring::npos;
         LiveBinding binding;
+        binding.payloadHash = hash;
+        // The binding's branding overrides the visual's, and absent or
+        // unknown values show both name and logo.
+        auto branding = Attr(b, L"branding");
+        if (branding.empty() && b.ParentNode()) {
+            branding = Attr(b.ParentNode(), L"branding");
+        }
+        binding.brandName = branding != L"none" && branding != L"logo";
+        binding.brandLogo = branding != L"none" && branding != L"name";
         ParseLiveNodes(b, binding, binding.nodes, legacyBg);
         if (tmpl.find(L"Peek") != std::wstring::npos &&
             binding.peek.empty() && !binding.background.empty()) {
@@ -818,6 +831,29 @@ Feed FetchFeed(std::wstring const& url) {
 }
 
 
+// LIVE FINGERPRINTER
+// Fingerprints a snapshot cheaply, so an unchanged poll does not redraw the
+// tiles; ApplyPendingLive leaves out badges to spot a badge-only change.
+std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
+    std::wstring sig;
+    for (auto const& [id, a] : snap.apps) {
+        sig += id + L"|" + (withBadges ? a.badge : L"") + L"|";
+        // Content, not queue length, since a full queue stays full when an
+        // app posts a new notification.
+        for (auto const& q : a.tiles) {
+            for (auto const& b : q) sig += std::to_wstring(b.payloadHash) + L",";
+            sig += L";";
+        }
+        for (auto const& t : a.toasts) sig += std::to_wstring(t.arrival) + L",";
+    }
+    for (auto const& [url, f] : snap.feeds) {
+        sig += url + L"|" + std::to_wstring(f.items.size()) +
+               (f.items.empty() ? L"" : f.items[0].title);
+    }
+    return sig;
+}
+
+
 // LIVE DATA POLLER
 // Polls notifications and due feeds once, keeping the last data for any read
 // that fails, and hands a snapshot to the UI thread when anything changed.
@@ -850,18 +886,7 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature) {
         snap->feeds[url] = std::move(feed);
     }
 
-    // A cheap fingerprint, so an unchanged poll does not redraw the tiles.
-    std::wstring sig;
-    for (auto const& [id, a] : snap->apps) {
-        sig += id + L"|" + a.badge + L"|";
-        for (auto const& q : a.tiles) sig += std::to_wstring(q.size()) + L",";
-        for (auto const& t : a.toasts) sig += std::to_wstring(t.arrival) + L",";
-    }
-    for (auto const& [url, f] : snap->feeds) {
-        sig += url + L"|" + std::to_wstring(f.items.size()) +
-               (f.items.empty() ? L"" : f.items[0].title);
-    }
-    std::string signature = winrt::to_string(sig);
+    std::string signature = winrt::to_string(LiveFingerprint(*snap, true));
     last = *snap;
     if (signature == lastSignature) {
         return;
@@ -1359,13 +1384,29 @@ struct FlipState {
     xa::Storyboard sb{nullptr};  // the last flip's slide, stopped by the next
 };
 
+// One tile's badge and the branding rows and unbranded content that must stay
+// clear of it, kept so a badge can change in place while the faces stay up.
+struct TileChrome {
+    std::wstring id, name;
+    int size = 1;
+    bool live = false;
+    winrt::weak_ref<xc::Grid> root;
+    FrameworkElement badge{nullptr};
+    std::wstring badgeValue;
+    double badgeWidth = 0;
+    std::vector<xc::Grid> rows;
+    std::vector<xc::StackPanel> unbranded;  // content of branding="none" faces
+};
+
 LiveSnapshot g_live;
 std::vector<std::shared_ptr<FlipState>> g_flips;
+std::vector<std::shared_ptr<TileChrome>> g_chromes;
 DispatcherTimer g_flipTimer{nullptr};
 
 
 // LIVE APPLIER
-// Applies a snapshot the worker published, redrawing the tiles.
+// Applies a snapshot the worker published: badges alone change in place,
+// anything else redraws the tiles.
 void ApplyPendingLive() {
     std::shared_ptr<LiveSnapshot> snap;
     {
@@ -1373,11 +1414,16 @@ void ApplyPendingLive() {
         snap.swap(g_pendingLive);
     }
     if (snap) {
-        Log(L"[live] new snapshot: %zu apps, %zu feeds; redrawing tiles",
-            snap->apps.size(), snap->feeds.size());
+        bool badgesOnly =
+            LiveFingerprint(*snap, false) == LiveFingerprint(g_live, false);
+        Log(L"[live] new snapshot: %zu apps, %zu feeds; %s",
+            snap->apps.size(), snap->feeds.size(),
+            badgesOnly ? L"updating badges" : L"redrawing tiles");
         g_live = std::move(*snap);
-        // Rebuilding mid-drag destroys the drag source; FinishDrag redraws.
-        if (g_dragActive) {
+        if (badgesOnly) {
+            UpdateBadges();
+        } else if (g_dragActive) {
+            // Rebuilding mid-drag destroys the drag source; FinishDrag redraws.
             g_renderPending = true;
         } else {
             RenderTiles();
@@ -1493,11 +1539,84 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
 }
 
 
+// The small app logo on a branding row, as on Windows 10's Medium and larger
+// live tiles; the row is this tall and sits this far above the tile's bottom.
+constexpr double kBrandLogo = 24;
+constexpr double kBrandBottom = 4;
+// Bottom margin that keeps face content above that strip.
+constexpr double kBrandRoom = kBrandBottom + kBrandLogo + 2;
+
+
+// BADGE ROOM RESERVER
+// Reserves room for a badge `badgeWidth` wide, plus a gap, at the right of
+// every branding row and above every unbranded content stack on a tile; 0
+// gives them the full width and height.
+void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
+    chrome.badgeWidth = badgeWidth;
+    double right = 8 + (badgeWidth > 0 ? badgeWidth + 4 : 0);
+    for (auto const& row : chrome.rows) {
+        row.Margin(ThicknessHelper::FromLengths(8, 0, right, kBrandBottom));
+    }
+    double bottom = badgeWidth > 0 ? kBrandRoom : 6;
+    for (auto const& stack : chrome.unbranded) {
+        stack.Margin(ThicknessHelper::FromLengths(8, 6, 8, bottom));
+    }
+}
+
+
+// BRANDING ADDER
+// Adds a branding row, the small app icon or feed glyph then the name, along
+// the bottom of `face` on Medium and larger tiles, registered with `chrome`.
+void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo) {
+    if (chrome.size == 0 || (!name && !logo)) {
+        return;
+    }
+    xc::Grid row;
+    row.VerticalAlignment(VerticalAlignment::Bottom);
+    // A fixed height keeps the name at the same place with or without a logo.
+    row.Height(kBrandLogo);
+    xc::ColumnDefinition logoCol, nameCol;
+    logoCol.Width(GridLengthHelper::Auto());
+    nameCol.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+    row.ColumnDefinitions().Append(logoCol);
+    row.ColumnDefinitions().Append(nameCol);
+    if (logo) {
+        FrameworkElement icon{nullptr};
+        if (chrome.id.starts_with(L"rss:")) {
+            xc::Grid box;
+            box.Width(kBrandLogo);
+            box.Height(kBrandLogo);
+            auto g = Glyph(L"\uE774", 18);
+            g.HorizontalAlignment(HorizontalAlignment::Center);
+            g.VerticalAlignment(VerticalAlignment::Center);
+            box.Children().Append(g);
+            icon = box;
+        } else {
+            icon = AppImage(chrome.id, kBrandLogo);
+        }
+        icon.Margin(ThicknessHelper::FromLengths(0, 0, name ? 8 : 0, 0));
+        row.Children().Append(icon);
+    }
+    if (name) {
+        xc::TextBlock label;
+        label.Text(chrome.name);
+        label.FontSize(12);
+        label.TextTrimming(TextTrimming::CharacterEllipsis);
+        label.VerticalAlignment(VerticalAlignment::Center);
+        xc::Grid::SetColumn(label, 1);
+        row.Children().Append(label);
+    }
+    face.Children().Append(row);
+    chrome.rows.push_back(row);
+    ReserveBadgeRoom(chrome, chrome.badgeWidth);
+}
+
+
 // FACE FRAME MAKER
 // Makes an empty face of the tile's size, with an optional background image
-// darkened by `overlay` percent and the app name along the bottom.
+// darkened by `overlay` percent and a branding row along the bottom.
 xc::Grid FaceFrame(std::wstring const& background, int overlay,
-                   std::wstring const& name, bool showName) {
+                   TileChrome& chrome, bool name, bool logo) {
     xc::Grid face;
     if (auto img = UriImage(background, xm::Stretch::UniformToFill)) {
         face.Children().Append(img);
@@ -1505,24 +1624,18 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
         shade.Background(Brush((uint8_t)(std::clamp(overlay, 0, 100) * 255 / 100), 0, 0, 0));
         face.Children().Append(shade);
     }
-    if (showName) {
-        xc::TextBlock label;
-        label.Text(name);
-        label.FontSize(12);
-        label.TextTrimming(TextTrimming::CharacterEllipsis);
-        label.VerticalAlignment(VerticalAlignment::Bottom);
-        label.Margin(ThicknessHelper::FromLengths(8, 0, 36, 6));
-        face.Children().Append(label);
-    }
+    AddBranding(face, chrome, name, logo);
     return face;
 }
 
 
 // CONTENT STACK MAKER
-// Makes the padded stack that holds a face's text, leaving room for the name.
-xc::StackPanel ContentStack(bool roomForName) {
+// Makes the padded stack that holds a face's text, leaving room for a
+// branding row when the face has one.
+xc::StackPanel ContentStack(bool roomForBranding) {
     xc::StackPanel stack;
-    stack.Margin(ThicknessHelper::FromLengths(8, 6, 8, roomForName ? 26 : 6));
+    double bottom = roomForBranding ? kBrandRoom : 6;
+    stack.Margin(ThicknessHelper::FromLengths(8, 6, 8, bottom));
     return stack;
 }
 
@@ -1531,19 +1644,18 @@ xc::StackPanel ContentStack(bool roomForName) {
 // Builds the faces for one tile, in flip order: tile notifications for its
 // size (each with its peek image first), else the icon and latest toast, else
 // headlines for a feed tile. Empty means the tile stays static.
-std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile,
-                                             std::wstring const& name,
+std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
                                              std::vector<std::wstring>& links) {
     std::vector<FrameworkElement> faces;
-    bool showName = tile.size != 0;
+    bool branded = tile.size != 0;
 
     if (tile.id.starts_with(L"rss:")) {
         auto it = g_live.feeds.find(tile.id.substr(4));
         if (it == g_live.feeds.end()) return faces;
         for (auto const& item : it->second.items) {
-            auto face = FaceFrame(item.image, 45, name, showName);
-            auto stack = ContentStack(showName);
+            auto face = FaceFrame(item.image, 45, chrome, true, true);
+            auto stack = ContentStack(branded);
             xc::TextBlock t;
             t.Text(item.title);
             StyleText(t, tile.size == 3 ? L"subtitle" : L"base");
@@ -1566,8 +1678,15 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile,
                 face.Children().Append(peek);
                 faces.push_back(face);
             }
-            auto face = FaceFrame(b.background, b.overlay, name, showName);
-            auto stack = ContentStack(showName);
+            auto face = FaceFrame(b.background, b.overlay, chrome,
+                                  b.brandName, b.brandLogo);
+            bool hasRow = branded && (b.brandName || b.brandLogo);
+            auto stack = ContentStack(hasRow);
+            // With no branding row, only a badge in that strip needs room.
+            if (branded && !hasRow) {
+                chrome.unbranded.push_back(stack);
+                ReserveBadgeRoom(chrome, chrome.badgeWidth);
+            }
             RenderLiveNodes(b.nodes, stack);
             face.Children().Append(stack);
             faces.push_back(face);
@@ -1577,7 +1696,7 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile,
 
     auto toast = tile.size == 0 ? nullptr : LatestToast(tile.id);
     if (toast) {
-        auto face = FaceFrame(L"", 0, name, showName);
+        auto face = FaceFrame(L"", 0, chrome, true, true);
         auto stack = ContentStack(true);
         xc::TextBlock title;
         title.Text(toast->title);
@@ -1626,12 +1745,67 @@ FrameworkElement MakeBadge(std::wstring const& value, int size) {
         auto it = kGlyphs.find(value);
         badge = Glyph(it == kGlyphs.end() ? L"" : it->second, size == 0 ? 10 : 12);
     }
-    badge.HorizontalAlignment(HorizontalAlignment::Right);
-    badge.VerticalAlignment(size == 0 ? VerticalAlignment::Top : VerticalAlignment::Bottom);
-    badge.Margin(size == 0 ? ThicknessHelper::FromLengths(0, 2, 4, 0)
-                           : ThicknessHelper::FromLengths(0, 0, 8, 6));
     badge.IsHitTestVisible(false);
-    return badge;
+    if (size == 0) {
+        badge.HorizontalAlignment(HorizontalAlignment::Right);
+        badge.VerticalAlignment(VerticalAlignment::Top);
+        badge.Margin(ThicknessHelper::FromLengths(0, 2, 4, 0));
+        return badge;
+    }
+    // Centered in a strip placed like a branding row, to line up with the name.
+    badge.VerticalAlignment(VerticalAlignment::Center);
+    xc::Grid slot;
+    slot.Height(kBrandLogo);
+    slot.HorizontalAlignment(HorizontalAlignment::Right);
+    slot.VerticalAlignment(VerticalAlignment::Bottom);
+    slot.Margin(ThicknessHelper::FromLengths(0, 0, 8, kBrandBottom));
+    slot.IsHitTestVisible(false);
+    slot.Children().Append(badge);
+    return slot;
+}
+
+
+// BADGE SETTER
+// Sets a live app tile's badge from g_live, replacing the old one in place,
+// and keeps the tile's branding rows clear of it.
+void SetBadge(std::shared_ptr<TileChrome> const& chrome) {
+    auto root = chrome->root.get();
+    if (!root || !chrome->live || chrome->id.starts_with(L"rss:")) {
+        return;
+    }
+    auto live = FindLive(chrome->id);
+    std::wstring value = live ? live->badge : L"";
+    if (value == chrome->badgeValue) {
+        return;
+    }
+    uint32_t index = 0;
+    if (chrome->badge && root.Children().IndexOf(chrome->badge, index)) {
+        root.Children().RemoveAt(index);
+    }
+    chrome->badgeValue = value;
+    chrome->badge = MakeBadge(value, chrome->size);
+    if (!chrome->badge) {
+        ReserveBadgeRoom(*chrome, 0);
+        return;
+    }
+    // The width is known only after layout, and a count widens with its digits.
+    std::weak_ptr<TileChrome> weak = chrome;
+    chrome->badge.SizeChanged([weak](auto&&, SizeChangedEventArgs const& e) {
+        if (auto c = weak.lock()) {
+            ReserveBadgeRoom(*c, e.NewSize().Width);
+        }
+    });
+    root.Children().Append(chrome->badge);
+}
+
+
+// BADGE UPDATER
+// Updates every tile's badge from g_live in place, for a snapshot in which
+// only badges changed.
+void UpdateBadges() {
+    for (auto const& chrome : g_chromes) {
+        SetBadge(chrome);
+    }
 }
 
 
@@ -1745,13 +1919,13 @@ void SettleFlips() {
 // registers it with the flip timer; returns the flip state, or nullptr when
 // the tile is static.
 std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const& tile,
-                                           std::wstring const& name,
+                                           std::shared_ptr<TileChrome> const& chrome,
                                            FrameworkElement const& iconFace) {
     double w = kSpanCols[tile.size] * kCell - 4;
     double h = kSpanRows[tile.size] * kCell - 4;
     std::shared_ptr<FlipState> flip;
     std::vector<std::wstring> links;
-    auto faces = tile.live ? BuildLiveFaces(tile, name, iconFace, links)
+    auto faces = tile.live ? BuildLiveFaces(tile, *chrome, iconFace, links)
                            : std::vector<FrameworkElement>{};
 
     xc::Grid host;
@@ -1775,14 +1949,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         g_flips.push_back(flip);
     }
     tileRoot.Children().Append(host);
-
-    if (tile.live && !tile.id.starts_with(L"rss:")) {
-        if (auto live = FindLive(tile.id)) {
-            if (auto badge = MakeBadge(live->badge, tile.size)) {
-                tileRoot.Children().Append(badge);
-            }
-        }
-    }
+    SetBadge(chrome);
     return flip;
 }
 
@@ -1911,6 +2078,14 @@ UIElement BuildTile(int gi, int ti) {
                    : tile.id.substr(4);
     }
 
+    auto chrome = std::make_shared<TileChrome>();
+    chrome->id = tile.id;
+    chrome->name = name;
+    chrome->size = tile.size;
+    chrome->live = tile.live;
+    chrome->root = winrt::make_weak(t);
+    g_chromes.push_back(chrome);
+
     // The plain icon face, which is also a live tile's first face.
     xc::Grid iconFace;
     double iconSize = tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40;
@@ -1925,16 +2100,8 @@ UIElement BuildTile(int gi, int ti) {
         img.VerticalAlignment(VerticalAlignment::Center);
         iconFace.Children().Append(img);
     }
-    if (tile.size != 0) {
-        xc::TextBlock label;
-        label.Text(name);
-        label.FontSize(12);
-        label.TextTrimming(TextTrimming::CharacterEllipsis);
-        label.VerticalAlignment(VerticalAlignment::Bottom);
-        label.Margin(ThicknessHelper::FromLengths(8, 0, 36, 6));
-        iconFace.Children().Append(label);
-    }
-    auto flip = AttachLiveFaces(t, tile, name, iconFace);
+    AddBranding(iconFace, *chrome, true, false);
+    auto flip = AttachLiveFaces(t, tile, chrome, iconFace);
     xc::ToolTipService::SetToolTip(t, winrt::box_value(name));
 
     std::wstring id = tile.id;
@@ -2096,6 +2263,7 @@ void RenderTiles() {
     }
     g_tileColumns.Children().Clear();
     g_flips.clear();
+    g_chromes.clear();
     {
         std::vector<std::wstring> urls;
         for (auto const& g : g_layout.groups) {
@@ -2552,6 +2720,7 @@ void Remove() {
     g_uiSettings = nullptr;
     g_activatedToken = {};
     g_flips.clear();
+    g_chromes.clear();
     g_hidden.clear();
     g_letterHeaders.clear();
     g_icons.clear();
