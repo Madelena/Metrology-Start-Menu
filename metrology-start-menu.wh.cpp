@@ -465,6 +465,7 @@ struct LiveBinding {
     std::wstring background, peek;
     int overlay = 20;  // hint-overlay, percent darkening over the background
     bool brandName = true, brandLogo = true;  // from the branding attribute
+    size_t payloadHash = 0;  // of the whole notification, for LiveFingerprint
     std::vector<LiveNode> nodes;
 };
 
@@ -579,6 +580,7 @@ void ParseLiveNodes(wx::IXmlNode const& parent, LiveBinding& binding,
 void ParseTilePayload(std::wstring const& xml, AppLive& live) {
     wx::XmlDocument doc;
     doc.LoadXml(xml);
+    size_t hash = std::hash<std::wstring>{}(xml);
     for (auto const& b : doc.GetElementsByTagName(L"binding")) {
         auto tmpl = Attr(b, L"template");
         int size = TemplateSize(tmpl);
@@ -589,6 +591,7 @@ void ParseTilePayload(std::wstring const& xml, AppLive& live) {
         bool legacyBg = tmpl.find(L"Image") != std::wstring::npos &&
                         tmpl.find(L"Peek") == std::wstring::npos;
         LiveBinding binding;
+        binding.payloadHash = hash;
         // The binding's branding overrides the visual's, and absent or
         // unknown values show both name and logo.
         auto branding = Attr(b, L"branding");
@@ -830,7 +833,12 @@ std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
     std::wstring sig;
     for (auto const& [id, a] : snap.apps) {
         sig += id + L"|" + (withBadges ? a.badge : L"") + L"|";
-        for (auto const& q : a.tiles) sig += std::to_wstring(q.size()) + L",";
+        // Content, not queue length, since a full queue stays full when an
+        // app posts a new notification.
+        for (auto const& q : a.tiles) {
+            for (auto const& b : q) sig += std::to_wstring(b.payloadHash) + L",";
+            sig += L";";
+        }
         for (auto const& t : a.toasts) sig += std::to_wstring(t.arrival) + L",";
     }
     for (auto const& [url, f] : snap.feeds) {
@@ -1356,8 +1364,8 @@ struct FlipState {
     ULONGLONG next = 0;
 };
 
-// One tile's badge and the branding rows that must stay clear of it, kept so
-// a badge can change in place while the faces stay up.
+// One tile's badge and the branding rows and unbranded content that must stay
+// clear of it, kept so a badge can change in place while the faces stay up.
 struct TileChrome {
     std::wstring id, name;
     int size = 1;
@@ -1367,6 +1375,7 @@ struct TileChrome {
     std::wstring badgeValue;
     double badgeWidth = 0;
     std::vector<xc::Grid> rows;
+    std::vector<xc::StackPanel> unbranded;  // content of branding="none" faces
 };
 
 LiveSnapshot g_live;
@@ -1508,16 +1517,23 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
 // live tiles; the row is this tall and sits this far above the tile's bottom.
 constexpr double kBrandLogo = 24;
 constexpr double kBrandBottom = 4;
+// Bottom margin that keeps face content above that strip.
+constexpr double kBrandRoom = kBrandBottom + kBrandLogo + 2;
 
 
 // BADGE ROOM RESERVER
 // Reserves room for a badge `badgeWidth` wide, plus a gap, at the right of
-// every branding row on a tile; 0 gives the rows the full width.
+// every branding row and above every unbranded content stack on a tile; 0
+// gives them the full width and height.
 void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
     chrome.badgeWidth = badgeWidth;
     double right = 8 + (badgeWidth > 0 ? badgeWidth + 4 : 0);
     for (auto const& row : chrome.rows) {
         row.Margin(ThicknessHelper::FromLengths(8, 0, right, kBrandBottom));
+    }
+    double bottom = badgeWidth > 0 ? kBrandRoom : 6;
+    for (auto const& stack : chrome.unbranded) {
+        stack.Margin(ThicknessHelper::FromLengths(8, 6, 8, bottom));
     }
 }
 
@@ -1592,7 +1608,7 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
 // branding row when the face has one.
 xc::StackPanel ContentStack(bool roomForBranding) {
     xc::StackPanel stack;
-    double bottom = roomForBranding ? kBrandBottom + kBrandLogo + 2 : 6;
+    double bottom = roomForBranding ? kBrandRoom : 6;
     stack.Margin(ThicknessHelper::FromLengths(8, 6, 8, bottom));
     return stack;
 }
@@ -1638,7 +1654,13 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
             }
             auto face = FaceFrame(b.background, b.overlay, chrome,
                                   b.brandName, b.brandLogo);
-            auto stack = ContentStack(branded && (b.brandName || b.brandLogo));
+            bool hasRow = branded && (b.brandName || b.brandLogo);
+            auto stack = ContentStack(hasRow);
+            // With no branding row, only a badge in that strip needs room.
+            if (branded && !hasRow) {
+                chrome.unbranded.push_back(stack);
+                ReserveBadgeRoom(chrome, chrome.badgeWidth);
+            }
             RenderLiveNodes(b.nodes, stack);
             face.Children().Append(stack);
             faces.push_back(face);
