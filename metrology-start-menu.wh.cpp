@@ -460,8 +460,10 @@ struct AssetContext {
     bool contrast = false;  // high contrast is on
 };
 
-// Install folders per package family, main package first; worker thread only.
-std::map<std::wstring, std::vector<std::wstring>> g_packageDirs;
+// Lookup tick and install folders per package family, main package first;
+// worker thread only.
+std::map<std::wstring, std::pair<ULONGLONG, std::vector<std::wstring>>>
+    g_packageDirs;
 // Resolved file URIs, empty for a miss, per ms-appx request; worker only.
 std::map<std::wstring, std::wstring> g_appxImages;
 
@@ -495,16 +497,23 @@ AssetContext ReadAssetContext() {
 
 // PACKAGE FOLDER FINDER
 // Finds the install folders of a family's main and resource packages, main
-// first, cached until the main folder disappears in an app update.
+// first, cached until the main folder disappears in an app update, or for 60s
+// when none were found, since the app may be mid-install or reinstalled.
 std::vector<std::wstring> const& PackageDirs(std::wstring const& family) {
+    ULONGLONG now = GetTickCount64();
     auto it = g_packageDirs.find(family);
-    if (it != g_packageDirs.end() &&
-        (it->second.empty() ||
-         GetFileAttributesW(it->second[0].c_str()) != INVALID_FILE_ATTRIBUTES)) {
-        return it->second;
+    if (it != g_packageDirs.end()) {
+        auto const& [when, cached] = it->second;
+        bool fresh = cached.empty()
+                         ? now - when < 60000
+                         : GetFileAttributesW(cached[0].c_str()) !=
+                               INVALID_FILE_ATTRIBUTES;
+        if (fresh) {
+            return cached;
+        }
     }
     std::vector<std::wstring> dirs;
-    // Resource packages hold the scale variants a bundle split off the main one.
+    // Resource packages hold the scale variants split off the main one.
     constexpr UINT32 kFilter = PACKAGE_FILTER_HEAD | PACKAGE_FILTER_RESOURCE;
     UINT32 count = 0, length = 0;
     LONG rc = FindPackagesByPackageFamily(family.c_str(), kFilter, &count,
@@ -526,8 +535,13 @@ std::vector<std::wstring> const& PackageDirs(std::wstring const& family) {
             dirs.insert(resource ? dirs.end() : dirs.begin(), std::wstring(path));
         }
     }
-    Log(L"[images] %s: %zu package folders", family.c_str(), dirs.size());
-    return g_packageDirs[family] = std::move(dirs);
+    // Logged on change only, so a retried miss does not repeat every minute.
+    if (it == g_packageDirs.end() || it->second.second.size() != dirs.size()) {
+        Log(L"[images] %s: %zu package folders", family.c_str(), dirs.size());
+    }
+    auto& entry = g_packageDirs[family];
+    entry = {now, std::move(dirs)};
+    return entry.second;
 }
 
 
@@ -655,9 +669,10 @@ std::wstring FileUri(std::wstring const& path) {
 
 
 // IMAGE URI RESOLVER
-// Resolves app `aumid`'s image source to a URI UriImage can load: web and file
-// URIs pass through, while ms-appx, ms-appdata and relative sources (joined
-// to `base`, a notification's baseUri) become file URIs, empty when unmatched.
+// Resolves app `aumid`'s image source to a URI UriImage can load: web URIs
+// pass through, while file, ms-appx, ms-appdata and relative sources (joined
+// to `base`, a notification's baseUri) become file URIs of files that exist,
+// empty when there is none.
 std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base,
                              std::wstring src, AssetContext const& ctx) {
     constexpr wchar_t kSpace[] = L" \t\r\n";
@@ -681,12 +696,26 @@ std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base
         colon = 7;
     }
     std::wstring scheme = Lower(src.substr(0, colon));
-    if (scheme == L"http" || scheme == L"https" || scheme == L"file") {
+    if (scheme == L"http" || scheme == L"https") {
         return src;
     }
-    // A bare drive path, as some desktop apps put in their toasts.
-    if (colon == 1) {
-        return FileUri(src);
+    // A colon at 1 is a bare drive path, as some desktop apps put in toasts.
+    if (scheme == L"file" || colon == 1) {
+        std::wstring path = src;
+        if (scheme == L"file") {
+            wchar_t buf[4096];
+            DWORD n = ARRAYSIZE(buf);
+            if (FAILED(PathCreateFromUrlW(src.c_str(), buf, &n, 0))) {
+                return {};
+            }
+            path = buf;
+        }
+        // Apps delete toast images from temp and cache folders over time.
+        DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            return {};
+        }
+        return scheme == L"file" ? src : FileUri(path);
     }
     size_t bang = aumid.find(L'!');
     if ((scheme != L"ms-appx" && scheme != L"ms-appdata") ||
@@ -928,7 +957,8 @@ void ParseTilePayload(std::wstring const& xml, AppLive& live) {
 
 
 // TOAST PAYLOAD PARSER
-// Parses a toast's XML into its first two texts and a hero or inline image.
+// Parses a toast's XML into its first two texts and a face background: the
+// hero image, else a ToastGeneric toast's first inline image.
 LiveToast ParseToastPayload(std::wstring const& xml, int64_t arrival) {
     LiveToast toast;
     toast.arrival = arrival;
@@ -939,12 +969,26 @@ LiveToast ParseToastPayload(std::wstring const& xml, int64_t arrival) {
         (n++ == 0 ? toast.title : toast.body) += std::wstring(t.InnerText());
         if (n >= 2) break;
     }
+    bool generic = false;
+    for (auto const& b : doc.GetElementsByTagName(L"binding")) {
+        generic = generic || Lower(Attr(b, L"template")) == L"toastgeneric";
+    }
+    std::wstring inlineImage;
     for (auto const& img : doc.GetElementsByTagName(L"image")) {
-        auto placement = Attr(img, L"placement");
-        if (placement != L"appLogoOverride") {
+        auto placement = Lower(Attr(img, L"placement"));
+        if (placement == L"hero") {
             toast.image = Attr(img, L"src");
             break;
         }
+        // Circle-cropped images are avatars, too small to stretch over a face.
+        if ((placement.empty() || placement == L"inline") && inlineImage.empty() &&
+            Lower(Attr(img, L"hint-crop")) != L"circle") {
+            inlineImage = Attr(img, L"src");
+        }
+    }
+    // Legacy ToastImageAndText images are icon-sized, so those faces stay text.
+    if (toast.image.empty() && generic) {
+        toast.image = inlineImage;
     }
     for (auto tag : {L"binding", L"visual"}) {
         for (auto const& el : doc.GetElementsByTagName(tag)) {
@@ -955,7 +999,7 @@ LiveToast ParseToastPayload(std::wstring const& xml, int64_t arrival) {
 }
 
 
-// LIVE IMAGE RESOLVER
+// APP IMAGE RESOLVER
 // Resolves every image source in app `id`'s tile bindings and toasts in
 // place, folding the results into each binding's payloadHash so that a theme
 // or scale change that picks other files still redraws the tile.
@@ -1996,7 +2040,8 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo)
 
 // FACE FRAME MAKER
 // Makes an empty face of the tile's size, with an optional background image
-// darkened by `overlay` percent and a branding row along the bottom.
+// darkened by `overlay` percent once it loads, and a branding row along the
+// bottom.
 xc::Grid FaceFrame(std::wstring const& background, int overlay,
                    TileChrome& chrome, bool name, bool logo) {
     xc::Grid face;
@@ -2004,7 +2049,15 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
         face.Children().Append(img);
         xc::Grid shade;
         shade.Background(Brush((uint8_t)(std::clamp(overlay, 0, 100) * 255 / 100), 0, 0, 0));
+        // Hidden until loaded, so a failed download or deleted file leaves a
+        // plain face rather than a darkened blank one.
+        shade.Visibility(Visibility::Collapsed);
         face.Children().Append(shade);
+        if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
+            bitmap.ImageOpened([weak = winrt::make_weak(shade)](auto&&, auto&&) {
+                if (auto s = weak.get()) s.Visibility(Visibility::Visible);
+            });
+        }
     }
     AddBranding(face, chrome, name, logo);
     return face;
