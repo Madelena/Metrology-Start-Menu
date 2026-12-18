@@ -1330,7 +1330,8 @@ struct LiveSnapshot {
 };
 
 constexpr int kTileQueueMax = 5;
-// Windows 10 cycled a tile through its 5 newest notifications.
+// Matches kTileQueueMax, so a toast-fed tile cycles as many faces as Windows
+// 10's tile notification queue did.
 constexpr int kToastsMax = 5;
 
 std::mutex g_liveMutex;
@@ -1602,11 +1603,12 @@ bool ReadNotifications(std::map<std::wstring, AppLive>& out) {
                 live.badge = std::wstring(doc.DocumentElement().GetAttribute(L"value"));
             } else if (type == L"toast" && live.toasts.size() < kToastsMax) {
                 auto toast = ParseToastPayload(std::wstring(payload), int64(stmt, 3));
-                // An app that reposts the same text would fill its queue with
-                // one face repeated, so only its newest copy is kept.
+                // Only the newest copy of a reposted toast is kept, and the
+                // image counts, since "Sent a photo" repeats with new photos.
                 bool repeat = std::any_of(
                     live.toasts.begin(), live.toasts.end(), [&](LiveToast const& t) {
-                        return t.title == toast.title && t.body == toast.body;
+                        return t.title == toast.title && t.body == toast.body &&
+                               t.image == toast.image;
                     });
                 if (!repeat && !(toast.title.empty() && toast.body.empty())) {
                     live.toasts.push_back(std::move(toast));
@@ -2907,7 +2909,8 @@ std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
         // ReadNotifications drops repeats within one id; this drops them
         // across a family's ids.
         bool repeat = std::any_of(recent.begin(), recent.end(), [&](auto r) {
-            return r->title == t->title && r->body == t->body;
+            return r->title == t->title && r->body == t->body &&
+                   r->image == t->image;
         });
         if (!repeat) recent.push_back(t);
     }
@@ -3150,8 +3153,9 @@ xc::StackPanel ContentStack(bool roomForBranding) {
 // FACE BUILDER
 // Builds the faces for one tile, in flip order: tile notifications for its
 // size (each with its peek image first), else up to kToastsMax recent toasts,
-// newest first, then the icon, else headlines for a feed tile; sets toastFace
-// to the first toast face's index or -1. Empty means the tile stays static.
+// newest first, or on Large one face listing the 3 newest, then the icon, else
+// headlines for a feed tile; sets toastFace to the first toast face's index
+// or -1. Empty means the tile stays static.
 std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
                                              std::vector<std::wstring>& links,
@@ -3204,34 +3208,52 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         return faces;
     }
 
-    if (tile.size == 0) {
+    auto toasts = tile.size == 0 ? std::vector<LiveToast const*>{}
+                                 : RecentToasts(tile.id);
+    if (toasts.empty()) {
         return faces;
     }
+    // Adds a toast's title or body line to a stack, skipping an empty one.
+    auto addText = [](xc::Panel const& stack, std::wstring const& text,
+                      wchar_t const* style, int maxLines) {
+        if (text.empty()) return;
+        xc::TextBlock t;
+        t.Text(text);
+        StyleText(t, style);
+        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
+        t.TextTrimming(TextTrimming::CharacterEllipsis);
+        t.MaxLines(maxLines);
+        stack.Children().Append(t);
+    };
     // Toasts first, so a look at Start within 2 to 8s of a redraw, before the
     // first flip, shows the newest rather than the icon.
-    for (auto toast : RecentToasts(tile.id)) {
-        auto face = FaceFrame(toast->image, 45, chrome, true, true, toast->logo,
-                              toast->logoCircle);
+    toastFace = (int)faces.size();
+    if (tile.size == 3) {
+        // No hero image or sender avatar, as the entries may each have one.
+        auto face = FaceFrame({}, 0, chrome, true, true);
         auto stack = ContentStack(true);
-        xc::TextBlock title;
-        title.Text(toast->title);
-        StyleText(title, L"base");
-        title.TextTrimming(TextTrimming::CharacterEllipsis);
-        stack.Children().Append(title);
-        xc::TextBlock body;
-        body.Text(toast->body);
-        StyleText(body, L"captionSubtle");
-        body.TextWrapping(TextWrapping::WrapWholeWords);
-        body.TextTrimming(TextTrimming::CharacterEllipsis);
-        body.MaxLines(tile.size == 3 ? 8 : tile.size == 2 ? 3 : 2);
-        stack.Children().Append(body);
+        constexpr size_t kLargeToasts = 3;
+        for (size_t i = 0; i < toasts.size() && i < kLargeToasts; ++i) {
+            xc::StackPanel entry;
+            entry.Margin(ThicknessHelper::FromLengths(0, i ? 8 : 0, 0, 0));
+            addText(entry, toasts[i]->title, L"base", 1);
+            addText(entry, toasts[i]->body, L"captionSubtle", 1);
+            stack.Children().Append(entry);
+        }
         face.Children().Append(stack);
-        if (toastFace < 0) toastFace = (int)faces.size();
         faces.push_back(face);
+    } else {
+        for (auto toast : toasts) {
+            auto face = FaceFrame(toast->image, 45, chrome, true, true,
+                                  toast->logo, toast->logoCircle);
+            auto stack = ContentStack(true);
+            addText(stack, toast->title, L"base", 1);
+            addText(stack, toast->body, L"captionSubtle", tile.size == 2 ? 3 : 2);
+            face.Children().Append(stack);
+            faces.push_back(face);
+        }
     }
-    if (toastFace >= 0) {
-        faces.push_back(iconFace);
-    }
+    faces.push_back(iconFace);
     return faces;
 }
 
