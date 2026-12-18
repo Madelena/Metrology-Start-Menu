@@ -7,7 +7,7 @@
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
 // @architecture    x86-64
-// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lshell32 -luuid -lgdi32 -lpowrprof -luser32 -lshlwapi -lwinhttp
+// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lshell32 -luuid -lgdi32 -lpowrprof -luser32 -lshlwapi -lwinhttp -ldwmapi
 // ==/WindhawkMod==
 
 // =============================================================================
@@ -18,6 +18,7 @@
 
 #include <windhawk_utils.h>
 
+#include <dwmapi.h>
 #include <powrprof.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -169,6 +170,8 @@ std::wstring g_filter;
 void RenderTiles();
 void RenderAppList();
 void UpdateBadges();
+HWND FindStartWindow();
+std::wstring DescribeForeground();
 
 
 
@@ -416,18 +419,25 @@ std::vector<AppEntry> EnumerateApps() {
 
 // START CLOSER
 // Closes Start with its normal animation by pressing the Windows key for the
-// user, unless Start has already lost the foreground; call it after a launch.
+// user, unless the shell has already cloaked Start; call it after a launch.
 void CloseStart() {
-    DWORD pid = 0;
-    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
-    // An app that already took the foreground has closed Start, so the key
-    // would reopen it.
-    if (pid != GetCurrentProcessId()) {
-        Log(L"[close] skipped, Start no longer has the foreground");
+    HWND wnd = FindStartWindow();
+    BOOL cloaked = FALSE;
+    HRESULT hr = wnd ? DwmGetWindowAttribute(wnd, DWMWA_CLOAKED, &cloaked,
+                                             sizeof cloaked)
+                     : E_HANDLE;
+    // The key toggles Start, so it must not reach a closed Start; who owns
+    // the foreground is no guide, as an app can take it while Start stays open.
+    if (SUCCEEDED(hr) && cloaked) {
+        Log(L"[close] skipped, Start already cloaked (0x%x), foreground %s",
+            cloaked, DescribeForeground().c_str());
         return;
     }
-    // Start is the foreground process here, so it can pass that right on to
-    // the app it just launched before the shell hands focus elsewhere.
+    Log(L"[close] pressing Windows key, cloak %s (0x%x), foreground %s",
+        SUCCEEDED(hr) ? L"clear" : L"unknown", (unsigned)hr,
+        DescribeForeground().c_str());
+    // While Start is the foreground process it can pass that right on to the
+    // app it just launched, before the shell hands focus elsewhere.
     AllowSetForegroundWindow(ASFW_ANY);
     INPUT keys[2] = {};
     keys[0].type = keys[1].type = INPUT_KEYBOARD;
