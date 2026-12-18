@@ -260,11 +260,18 @@ bool TilesCollide(Tile const& a, Tile const& b) {
 
 
 // TILE ARRANGER
-// Arranges a group's tiles on its cells as Windows 10 did:
-// - `anchor` (an index, or -1) keeps its cell and pushes tiles it covers down
-// - unplaced tiles take the first free cell
-// - empty two-row bands close up
-void ArrangeTiles(std::vector<Tile>& tiles, int anchor) {
+// Arranges a group's tiles by Windows 10's rules, settling `anchor` (an index,
+// or -1) first so a placed, dropped or resized tile is never the one pushed:
+// - every tile keeps its row and column, snapped to its size's 2x2 block
+//   and kept inside the group
+// - a tile overlapping one settled before it moves straight down, just far
+//   enough, which can push the tiles below it down in turn
+// - nothing ever moves left or up into a gap, except that, when `collapse`, a
+//   two-cell row band empty across the whole group is removed and the bands
+//   below move up; a drop preview passes false so its cells match the pointer
+// - unplaced tiles, from layouts saved without cells, flow into the first
+//   free cell in order, once
+void ArrangeTiles(std::vector<Tile>& tiles, int anchor, bool collapse = true) {
     auto placed = [](Tile const& t) { return t.row >= 0 && t.col >= 0; };
     // Settling tiles in row-major order lets a pushed tile push those below.
     std::vector<int> order;
@@ -312,9 +319,12 @@ void ArrangeTiles(std::vector<Tile>& tiles, int anchor) {
         }
         done.push_back(i);
     }
+    if (!collapse) {
+        return;
+    }
 
-    // Closing up empty bands is what lands a drop below the group on its
-    // next row; two rows at a time keeps larger tiles on their blocks.
+    // Removing whole two-row bands, not single rows, keeps larger tiles on
+    // their 2x2 blocks.
     int bottom = 0;
     for (auto const& t : tiles) bottom = std::max(bottom, t.row + kSpanRows[t.size]);
     for (int band = 0; band < bottom;) {
@@ -334,11 +344,23 @@ void ArrangeTiles(std::vector<Tile>& tiles, int anchor) {
 
 
 // GROUP ROW COUNTER
-// Counts the rows of cells a group's tiles reach down to.
-int GroupRows(std::vector<Tile> const& tiles) {
+// Counts the rows of cells a group's tiles reach down to, leaving out tile
+// `skip` (an index, or -1).
+int GroupRows(std::vector<Tile> const& tiles, int skip = -1) {
     int rows = 0;
-    for (auto const& t : tiles) rows = std::max(rows, t.row + kSpanRows[t.size]);
+    for (int i = 0; i < (int)tiles.size(); i++) {
+        if (i != skip) rows = std::max(rows, tiles[i].row + kSpanRows[tiles[i].size]);
+    }
     return rows;
+}
+
+
+// END ROW FINDER
+// Finds the row a new pin takes, at the left of a fresh band below every tile
+// but `skip`; an even row keeps a Medium or larger tile on its 2x2 block.
+int EndRow(std::vector<Tile> const& tiles, int skip = -1) {
+    int rows = GroupRows(tiles, skip);
+    return rows + rows % 2;
 }
 
 
@@ -346,9 +368,7 @@ int GroupRows(std::vector<Tile> const& tiles) {
 // Appends a tile to the end of a group, at the left of a new row below all
 // of its tiles, as a new pin goes.
 void AppendTile(std::vector<Tile>& tiles, Tile t) {
-    // An even row keeps a Medium or larger tile on its 2x2 block.
-    int rows = GroupRows(tiles);
-    t.row = rows + rows % 2;
+    t.row = EndRow(tiles);
     t.col = 0;
     tiles.push_back(std::move(t));
 }
@@ -1928,6 +1948,10 @@ bool g_renderPending = false;
 ULONGLONG g_dragStartTick = 0;
 // Apps uninstalled during a drag, which FinishDrag forgets once it ends.
 std::vector<std::wstring> g_pendingForget;
+// Where the pointer was on the element EnableDrag started the drag from.
+wf::Point g_dragPress{};
+// The dragged tile's own element, dimmed while it is dragged.
+winrt::weak_ref<UIElement> g_dragSource;
 // One per group column, rebuilt by RenderTiles and shown only during a drag.
 std::vector<winrt::weak_ref<xc::Grid>> g_newGroupZones;
 // One per group, rebuilt by RenderTiles: its canvas, and its tile elements
@@ -1940,10 +1964,13 @@ struct GroupView {
     // reuses to get there.
     std::vector<std::pair<double, double>> offsets;
     std::vector<xa::Storyboard> slides;
+    // The empty square that marks where a drop would land, hidden otherwise.
+    winrt::weak_ref<xc::Border> slot;
     int rows = 0;
 };
 std::vector<GroupView> g_groupViews;
-// The group and cell the drop preview shows; group -1 when there is none.
+// The group and cell the drop preview shows, row -1 when from a group header;
+// group -1 when there is none.
 int g_previewGroup = -1;
 int g_previewRow = -1;
 int g_previewCol = -1;
@@ -1999,12 +2026,16 @@ void Commit() {
 
 // DRAG FINISHER
 // Finishes a drag, dropped, cancelled or timed out: clears its state and the
-// drop preview, hides the new group zones and spare bands, and runs any
-// redraw or ForgetApp it held back.
+// drop preview, undims the dragged tile, hides the new group zones and spare
+// bands, and runs any redraw or ForgetApp it held back.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
     g_drag = {};
     g_dragActive = false;
+    if (auto el = g_dragSource.get()) {
+        el.Opacity(1);
+    }
+    g_dragSource = nullptr;
     // A pending redraw replaces the tiles anyway; sliding them back first
     // would flash the old layout.
     ClearDropPreview(!g_renderPending);
@@ -2057,7 +2088,11 @@ void EnableDrag(UIElement const& el) {
         st->pressed = false;
         g_dragActive = true;
         g_dragStartTick = GetTickCount64();
-        Log(L"[drag] started");
+        // A tile's grab offset comes from here, since the one its DragStarting
+        // args report is suspect for a drag StartDragAsync began (#15).
+        g_dragPress = e.GetCurrentPoint(s.as<UIElement>()).Position();
+        Log(L"[drag] started, pointer at %.0f,%.0f on the source", g_dragPress.X,
+            g_dragPress.Y);
         ToggleNewGroupZones(true);
         auto op = s.as<UIElement>().StartDragAsync(pt);
         op.Completed([](auto&&, auto&&) {
@@ -3185,10 +3220,16 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
 
 // DRAG ACCEPTOR
 // Accepts any of this mod's drags over a drop target, as the operation its
-// source allows: Copy for an app row, Move for a tile or a group.
+// source allows (Copy for an app row, Move for a tile or a group), and dims
+// the dragged tile on the first DragOver until FinishDrag undims it.
 void AcceptDrag(xc::Panel const& target) {
     target.AllowDrop(true);
     target.DragOver([](auto&&, DragEventArgs const& e) {
+        // Dimmed here, not in DragStarting, so XAML's drag visual is taken
+        // from the tile at full opacity.
+        if (auto el = g_dragSource.get(); el && el.Opacity() == 1) {
+            el.Opacity(0.5);
+        }
         if (g_drag.kind != DragState::None) {
             e.AcceptedOperation(g_drag.kind == DragState::App
                                     ? dt::DataPackageOperation::Copy
@@ -3224,20 +3265,30 @@ std::pair<int, int> DropCell(wf::Point pos) {
 
 
 // DROP ARRANGER
-// Arranges group `gi`'s tiles as they would be with the current drag dropped
-// at (row, col), or at the first free cell for row -1.
-std::vector<Tile> ArrangeDrop(int gi, int row, int col) {
+// Arranges group `gi`'s tiles as the current drag dropped at (row, col)
+// would leave them, with no band collapsed so the cells match the pointer, or
+// where a new pin goes for row -1, and sets `anchor` to the dropped tile's
+// index.
+std::vector<Tile> ArrangeDrop(int gi, int row, int col, int& anchor) {
     auto tiles = g_layout.groups[gi].tiles;
-    int anchor;
+    // Without collapsing, a slot below the fresh band under the home layout
+    // would grow the canvas and follow the pointer down it (PreviewDrop).
+    int lowest = EndRow(tiles);
     if (g_drag.kind == DragState::TileItem && g_drag.group == gi) {
         anchor = g_drag.tile;
     } else {
         tiles.push_back(DraggedTile());
         anchor = (int)tiles.size() - 1;
     }
+    if (row < 0) {
+        row = EndRow(tiles, anchor);
+        col = 0;
+    } else {
+        row = std::min(row, lowest + 2 - CellStep(tiles[anchor].size));
+    }
     tiles[anchor].row = row;
     tiles[anchor].col = col;
-    ArrangeTiles(tiles, anchor);
+    ArrangeTiles(tiles, anchor, false);
     return tiles;
 }
 
@@ -3290,9 +3341,9 @@ void SlideTile(GroupView& view, size_t i, double dx, double dy) {
 
 
 // DROP PREVIEWER
-// Previews dropping the current drag at (row, col) in group `gi` by sliding
-// the group's tiles to where they would land, since rebuilding them mid-drag
-// would end the drag.
+// Previews dropping the current drag at (row, col) in group `gi`: an empty
+// slot marks where it would land and the tiles it would overlap slide down,
+// in place, since rebuilding them mid-drag would end the drag.
 void PreviewDrop(int gi, int row, int col) {
     if (gi == g_previewGroup && row == g_previewRow && col == g_previewCol) {
         return;
@@ -3305,14 +3356,32 @@ void PreviewDrop(int gi, int row, int col) {
     }
     auto& view = g_groupViews[gi];
     auto canvas = view.canvas.get();
-    auto tiles = ArrangeDrop(gi, row, col);
+    int anchor;
+    auto tiles = ArrangeDrop(gi, row, col, anchor);
     if (!canvas || view.cells.size() > tiles.size()) {
         return;
     }
+    // The dragged tile's own element stays home, dimmed, while the slot
+    // stands in for it.
+    int source = g_drag.kind == DragState::TileItem && g_drag.group == gi
+                     ? g_drag.tile
+                     : -1;
     for (size_t i = 0; i < view.cells.size(); i++) {
-        SlideTile(view, i, (tiles[i].col - view.cells[i].second) * kCell,
-                  (tiles[i].row - view.cells[i].first) * kCell);
+        if ((int)i != source) {
+            SlideTile(view, i, (tiles[i].col - view.cells[i].second) * kCell,
+                      (tiles[i].row - view.cells[i].first) * kCell);
+        }
     }
+    Tile const& landed = tiles[anchor];
+    if (auto slot = view.slot.get()) {
+        slot.Width(kSpanCols[landed.size] * kCell - 4);
+        slot.Height(kSpanRows[landed.size] * kCell - 4);
+        xc::Canvas::SetLeft(slot, landed.col * kCell);
+        xc::Canvas::SetTop(slot, landed.row * kCell);
+        slot.Visibility(Visibility::Visible);
+    }
+    Log(L"[drag] over group %d cell %d,%d, would land at %d,%d", gi, row, col,
+        landed.row, landed.col);
     // Growing the canvas over pushed tiles keeps the pointer on the drop
     // target when it follows them down.
     canvas.Height(CanvasRows(std::max(view.rows, GroupRows(tiles))) * kCell);
@@ -3323,15 +3392,21 @@ void PreviewDrop(int gi, int row, int col) {
 
 
 // DROP PREVIEW CLEARER
-// Clears the drop preview, sliding its tiles back home when `animate`, else
-// only forgetting it because a redraw is about to replace them.
+// Clears the drop preview, hiding its slot, and slides its tiles back home
+// when `animate`, else leaves them because a redraw is about to replace them.
 void ClearDropPreview(bool animate) {
     int gi = g_previewGroup;
     g_previewGroup = -1;
-    if (!animate || gi < 0 || gi >= (int)g_groupViews.size()) {
+    if (gi < 0 || gi >= (int)g_groupViews.size()) {
         return;
     }
     auto& view = g_groupViews[gi];
+    if (auto slot = view.slot.get()) {
+        slot.Visibility(Visibility::Collapsed);
+    }
+    if (!animate) {
+        return;
+    }
     for (size_t i = 0; i < view.tiles.size(); i++) {
         SlideTile(view, i, 0, 0);
     }
@@ -3353,8 +3428,8 @@ void RemoveDraggedTile() {
 
 // TILE DROPPER
 // Drops the current drag in group `gi`: a tile or app lands at (row, col),
-// pushing tiles it covers down, or at the first free cell when row is -1;
-// a group is moved in front of `gi`.
+// pushing tiles it covers down, or where a new pin goes when row is -1; a
+// group is moved in front of `gi`.
 void DropAt(int gi, int row, int col) {
     auto& groups = g_layout.groups;
     Log(L"[drag] drop kind %d at group %d cell %d,%d", (int)g_drag.kind, gi,
@@ -3373,8 +3448,12 @@ void DropAt(int gi, int row, int col) {
                           std::move(moved));
         }
     } else {
-        // The same arrangement PreviewDrop showed, so the drop lands there.
-        auto tiles = ArrangeDrop(gi, row, col);
+        // The arrangement PreviewDrop showed, uncollapsed until Commit's
+        // SaveLayout closes any band the tile left, so it lands by the same
+        // neighbours.
+        int anchor;
+        auto tiles = ArrangeDrop(gi, row, col, anchor);
+        Log(L"[drag] landed at %d,%d", tiles[anchor].row, tiles[anchor].col);
         if (g_drag.group != gi) {
             RemoveDraggedTile();
         }
@@ -3560,10 +3639,15 @@ xc::Grid BuildTile(int gi, int ti) {
     t.DragStarting([gi, ti, id](UIElement const& sender,
                                 DragStartingEventArgs const& e) {
         g_drag = {DragState::TileItem, id, gi, ti};
+        auto fe = sender.as<FrameworkElement>();
+        double w = fe.ActualWidth(), h = fe.ActualHeight();
         // Plus the margin, since grab offsets count from the tile's cell.
-        auto grab = e.GetPosition(sender);
-        g_drag.grabX = grab.X + 2;
-        g_drag.grabY = grab.Y + 2;
+        g_drag.grabX = std::clamp((double)g_dragPress.X, 0.0, w) + 2;
+        g_drag.grabY = std::clamp((double)g_dragPress.Y, 0.0, h) + 2;
+        auto reported = e.GetPosition(sender);
+        Log(L"[drag] tile %d,%d grabbed at %.0f,%.0f (DragStarting says %.0f,%.0f)",
+            gi, ti, g_drag.grabX, g_drag.grabY, reported.X, reported.Y);
+        g_dragSource = winrt::make_weak(sender);
         SizeGroupCanvases();
         e.Data().SetText(id);
         e.Data().RequestedOperation(dt::DataPackageOperation::Move);
@@ -3641,7 +3725,23 @@ UIElement BuildGroup(int gi) {
     });
     header.Children().Append(grip);
     AcceptDrag(header);
-    header.DragOver([](auto&&, auto&&) { ClearDropPreview(true); });
+    header.DragOver([gi](auto&&, auto&&) {
+        if (g_drag.kind == DragState::App || g_drag.kind == DragState::TileItem) {
+            PreviewDrop(gi, -1, -1);
+        } else {
+            ClearDropPreview(true);
+        }
+    });
+    header.DragLeave([gi](wf::IInspectable const& s, DragEventArgs const& e) {
+        // Moving onto the name or the grip raises this too, and moving down
+        // onto the canvas hands the preview to the canvas's DragOver.
+        auto fe = s.as<FrameworkElement>();
+        auto p = e.GetPosition(fe);
+        if (g_previewGroup == gi && g_previewRow < 0 &&
+            (p.X < 0 || p.Y < 0 || p.X >= fe.ActualWidth())) {
+            ClearDropPreview(true);
+        }
+    });
     header.Drop([gi](auto&&, DragEventArgs const& e) {
         e.Handled(true);
         DropAt(gi, -1, -1);
@@ -3678,10 +3778,24 @@ UIElement BuildGroup(int gi) {
             DropAt(gi, -1, -1);
             return;
         }
-        auto [row, col] = DropCell(e.GetPosition(s.as<UIElement>()));
+        auto pos = e.GetPosition(s.as<UIElement>());
+        Log(L"[drag] dropped with the pointer at %.0f,%.0f, grab %.0f,%.0f", pos.X,
+            pos.Y, g_drag.grabX, g_drag.grabY);
+        auto [row, col] = DropCell(pos);
         DropAt(gi, row, col);
     });
     view.canvas = winrt::make_weak(canvas);
+    // Low-opacity foreground, like Windows 10's drop outline; above the
+    // tiles, and hit-test invisible so drops reach the canvas through it.
+    xc::Border slot;
+    slot.Margin(ThicknessHelper::FromUniformLength(2));
+    slot.BorderThickness(ThicknessHelper::FromUniformLength(2));
+    slot.BorderBrush(g_dark ? Brush(0x66, 0xFF, 0xFF, 0xFF) : Brush(0x66, 0, 0, 0));
+    slot.IsHitTestVisible(false);
+    slot.Visibility(Visibility::Collapsed);
+    xc::Canvas::SetZIndex(slot, 1);
+    canvas.Children().Append(slot);
+    view.slot = winrt::make_weak(slot);
     for (int ti = 0; ti < (int)group.tiles.size(); ti++) {
         auto t = BuildTile(gi, ti);
         canvas.Children().Append(t);

@@ -55,6 +55,11 @@ menu also changes can disagree with the menu. `ReconcileColumns` decides which
 wins for the group column count, the only such setting today; give any new one
 the same rule.
 
+## Design rules
+
+- **Tile arrangement:** follows Windows 10. The rules live in `ArrangeTiles`'
+  header; change them there, not in its callers.
+
 ## Facts about Start that the code depends on
 
 Found by experiment on Windows 11 build 26300. Recheck them after a Windows
