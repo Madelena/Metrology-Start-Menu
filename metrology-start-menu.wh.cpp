@@ -1481,7 +1481,8 @@ bool ReadNotifications(std::map<std::wstring, AppLive>& out) {
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     uint64_t now = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-    // Times are FILETIMEs; 0 means the row never expires.
+    // Times are FILETIMEs; 0 means the row never expires. LatestToast relies
+    // on the newest-first order to take each app's first toast as its newest.
     std::string sql =
         "SELECT h.PrimaryId, n.Type, CAST(n.Payload AS TEXT), n.ArrivalTime "
         "FROM Notification n JOIN NotificationHandler h "
@@ -2518,11 +2519,12 @@ AppLive const* FindLive(std::wstring const& id) {
 
 
 // LATEST TOAST FINDER
-// Finds the newest toast under an app's own id, else under any id in its
-// package family, since Phone Link posts under per-feature ids; or nullptr.
+// Finds the newest toast under an app's own id or its package family's
+// non-app ids, such as Phone Link's per-feature ids; or nullptr.
 LiveToast const* LatestToast(std::wstring const& id) {
     LiveToast const* best = nullptr;
-    // Rows are read newest first, so each app's first toast is its newest.
+    // ReadNotifications reads rows newest first, so each app's first toast is
+    // its newest.
     auto newest = [&](AppLive const& live) {
         if (!live.toasts.empty() &&
             (!best || live.toasts[0].arrival > best->arrival)) {
@@ -2533,14 +2535,18 @@ LiveToast const* LatestToast(std::wstring const& id) {
         newest(*live);
     }
     auto bang = id.find(L'!');
-    if (best || bang == std::wstring::npos) {
+    if (bang == std::wstring::npos) {
         return best;
     }
     // The map is sorted, so a family's ids are one run from its prefix.
     std::wstring family = id.substr(0, bang + 1);
     for (auto it = g_live.apps.lower_bound(family);
          it != g_live.apps.end() && it->first.starts_with(family); ++it) {
-        newest(it->second);
+        // A sibling with its own Start entry, like Wino Mail's !CalendarApp
+        // beside !App, has its own tile, so its toasts are not borrowed.
+        if (it->first != id && !g_names.contains(it->first)) {
+            newest(it->second);
+        }
     }
     return best;
 }
