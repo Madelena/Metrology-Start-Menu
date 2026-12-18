@@ -1332,21 +1332,10 @@ struct LiveSnapshot {
 constexpr int kTileQueueMax = 5;
 constexpr int kToastsMax = 3;
 
-// What the last RenderTiles drew on live app tiles, for LogFaceTally.
-struct FaceTally {
-    int live = 0;       // live app tiles
-    int tileFaces = 0;  // of those, tiles showing tile notifications
-    std::vector<std::wstring> toastFaces;  // names of tiles with a toast face
-};
-
 std::mutex g_liveMutex;
 std::shared_ptr<LiveSnapshot> g_pendingLive;
 // Feed URLs the UI currently shows, published by RenderTiles.
 std::vector<std::wstring> g_feedUrls;
-// Filled by BuildLiveFaces under g_liveMutex, reset by RenderTiles.
-FaceTally g_faceTally;
-// Flips since the last LogFaceTally, counted by Flip on the UI thread.
-std::atomic<int> g_flipCount{0};
 
 
 // TEMPLATE SIZER
@@ -1834,26 +1823,6 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
     lastSignature = signature;
     std::lock_guard lock(g_liveMutex);
     g_pendingLive = snap;
-}
-
-
-// FACE TALLY LOGGER
-// Logs how many live app tiles the last redraw gave a toast face or tile
-// notification faces, and how many flips ran since the last call.
-void LogFaceTally() {
-    FaceTally tally;
-    {
-        std::lock_guard lock(g_liveMutex);
-        tally = g_faceTally;
-    }
-    std::wstring names;
-    for (auto const& n : tally.toastFaces) {
-        names += (names.empty() ? L"" : L", ") + n;
-    }
-    Log(L"[live] poll: %d live app tiles drawn, %d with tile faces, %zu with a "
-        L"toast face (%s); %d flips since the last poll",
-        tally.live, tally.tileFaces, tally.toastFaces.size(),
-        names.empty() ? L"none" : names.c_str(), g_flipCount.exchange(0));
 }
 
 
@@ -2589,6 +2558,8 @@ struct FlipState {
     std::vector<FrameworkElement> faces;
     std::vector<std::wstring> links;
     int current = 0;
+    int toastFace = -1;          // index of the toast face, -1 when none
+    std::wstring name;           // the tile's name, for the [live] open line
     double height = 0;
     ULONGLONG next = 0;
     ULONGLONG flippedAt = 0;     // tick when sb began, to spot a frozen slide
@@ -2613,6 +2584,8 @@ LiveSnapshot g_live;
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 DispatcherTimer g_flipTimer{nullptr};
+// Flips since Start last opened, counted by Flip and reset by SettleFlips.
+int g_flipCount = 0;
 
 
 // LIVE APPLIER
@@ -2920,10 +2893,13 @@ xc::StackPanel ContentStack(bool roomForBranding) {
 // FACE BUILDER
 // Builds the faces for one tile, in flip order: tile notifications for its
 // size (each with its peek image first), else the latest toast then the icon,
-// else headlines for a feed tile. Empty means the tile stays static.
+// else headlines for a feed tile, and sets toastFace to the toast face's
+// index or -1. Empty means the tile stays static.
 std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
-                                             std::vector<std::wstring>& links) {
+                                             std::vector<std::wstring>& links,
+                                             int& toastFace) {
+    toastFace = -1;
     std::vector<FrameworkElement> faces;
     bool branded = tile.size != 0;
 
@@ -2948,13 +2924,7 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     }
 
     auto live = FindLive(tile.id);
-    bool tileFaces = live && !live->tiles[tile.size].empty();
-    {
-        std::lock_guard lock(g_liveMutex);
-        g_faceTally.live++;
-        g_faceTally.tileFaces += tileFaces;
-    }
-    if (tileFaces) {
+    if (live && !live->tiles[tile.size].empty()) {
         for (auto const& b : live->tiles[tile.size]) {
             if (auto peek = UriImage(b.peek, xm::Stretch::UniformToFill)) {
                 xc::Grid face;
@@ -2995,12 +2965,11 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         body.MaxLines(tile.size == 3 ? 8 : tile.size == 2 ? 3 : 2);
         stack.Children().Append(body);
         face.Children().Append(stack);
-        // Toast first, since a redraw restarts every tile on its first face
-        // and the first flip comes 2 to 8s later, past a short look at Start.
+        // Toast first, so a look at Start within 2 to 8s of a redraw, before
+        // the first flip, shows it rather than the icon.
+        toastFace = (int)faces.size();
         faces.push_back(face);
         faces.push_back(iconFace);
-        std::lock_guard lock(g_liveMutex);
-        g_faceTally.toastFaces.push_back(chrome.name);
     }
     return faces;
 }
@@ -3182,11 +3151,19 @@ void OnFlipTick() {
 
 // FLIP SETTLER
 // Settles every live tile on its current face at rest when Start opens, so a
-// flip begun while Start was hidden neither plays nor finishes on screen.
+// flip begun while Start was hidden neither plays nor finishes on screen, and
+// logs which tiles open on their toast face.
 void SettleFlips() {
-    int frozen = 0;
+    int frozen = 0, tileFaced = 0, toasted = 0;
     ULONGLONG now = GetTickCount64(), oldest = 0;
+    std::wstring onToast;
     for (auto const& flip : g_flips) {
+        // Feed tiles are the only ones with links.
+        tileFaced += flip->toastFace < 0 && flip->links.empty();
+        toasted += flip->toastFace >= 0;
+        if (flip->toastFace >= 0 && flip->current == flip->toastFace) {
+            onToast += (onToast.empty() ? L"" : L", ") + flip->name;
+        }
         if (flip->sb) {
             // A 700ms slide still Active well past its length means its clock
             // stalled while Start was hidden; a recent one proves nothing.
@@ -3205,8 +3182,18 @@ void SettleFlips() {
         }
         flip->next = now + 2000 + rand() % 6000;
     }
-    Log(L"[live] open: %zu live tiles, %d slides frozen, oldest %llums",
-        g_flips.size(), frozen, oldest);
+    int liveApps = 0;
+    for (auto const& c : g_chromes) {
+        liveApps += c->live && !c->id.starts_with(L"rss:");
+    }
+    // TODO: drop the counts after "oldest", and g_flipCount, once a toast
+    // face is confirmed on screen when this line says one is showing.
+    Log(L"[live] open: %zu live tiles, %d slides frozen, oldest %llums; %d "
+        L"live app tiles, %d with tile faces, %d with a toast face, on it now: "
+        L"%s; %d flips since the last open",
+        g_flips.size(), frozen, oldest, liveApps, tileFaced, toasted,
+        onToast.empty() ? L"none" : onToast.c_str(), g_flipCount);
+    g_flipCount = 0;
 }
 
 
@@ -3221,7 +3208,8 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
     double h = kSpanRows[tile.size] * kCell - 4;
     std::shared_ptr<FlipState> flip;
     std::vector<std::wstring> links;
-    auto faces = tile.live ? BuildLiveFaces(tile, *chrome, iconFace, links)
+    int toastFace = -1;
+    auto faces = tile.live ? BuildLiveFaces(tile, *chrome, iconFace, links, toastFace)
                            : std::vector<FrameworkElement>{};
 
     xc::Grid host;
@@ -3240,6 +3228,8 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         flip->host = winrt::make_weak(host);
         flip->faces = std::move(faces);
         flip->links = std::move(links);
+        flip->toastFace = toastFace;
+        flip->name = chrome->name;
         flip->height = h;
         flip->next = GetTickCount64() + 2000 + rand() % 6000;
         g_flips.push_back(flip);
@@ -3900,7 +3890,6 @@ void RenderTiles() {
         }
         std::lock_guard lock(g_liveMutex);
         g_feedUrls = std::move(urls);
-        g_faceTally = {};
     }
     int cols = g_layout.columns;
     std::vector<xc::StackPanel> columns;
@@ -4647,9 +4636,8 @@ void ApplySettings() {
 
 // THE MOD INITIALIZER
 // Initializes the mod: loads the settings, then starts the worker that
-// enumerates apps and, every 2s, fetches due feeds, reads notifications and
-// logs the face tally when notificationPollSeconds has passed, and re-injects
-// in case Start rebuilt.
+// enumerates apps and, every 2s, fetches due feeds, reads notifications when
+// notificationPollSeconds has passed, and re-injects in case Start rebuilt.
 BOOL Wh_ModInit() {
     Log(L"init %s", WH_MOD_VERSION);
     LoadSettings();
@@ -4682,9 +4670,6 @@ BOOL Wh_ModInit() {
                 Log(L"[live] poll failed: %S", e.what());
             } catch (...) {
                 Log(L"[live] poll failed: unknown exception");
-            }
-            if (pollDue) {
-                LogFaceTally();
             }
             if (HWND wnd = FindStartWindow()) {
                 RunFromWindowThread(wnd, Inject);
