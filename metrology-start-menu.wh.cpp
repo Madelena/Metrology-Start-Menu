@@ -3885,9 +3885,10 @@ xc::Grid BuildGapStrip(int gi, xc::Canvas const& canvas) {
     });
     strip.DragLeave([gi](wf::IInspectable const& s, DragEventArgs const& e) {
         TrackDragHover(e);
-        // Up onto the canvas keeps the preview, which the canvas takes over.
+        // Up onto the canvas keeps the preview, which the canvas takes over;
+        // up past its side edge reaches no canvas handler, so it clears here.
         auto p = e.GetPosition(s.as<UIElement>());
-        if (g_previewGroup == gi && p.Y >= 0) {
+        if (g_previewGroup == gi && !(p.Y < 0 && p.X >= 0 && p.X < kGroupWidth)) {
             ClearDropPreview(true);
         }
     });
@@ -4084,8 +4085,8 @@ UIElement BuildNewGroupZone(int column) {
     view.zone = winrt::make_weak(zone);
     view.label = winrt::make_weak(t);
     g_newGroupZones.push_back(std::move(view));
-    // Accepted even before it opens: XAML takes the answer from the last
-    // DragOver, and a pointer held still as the zone opens raises none.
+    // Accepted while closed so a pointer held still as it opens, which raises
+    // no DragOver, still gets its drop; Drop ignores it until it has opened.
     AcceptDrag(zone);
     zone.DragOver([](auto&&, DragEventArgs const& e) {
         TrackDragHover(e);
@@ -4094,6 +4095,9 @@ UIElement BuildNewGroupZone(int column) {
     zone.DragLeave([](auto&&, DragEventArgs const& e) { TrackDragHover(e); });
     zone.Drop([column](auto&&, DragEventArgs const& e) {
         e.Handled(true);
+        if (column >= (int)g_newGroupZones.size() || !g_newGroupZones[column].open) {
+            return;
+        }
         DropInNewGroup(column);
     });
     return zone;
@@ -4728,8 +4732,11 @@ void Remove() {
     g_activatedToken = {};
     g_flips.clear();
     g_chromes.clear();
+    // Both hold Storyboards, which must be released here on the UI thread.
+    g_newGroupZones.clear();
     g_groupViews.clear();
     g_previewGroup = -1;
+    g_hoverArea = -1;
     g_hidden.clear();
     g_letterHeaders.clear();
     g_icons.clear();
