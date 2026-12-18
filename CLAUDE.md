@@ -39,6 +39,19 @@ Tail mod log.
     its own log because Wh_Log output is lost unless Windhawk's log viewer is
     open.
 - The user's layout is `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.
+- Mod settings are in the `==WindhawkModSettings==` block and stored under
+  the mod's registry key in `Settings`, which `install.ps1` never touches, so
+  they survive a redeploy. A deploy writes no defaults either, so
+  `LoadSettings` must give every missing value its default. Windhawk here is
+  1.7.3, so 2.0-only annotations such as `$min` go behind `#! ` markers.
+
+## Settings that also have a menu
+
+A mod cannot write its own Windhawk settings, so the two can disagree. The
+Windhawk value is the default; a choice in a right-click menu is saved in
+`layout.json` and wins until the Windhawk value next changes. `layout.json`
+records the Windhawk value last seen (`columnsSetting`) to tell when that
+happens (`ReconcileColumns`). Today this covers only the group column count.
 
 ## Facts about Start that the code depends on
 
@@ -95,5 +108,6 @@ update breaks something.
 - Tile images with `ms-appx:` or `ms-appdata:` sources are not resolved.
   Only `http(s)` and `file` images render.
 - There is no touch dragging.
-- Settings live only in the right-click menus. There are no Windhawk mod
-  settings.
+- The Windhawk settings page can show a column count that a menu choice has
+  since overridden (see "Settings that also have a menu"). Setting it back to
+  the value it shows changes nothing; pick a different value, or use the menu.
