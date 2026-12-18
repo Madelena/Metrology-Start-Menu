@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.6.1
+// @version         0.6.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -4414,6 +4414,10 @@ void Inject() {
             bounds.Height, g_root.Width());
     } catch (winrt::hresult_error const& e) {
         Log(L"[inject] failed: %08X %s", e.code().value, e.message().c_str());
+    } catch (std::exception const& e) {
+        Log(L"[inject] failed: %S", e.what());
+    } catch (...) {
+        Log(L"[inject] failed: unknown exception");
     }
 }
 
@@ -4520,7 +4524,12 @@ void RunFromWindowThread(HWND hwnd, void (*proc)()) {
         [](int code, WPARAM wp, LPARAM lp) -> LRESULT {
             auto* cwp = (const CWPSTRUCT*)lp;
             if (code == HC_ACTION && cwp->message == msg) {
-                ((void (*)())cwp->lParam)();
+                // An exception unwinding into user32's hook frames ends Start.
+                try {
+                    ((void (*)())cwp->lParam)();
+                } catch (...) {
+                    Log(L"[hook] proc threw");
+                }
             }
             return CallNextHookEx(nullptr, code, wp, lp);
         },
@@ -4620,7 +4629,16 @@ BOOL Wh_ModInit() {
             }
             // Feeds are checked every pass, so their refresh and a new RSS
             // tile's first fetch never wait for the notification poll.
-            PollLiveData(lastLive, lastSignature, pollDue);
+            // An exception escaping a std::thread would end Start.
+            try {
+                PollLiveData(lastLive, lastSignature, pollDue);
+            } catch (winrt::hresult_error const& e) {
+                Log(L"[live] poll failed: %08X", e.code().value);
+            } catch (std::exception const& e) {
+                Log(L"[live] poll failed: %S", e.what());
+            } catch (...) {
+                Log(L"[live] poll failed: unknown exception");
+            }
             if (HWND wnd = FindStartWindow()) {
                 RunFromWindowThread(wnd, Inject);
             }
