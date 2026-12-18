@@ -1216,6 +1216,8 @@ struct LiveBinding {
 
 struct LiveToast {
     std::wstring title, body, image, baseUri;
+    std::wstring logo;  // appLogoOverride image, such as a sender's avatar
+    bool logoCircle = false;  // its hint-crop is circle
     int64_t arrival = 0;
 };
 
@@ -1359,8 +1361,9 @@ void ParseTilePayload(std::wstring const& xml, AppLive& live) {
 
 
 // TOAST PAYLOAD PARSER
-// Parses a toast's XML into its first two texts and a face background: the
-// hero image, else a ToastGeneric toast's first inline image.
+// Parses a toast's XML into its first two texts, its appLogoOverride image,
+// and a face background: the hero image, else a ToastGeneric toast's first
+// inline image.
 LiveToast ParseToastPayload(std::wstring const& xml, int64_t arrival) {
     LiveToast toast;
     toast.arrival = arrival;
@@ -1378,9 +1381,17 @@ LiveToast ParseToastPayload(std::wstring const& xml, int64_t arrival) {
     std::wstring inlineImage;
     for (auto const& img : doc.GetElementsByTagName(L"image")) {
         auto placement = Lower(Attr(img, L"placement"));
+        if (placement == L"applogooverride") {
+            if (toast.logo.empty()) {
+                toast.logo = Attr(img, L"src");
+                toast.logoCircle = Lower(Attr(img, L"hint-crop")) == L"circle";
+            }
+            continue;
+        }
+        // No break on a hero, since the logo image may come after it.
         if (placement == L"hero") {
-            toast.image = Attr(img, L"src");
-            break;
+            if (toast.image.empty()) toast.image = Attr(img, L"src");
+            continue;
         }
         // Circle-cropped images are avatars, too small to stretch over a face.
         if ((placement.empty() || placement == L"inline") && inlineImage.empty() &&
@@ -1428,7 +1439,10 @@ void ResolveAppImages(std::wstring const& id, AppLive& live, AssetContext const&
         }
     }
     // LiveFingerprint reads toast images directly, so their hash is unused.
-    for (auto& t : live.toasts) resolve(t.baseUri, t.image, unused);
+    for (auto& t : live.toasts) {
+        resolve(t.baseUri, t.image, unused);
+        resolve(t.baseUri, t.logo, unused);
+    }
 }
 
 
@@ -1649,7 +1663,7 @@ std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
             sig += L";";
         }
         for (auto const& t : a.toasts) {
-            sig += std::to_wstring(t.arrival) + L"/" + t.image + L",";
+            sig += std::to_wstring(t.arrival) + L"/" + t.image + L"/" + t.logo + L",";
         }
     }
     for (auto const& [url, f] : snap.feeds) {
@@ -2638,11 +2652,49 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 }
 
 
+// LOGO OVERLAYER
+// Overlays a branding row's app logo with a notification's own logo image,
+// cropped to a circle when `circle` is set and shown only once it loads;
+// returns `appLogo` alone when `src` is not a web or file URI.
+FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
+                             std::wstring const& src, bool circle) {
+    if (!(src.starts_with(L"http") || src.starts_with(L"file:"))) {
+        return appLogo;
+    }
+    try {
+        xm::ImageBrush brush;
+        brush.ImageSource(xm::Imaging::BitmapImage(wf::Uri(src)));
+        brush.Stretch(xm::Stretch::UniformToFill);
+        // A Border, since its CornerRadius crops the brush and Clip cannot.
+        xc::Border image;
+        image.Width(kBrandLogo);
+        image.Height(kBrandLogo);
+        image.CornerRadius(
+            CornerRadiusHelper::FromUniformRadius(circle ? kBrandLogo / 2 : 0));
+        image.Background(brush);
+        // Transparent rather than collapsed, so that the brush still loads.
+        image.Opacity(0);
+        brush.ImageOpened([weakImage = winrt::make_weak(image),
+                           weakLogo = winrt::make_weak(appLogo)](auto&&, auto&&) {
+            if (auto i = weakImage.get()) i.Opacity(1);
+            if (auto l = weakLogo.get()) l.Opacity(0);
+        });
+        xc::Grid box;
+        box.Children().Append(appLogo);
+        box.Children().Append(image);
+        return box;
+    } catch (...) {
+        return appLogo;
+    }
+}
+
+
 // BRANDING ADDER
 // Adds a branding row, the name then the small app icon or feed glyph at the
 // bottom right (left of any badge), to `face` on Medium and larger tiles,
-// registered with `chrome`.
-void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo) {
+// registered with `chrome`; `logoSrc` overlays the app icon (OverlayLogo).
+void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
+                 std::wstring const& logoSrc = {}, bool logoCircle = false) {
     if (chrome.size == 0 || (!name && !logo)) {
         return;
     }
@@ -2667,7 +2719,7 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo)
             box.Children().Append(g);
             icon = box;
         } else {
-            icon = AppImage(chrome.id, kBrandLogo);
+            icon = OverlayLogo(AppImage(chrome.id, kBrandLogo), logoSrc, logoCircle);
         }
         icon.VerticalAlignment(VerticalAlignment::Center);
         icon.Margin(ThicknessHelper::FromLengths(name ? 8 : 0, 0, 0, 0));
@@ -2691,9 +2743,10 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo)
 // FACE FRAME MAKER
 // Makes an empty face of the tile's size, with an optional background image
 // darkened by `overlay` percent once it loads, and a branding row along the
-// bottom.
+// bottom whose app logo `logoSrc` may overlay (AddBranding).
 xc::Grid FaceFrame(std::wstring const& background, int overlay,
-                   TileChrome& chrome, bool name, bool logo) {
+                   TileChrome& chrome, bool name, bool logo,
+                   std::wstring const& logoSrc = {}, bool logoCircle = false) {
     xc::Grid face;
     if (auto img = UriImage(background, xm::Stretch::UniformToFill)) {
         face.Children().Append(img);
@@ -2709,7 +2762,7 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
             });
         }
     }
-    AddBranding(face, chrome, name, logo);
+    AddBranding(face, chrome, name, logo, logoSrc, logoCircle);
     return face;
 }
 
@@ -2781,7 +2834,8 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
 
     auto toast = tile.size == 0 ? nullptr : LatestToast(tile.id);
     if (toast) {
-        auto face = FaceFrame(toast->image, 45, chrome, true, true);
+        auto face = FaceFrame(toast->image, 45, chrome, true, true, toast->logo,
+                              toast->logoCircle);
         auto stack = ContentStack(true);
         xc::TextBlock title;
         title.Text(toast->title);
