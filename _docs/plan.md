@@ -12,7 +12,6 @@
 > - **Deploy:** builds are installed by `scripts/deploy.ps1` through a
 >   scheduled task, not pasted into Windhawk.
 > - **Not built yet:**
->   - Open file location
 >   - Importing `LayoutModification.xml`
 >   - `ms-appx` tile images
 >   - Touch dragging
