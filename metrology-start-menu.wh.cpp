@@ -2690,8 +2690,10 @@ void WatchOpenings() {
                 }
             });
     }
+    // Not a hide signal, so it leaves the focus timing fallback on.
     if (!Window::Current().Visible()) {
-        MarkHidden(L"visibility");
+        g_hiddenBy = L"visibility at injection";
+        Log(L"[visibility] hidden at injection");
     }
 }
 
