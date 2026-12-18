@@ -1330,7 +1330,8 @@ struct LiveSnapshot {
 };
 
 constexpr int kTileQueueMax = 5;
-constexpr int kToastsMax = 3;
+// Windows 10 cycled a tile through its 5 newest notifications.
+constexpr int kToastsMax = 5;
 
 std::mutex g_liveMutex;
 std::shared_ptr<LiveSnapshot> g_pendingLive;
@@ -1568,8 +1569,8 @@ bool ReadNotifications(std::map<std::wstring, AppLive>& out) {
     FILETIME ft;
     GetSystemTimeAsFileTime(&ft);
     uint64_t now = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
-    // Times are FILETIMEs; 0 means the row never expires. LatestToast relies
-    // on the newest-first order to take each app's first toast as its newest.
+    // Times are FILETIMEs; 0 means the row never expires. RecentToasts relies
+    // on the newest-first order, and toastCondensed rows are left out as empty.
     std::string sql =
         "SELECT h.PrimaryId, n.Type, CAST(n.Payload AS TEXT), n.ArrivalTime "
         "FROM Notification n JOIN NotificationHandler h "
@@ -1600,8 +1601,16 @@ bool ReadNotifications(std::map<std::wstring, AppLive>& out) {
                 doc.LoadXml(payload);
                 live.badge = std::wstring(doc.DocumentElement().GetAttribute(L"value"));
             } else if (type == L"toast" && live.toasts.size() < kToastsMax) {
-                live.toasts.push_back(
-                    ParseToastPayload(std::wstring(payload), int64(stmt, 3)));
+                auto toast = ParseToastPayload(std::wstring(payload), int64(stmt, 3));
+                // An app that reposts the same text would fill its queue with
+                // one face repeated, so only its newest copy is kept.
+                bool repeat = std::any_of(
+                    live.toasts.begin(), live.toasts.end(), [&](LiveToast const& t) {
+                        return t.title == toast.title && t.body == toast.body;
+                    });
+                if (!repeat && !(toast.title.empty() && toast.body.empty())) {
+                    live.toasts.push_back(std::move(toast));
+                }
             }
         } catch (...) {
             // A payload the XML parser rejects is skipped, not fatal.
@@ -2754,7 +2763,8 @@ struct FlipState {
     std::vector<FrameworkElement> faces;
     std::vector<std::wstring> links;
     int current = 0;
-    int toastFace = -1;          // index of the toast face, -1 when none
+    int toastFace = -1;          // index of the first toast face, -1 when none
+    int toastFaces = 0;          // how many toast faces follow from there
     std::wstring name;           // the tile's name, for the [live] open line
     double height = 0;
     ULONGLONG next = 0;
@@ -2820,37 +2830,45 @@ AppLive const* FindLive(std::wstring const& id) {
 }
 
 
-// LATEST TOAST FINDER
-// Finds the newest toast under an app's own id or its package family's
-// non-app ids, such as Phone Link's per-feature ids; or nullptr.
-LiveToast const* LatestToast(std::wstring const& id) {
-    LiveToast const* best = nullptr;
-    // ReadNotifications reads rows newest first, so each app's first toast is
-    // its newest.
-    auto newest = [&](AppLive const& live) {
-        if (!live.toasts.empty() &&
-            (!best || live.toasts[0].arrival > best->arrival)) {
-            best = &live.toasts[0];
-        }
+// RECENT TOAST FINDER
+// Finds up to kToastsMax newest toasts, newest first, under an app's own id
+// and its package family's non-app ids, such as Phone Link's per-feature ids.
+std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
+    std::vector<LiveToast const*> found;
+    auto take = [&](AppLive const& live) {
+        for (auto const& t : live.toasts) found.push_back(&t);
     };
     if (auto live = FindLive(id)) {
-        newest(*live);
+        take(*live);
     }
     auto bang = id.find(L'!');
-    if (bang == std::wstring::npos) {
-        return best;
-    }
-    // The map is sorted, so a family's ids are one run from its prefix.
-    std::wstring family = id.substr(0, bang + 1);
-    for (auto it = g_live.apps.lower_bound(family);
-         it != g_live.apps.end() && it->first.starts_with(family); ++it) {
-        // A sibling with its own Start entry, like Wino Mail's !CalendarApp
-        // beside !App, has its own tile, so its toasts are not borrowed.
-        if (it->first != id && !g_names.contains(it->first)) {
-            newest(it->second);
+    if (bang != std::wstring::npos) {
+        // The map is sorted, so a family's ids are one run from its prefix.
+        std::wstring family = id.substr(0, bang + 1);
+        for (auto it = g_live.apps.lower_bound(family);
+             it != g_live.apps.end() && it->first.starts_with(family); ++it) {
+            // A sibling with its own Start entry, like Wino Mail's !CalendarApp
+            // beside !App, has its own tile, so its toasts are not borrowed.
+            if (it->first != id && !g_names.contains(it->first)) {
+                take(it->second);
+            }
         }
     }
-    return best;
+    // Stable, so the tile's own toasts, taken first, win ties on arrival.
+    std::stable_sort(found.begin(), found.end(), [](auto a, auto b) {
+        return a->arrival > b->arrival;
+    });
+    std::vector<LiveToast const*> recent;
+    for (auto t : found) {
+        if (recent.size() >= (size_t)kToastsMax) break;
+        // ReadNotifications drops repeats within one id; this drops them
+        // across a family's ids.
+        bool repeat = std::any_of(recent.begin(), recent.end(), [&](auto r) {
+            return r->title == t->title && r->body == t->body;
+        });
+        if (!repeat) recent.push_back(t);
+    }
+    return recent;
 }
 
 
@@ -3088,9 +3106,9 @@ xc::StackPanel ContentStack(bool roomForBranding) {
 
 // FACE BUILDER
 // Builds the faces for one tile, in flip order: tile notifications for its
-// size (each with its peek image first), else the latest toast then the icon,
-// else headlines for a feed tile, and sets toastFace to the toast face's
-// index or -1. Empty means the tile stays static.
+// size (each with its peek image first), else up to kToastsMax recent toasts,
+// newest first, then the icon, else headlines for a feed tile; sets toastFace
+// to the first toast face's index or -1. Empty means the tile stays static.
 std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
                                              std::vector<std::wstring>& links,
@@ -3143,8 +3161,12 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         return faces;
     }
 
-    auto toast = tile.size == 0 ? nullptr : LatestToast(tile.id);
-    if (toast) {
+    if (tile.size == 0) {
+        return faces;
+    }
+    // Toasts first, so a look at Start within 2 to 8s of a redraw, before the
+    // first flip, shows the newest rather than the icon.
+    for (auto toast : RecentToasts(tile.id)) {
         auto face = FaceFrame(toast->image, 45, chrome, true, true, toast->logo,
                               toast->logoCircle);
         auto stack = ContentStack(true);
@@ -3161,10 +3183,10 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         body.MaxLines(tile.size == 3 ? 8 : tile.size == 2 ? 3 : 2);
         stack.Children().Append(body);
         face.Children().Append(stack);
-        // Toast first, so a look at Start within 2 to 8s of a redraw, before
-        // the first flip, shows it rather than the icon.
-        toastFace = (int)faces.size();
+        if (toastFace < 0) toastFace = (int)faces.size();
         faces.push_back(face);
+    }
+    if (toastFace >= 0) {
         faces.push_back(iconFace);
     }
     return faces;
@@ -3348,17 +3370,22 @@ void OnFlipTick() {
 // FLIP SETTLER
 // Settles every live tile on its current face at rest when Start opens, so a
 // flip begun while Start was hidden neither plays nor finishes on screen, and
-// logs which tiles open on their toast face.
+// logs which tiles open on a toast face.
 void SettleFlips() {
-    int frozen = 0, tileFaced = 0, toasted = 0;
+    int frozen = 0, tileFaced = 0, toasted = 0, toastFaces = 0;
     ULONGLONG now = GetTickCount64(), oldest = 0;
     std::wstring onToast;
     for (auto const& flip : g_flips) {
         // Feed tiles are the only ones with links.
         tileFaced += flip->toastFace < 0 && flip->links.empty();
         toasted += flip->toastFace >= 0;
-        if (flip->toastFace >= 0 && flip->current == flip->toastFace) {
-            onToast += (onToast.empty() ? L"" : L", ") + flip->name;
+        toastFaces += flip->toastFaces;
+        int nth = flip->current - flip->toastFace;
+        if (flip->toastFace >= 0 && nth >= 0 && nth < flip->toastFaces) {
+            // Logged as "Wino Mail 2/5" for the second newest of five toasts.
+            onToast += (onToast.empty() ? L"" : L", ") + flip->name + L" " +
+                       std::to_wstring(nth + 1) + L"/" +
+                       std::to_wstring(flip->toastFaces);
         }
         if (flip->sb) {
             // A 700ms slide still Active well past its length means its clock
@@ -3385,9 +3412,9 @@ void SettleFlips() {
     // TODO: drop the counts after "oldest", and g_flipCount, once a toast
     // face is confirmed on screen when this line says one is showing.
     Log(L"[live] open: %zu live tiles, %d slides frozen, oldest %llums; %d "
-        L"live app tiles, %d with tile faces, %d with a toast face, on it now: "
-        L"%s; %d flips since the last open",
-        g_flips.size(), frozen, oldest, liveApps, tileFaced, toasted,
+        L"live app tiles, %d with tile faces, %d with toast faces (%d in all), "
+        L"on one now: %s; %d flips since the last open",
+        g_flips.size(), frozen, oldest, liveApps, tileFaced, toasted, toastFaces,
         onToast.empty() ? L"none" : onToast.c_str(), g_flipCount);
     g_flipCount = 0;
 }
@@ -3422,9 +3449,11 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         }
         flip = std::make_shared<FlipState>();
         flip->host = winrt::make_weak(host);
+        flip->toastFace = toastFace;
+        // BuildLiveFaces puts only the icon face after the toast faces.
+        flip->toastFaces = toastFace < 0 ? 0 : (int)faces.size() - toastFace - 1;
         flip->faces = std::move(faces);
         flip->links = std::move(links);
-        flip->toastFace = toastFace;
         flip->name = chrome->name;
         flip->height = h;
         flip->next = GetTickCount64() + 2000 + rand() % 6000;
