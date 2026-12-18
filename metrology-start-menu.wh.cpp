@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.5.1
+// @version         0.5.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -1558,12 +1558,13 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
 }
 
 
-// The small app logo on a branding row, as on Windows 10's Medium and larger
-// live tiles; the row is this tall and sits this far above the tile's bottom.
-constexpr double kBrandLogo = 24;
+// A branding row on Medium and larger live tiles is this tall, sits this far
+// above the tile's bottom, and ends in a small app logo this size.
+constexpr double kBrandRow = 24;
 constexpr double kBrandBottom = 4;
+constexpr double kBrandLogo = 16;
 // Bottom margin that keeps face content above that strip.
-constexpr double kBrandRoom = kBrandBottom + kBrandLogo + 2;
+constexpr double kBrandRoom = kBrandBottom + kBrandRow + 2;
 
 
 // BADGE ROOM RESERVER
@@ -1584,8 +1585,9 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 
 
 // BRANDING ADDER
-// Adds a branding row, the small app icon or feed glyph then the name, along
-// the bottom of `face` on Medium and larger tiles, registered with `chrome`.
+// Adds a branding row, the name then the small app icon or feed glyph at the
+// bottom right (left of any badge), to `face` on Medium and larger tiles,
+// registered with `chrome`.
 void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo) {
     if (chrome.size == 0 || (!name && !logo)) {
         return;
@@ -1593,19 +1595,19 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo)
     xc::Grid row;
     row.VerticalAlignment(VerticalAlignment::Bottom);
     // A fixed height keeps the name at the same place with or without a logo.
-    row.Height(kBrandLogo);
-    xc::ColumnDefinition logoCol, nameCol;
-    logoCol.Width(GridLengthHelper::Auto());
+    row.Height(kBrandRow);
+    xc::ColumnDefinition nameCol, logoCol;
     nameCol.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
-    row.ColumnDefinitions().Append(logoCol);
+    logoCol.Width(GridLengthHelper::Auto());
     row.ColumnDefinitions().Append(nameCol);
+    row.ColumnDefinitions().Append(logoCol);
     if (logo) {
         FrameworkElement icon{nullptr};
         if (chrome.id.starts_with(L"rss:")) {
             xc::Grid box;
             box.Width(kBrandLogo);
             box.Height(kBrandLogo);
-            auto g = Glyph(L"\uE774", 18);
+            auto g = Glyph(L"\uE774", 12);
             g.HorizontalAlignment(HorizontalAlignment::Center);
             g.VerticalAlignment(VerticalAlignment::Center);
             box.Children().Append(g);
@@ -1613,7 +1615,9 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo)
         } else {
             icon = AppImage(chrome.id, kBrandLogo);
         }
-        icon.Margin(ThicknessHelper::FromLengths(0, 0, name ? 8 : 0, 0));
+        icon.VerticalAlignment(VerticalAlignment::Center);
+        icon.Margin(ThicknessHelper::FromLengths(name ? 8 : 0, 0, 0, 0));
+        xc::Grid::SetColumn(icon, 1);
         row.Children().Append(icon);
     }
     if (name) {
@@ -1622,7 +1626,6 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo)
         label.FontSize(12);
         label.TextTrimming(TextTrimming::CharacterEllipsis);
         label.VerticalAlignment(VerticalAlignment::Center);
-        xc::Grid::SetColumn(label, 1);
         row.Children().Append(label);
     }
     face.Children().Append(row);
@@ -1774,7 +1777,7 @@ FrameworkElement MakeBadge(std::wstring const& value, int size) {
     // Centered in a strip placed like a branding row, to line up with the name.
     badge.VerticalAlignment(VerticalAlignment::Center);
     xc::Grid slot;
-    slot.Height(kBrandLogo);
+    slot.Height(kBrandRow);
     slot.HorizontalAlignment(HorizontalAlignment::Right);
     slot.VerticalAlignment(VerticalAlignment::Bottom);
     slot.Margin(ThicknessHelper::FromLengths(0, 0, 8, kBrandBottom));
