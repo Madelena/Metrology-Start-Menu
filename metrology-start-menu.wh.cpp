@@ -10,6 +10,34 @@
 // @compilerOptions -lole32 -loleaut32 -lruntimeobject -lshell32 -luuid -lgdi32 -lpowrprof -luser32 -lshlwapi -lwinhttp
 // ==/WindhawkMod==
 
+// ==WindhawkModSettings==
+/*
+- columnCount: 2
+  $name: Group columns
+  $description: Number of group columns in the tile area, 1 to 4. A choice made in the tile area menu holds until this value next changes.
+  #! $min: 1
+  #! $max: 4
+- feedRefreshMinutes: 15
+  $name: RSS refresh interval (minutes)
+  $description: How often RSS tiles fetch their feed again.
+  #! $min: 1
+  #! $max: 1440
+- notificationPollSeconds: 10
+  $name: Notification poll interval (seconds)
+  $description: How often live tiles and badges check Windows' notification database for new content.
+  #! $min: 2
+  #! $max: 300
+- flipSeconds: 6
+  $name: Live tile flip interval (seconds)
+  $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison.
+  #! $min: 2
+  #! $max: 60
+- entranceAnimation: true
+  $name: Entrance animation
+  $description: Group columns rise and fade in when Start opens.
+*/
+// ==/WindhawkModSettings==
+
 // =============================================================================
 // METROLOGY START MENU
 // =============================================================================
@@ -122,7 +150,18 @@ struct Group {
 
 struct Layout {
     int columns = 2;
+    int columnsSetting = 0;  // columnCount last seen; see ReconcileColumns
     std::vector<Group> groups;
+};
+
+// Windhawk settings, filled by LoadSettings before anything reads them and
+// read lock-free by the UI thread and the worker.
+struct Settings {
+    std::atomic<int> columns;
+    std::atomic<int> feedRefreshMin;
+    std::atomic<int> pollSec;
+    std::atomic<int> flipSec;
+    std::atomic<bool> entrance;
 };
 
 // What is being dragged; the DataPackage carries text only to satisfy XAML,
@@ -136,6 +175,7 @@ struct DragState {
 
 std::atomic<bool> g_unloading{false};
 std::thread g_worker;
+Settings g_settings;
 
 // Apps enumerated on the worker, waiting for the UI thread to pick them up.
 std::mutex g_pendingMutex;
@@ -144,6 +184,9 @@ std::shared_ptr<std::vector<AppEntry>> g_pendingApps;
 // UI thread only.
 bool g_injected = false;
 Layout g_layout;
+// Set once g_layout holds a loaded or seeded layout, so saving cannot
+// overwrite layout.json with the empty one Inject starts from.
+bool g_layoutLoaded = false;
 DragState g_drag;
 std::vector<AppEntry> g_apps;
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_icons;
@@ -235,6 +278,8 @@ void SaveLayout() {
     root.SetNamedValue(L"version", wj::JsonValue::CreateNumberValue(1));
     root.SetNamedValue(L"columns",
                        wj::JsonValue::CreateNumberValue(g_layout.columns));
+    root.SetNamedValue(L"columnsSetting",
+                       wj::JsonValue::CreateNumberValue(g_layout.columnsSetting));
     wj::JsonArray jgroups;
     for (auto const& g : groups) {
         wj::JsonObject jg;
@@ -266,9 +311,27 @@ void SaveLayout() {
 }
 
 
+// COLUMN RECONCILER
+// Reconciles g_layout's column count with the columnCount setting, which wins
+// only when it changed since last seen; returns true when the layout needs
+// saving.
+bool ReconcileColumns() {
+    int setting = g_settings.columns;
+    if (g_layout.columnsSetting == setting) {
+        return false;
+    }
+    // A layout saved before settings existed keeps its menu choice.
+    if (g_layout.columnsSetting != 0) {
+        g_layout.columns = setting;
+    }
+    g_layout.columnsSetting = setting;
+    return true;
+}
+
+
 // LAYOUT LOADER
-// Loads the layout file into g_layout, returning false when there is none
-// or it does not parse.
+// Loads the layout file into g_layout and reconciles its column count,
+// returning false when there is none or it does not parse.
 bool LoadLayout() {
     HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_READ, FILE_SHARE_READ,
                            nullptr, OPEN_EXISTING, 0, nullptr);
@@ -288,6 +351,7 @@ bool LoadLayout() {
     Layout layout;
     layout.columns = std::clamp(
         (int)root.GetNamedNumber(L"columns", 2), 1, 4);
+    layout.columnsSetting = (int)root.GetNamedNumber(L"columnsSetting", 0);
     for (auto const& gv : root.GetNamedArray(L"groups", wj::JsonArray())) {
         auto jg = gv.GetObject();
         Group g;
@@ -303,6 +367,10 @@ bool LoadLayout() {
         layout.groups.push_back(std::move(g));
     }
     g_layout = std::move(layout);
+    g_layoutLoaded = true;
+    if (ReconcileColumns()) {
+        SaveLayout();
+    }
     return true;
 }
 
@@ -330,7 +398,9 @@ void SeedLayout() {
         g.tiles.push_back({g_apps[i].id, 1, true});
     }
     g_layout = Layout{};
+    g_layout.columns = g_layout.columnsSetting = g_settings.columns;
     g_layout.groups.push_back(std::move(g));
+    g_layoutLoaded = true;
     SaveLayout();
     Log(L"[layout] seeded %zu tiles", g_layout.groups[0].tiles.size());
 }
@@ -839,7 +909,6 @@ struct LiveSnapshot {
 
 constexpr int kTileQueueMax = 5;
 constexpr int kToastsMax = 3;
-constexpr ULONGLONG kFeedRefreshMs = 15 * 60 * 1000;
 
 std::mutex g_liveMutex;
 std::shared_ptr<LiveSnapshot> g_pendingLive;
@@ -1258,26 +1327,47 @@ std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
 }
 
 
-// LIVE DATA POLLER
-// Polls notifications and due feeds once, keeping the last data for any read
-// that fails, and hands a snapshot to the UI thread when anything changed.
-void PollLiveData(LiveSnapshot& last, std::string& lastSignature) {
-    auto snap = std::make_shared<LiveSnapshot>();
-    // An empty snapshot would turn every live tile static until the next poll.
-    if (!ReadNotifications(snap->apps)) {
-        snap->apps = last.apps;
-        Log(L"[live] keeping the last %zu apps' live data", snap->apps.size());
-    }
+// FEED DUE CHECKER
+// Checks whether a feed has never been fetched or is older than the
+// feedRefreshMinutes setting.
+bool FeedDue(LiveSnapshot const& last, std::wstring const& url) {
+    auto it = last.feeds.find(url);
+    return it == last.feeds.end() ||
+           GetTickCount64() - it->second.fetched >
+               g_settings.feedRefreshMin * 60000ULL;
+}
 
+
+// LIVE DATA POLLER
+// Polls the notification database when notifications is true and any due
+// feeds, keeping the last data for any read skipped or failed, and hands a
+// snapshot to the UI thread when anything changed.
+void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
+                  bool notifications) {
     std::vector<std::wstring> urls;
     {
         std::lock_guard lock(g_liveMutex);
         urls = g_feedUrls;
     }
+    if (!notifications && std::none_of(urls.begin(), urls.end(),
+                                       [&](auto const& url) {
+                                           return FeedDue(last, url);
+                                       })) {
+        return;
+    }
+
+    auto snap = std::make_shared<LiveSnapshot>();
+    if (!notifications) {
+        snap->apps = last.apps;
+    } else if (!ReadNotifications(snap->apps)) {
+        // Empty data would turn every live tile static until the next poll.
+        snap->apps = last.apps;
+        Log(L"[live] keeping the last %zu apps' live data", snap->apps.size());
+    }
+
     for (auto const& url : urls) {
         auto it = last.feeds.find(url);
-        bool due = it == last.feeds.end() ||
-                   GetTickCount64() - it->second.fetched > kFeedRefreshMs;
+        bool due = FeedDue(last, url);
         Feed feed = due ? FetchFeed(url) : it->second;
         // A failed refresh keeps the old headlines until the next one is due.
         if (due && feed.items.empty() && it != last.feeds.end() &&
@@ -2300,9 +2390,16 @@ void Flip(std::shared_ptr<FlipState> const& flip) {
 }
 
 
+// FLIP DELAY PICKER
+// Picks the wait before a live tile's next flip: the flipSeconds setting plus
+// up to 4s at random, so tiles never flip in unison.
+ULONGLONG FlipDelay() {
+    return g_settings.flipSec * 1000ULL + rand() % 4000;
+}
+
+
 // FLIP TICKER
-// Ticks once a second and flips every live tile whose turn has come, each on
-// its own 6 to 10 second rhythm so they never flip in unison.
+// Ticks once a second and flips every live tile whose turn has come.
 void OnFlipTick() {
     ULONGLONG now = GetTickCount64();
     // A drag XAML never reports finished must not block redraws for good.
@@ -2314,7 +2411,7 @@ void OnFlipTick() {
             continue;
         }
         Flip(flip);
-        flip->next = now + 6000 + rand() % 4000;
+        flip->next = now + FlipDelay();
     }
 }
 
@@ -3138,12 +3235,15 @@ void Inject() {
                     return;
                 }
                 bool opened = deactivatedAt && now - deactivatedAt > 1000;
+                bool entrance = opened && g_settings.entrance;
                 Log(L"[activate] state %d, %llums after deactivation%s",
                     (int)state, deactivatedAt ? now - deactivatedAt : 0,
-                    opened ? L", playing entrance" : L"");
+                    entrance ? L", playing entrance" : L"");
                 deactivatedAt = 0;
                 if (opened) {
                     SettleFlips();
+                }
+                if (entrance) {
                     PlayEntrance();
                 }
             });
@@ -3267,16 +3367,73 @@ void RunFromWindowThread(HWND hwnd, void (*proc)()) {
 
 
 // =============================================================================
+// SETTINGS
+// =============================================================================
+// Reads the values of the settings block at the top and applies changes live.
+
+
+// SETTINGS LOADER
+// Loads the Windhawk settings into g_settings, clamped to their ranges, with
+// a missing value at its default; safe on any thread.
+void LoadSettings() {
+    // A missing value reads 0, and none is stored until the settings page is
+    // first saved, since install.ps1 registers the mod without settings; so
+    // when every number reads 0, entranceAnimation's 0 is not a stored false.
+    bool stored = Wh_GetIntSetting(L"columnCount") ||
+                  Wh_GetIntSetting(L"feedRefreshMinutes") ||
+                  Wh_GetIntSetting(L"notificationPollSeconds") ||
+                  Wh_GetIntSetting(L"flipSeconds");
+    auto number = [](wchar_t const* name, int fallback, int lo, int hi) {
+        int v = Wh_GetIntSetting(name);
+        return v ? std::clamp(v, lo, hi) : fallback;
+    };
+    g_settings.columns = number(L"columnCount", 2, 1, 4);
+    g_settings.feedRefreshMin = number(L"feedRefreshMinutes", 15, 1, 1440);
+    g_settings.pollSec = number(L"notificationPollSeconds", 10, 2, 300);
+    g_settings.flipSec = number(L"flipSeconds", 6, 2, 60);
+    g_settings.entrance =
+        !stored || Wh_GetIntSetting(L"entranceAnimation") != 0;
+    Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
+        L"%ds, entrance %s",
+        g_settings.columns.load(), g_settings.feedRefreshMin.load(),
+        g_settings.pollSec.load(), g_settings.flipSec.load(),
+        g_settings.entrance ? L"on" : L"off");
+}
+
+
+// SETTINGS APPLIER
+// Applies reloaded settings on Start's UI thread: redraws the tiles for a new
+// column count and pulls each live tile's next flip within the new interval.
+void ApplySettings() {
+    // Inject reads the settings itself when it next builds the UI.
+    if (!g_injected) {
+        return;
+    }
+    // Must stay idempotent: two live RunFromWindowThread hooks both run this.
+    if (g_layoutLoaded && ReconcileColumns()) {
+        Commit();
+    }
+    ULONGLONG now = GetTickCount64();
+    for (auto const& flip : g_flips) {
+        flip->next = (std::min)(flip->next, now + FlipDelay());
+    }
+}
+
+
+
+// =============================================================================
 // WINDHAWK ENTRY POINTS
 // =============================================================================
 // A worker enumerates apps and keeps the UI injected while the mod is loaded.
 
 
 // THE MOD INITIALIZER
-// Initializes the mod: starts the worker that enumerates apps, then polls
-// live data every 10s and re-injects every 2s in case Start rebuilt its frame.
+// Initializes the mod: loads the settings, then starts the worker that
+// enumerates apps and, every 2s, fetches due feeds, reads notifications when
+// notificationPollSeconds has passed, and re-injects in case Start rebuilt.
 BOOL Wh_ModInit() {
     Log(L"init %s", WH_MOD_VERSION);
+    LoadSettings();
     g_worker = std::thread([] {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
@@ -3286,11 +3443,18 @@ BOOL Wh_ModInit() {
         }
         LiveSnapshot lastLive;
         std::string lastSignature;
-        for (int tick = 0; !g_unloading; tick++) {
-            // Live data every 10s; injection checks every 2s.
-            if (tick % 5 == 0) {
-                PollLiveData(lastLive, lastSignature);
+        ULONGLONG lastPoll = 0;
+        while (!g_unloading) {
+            // Timed rather than counted, so a changed interval applies at once.
+            ULONGLONG now = GetTickCount64();
+            bool pollDue =
+                !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
+            if (pollDue) {
+                lastPoll = now;
             }
+            // Feeds are checked every pass, so their refresh and a new RSS
+            // tile's first fetch never wait for the notification poll.
+            PollLiveData(lastLive, lastSignature, pollDue);
             if (HWND wnd = FindStartWindow()) {
                 RunFromWindowThread(wnd, Inject);
             }
@@ -3313,5 +3477,16 @@ void Wh_ModUninit() {
     }
     if (HWND wnd = FindStartWindow()) {
         RunFromWindowThread(wnd, Remove);
+    }
+}
+
+
+// THE SETTINGS CHANGE HANDLER
+// Handles a settings change from Windhawk's settings page: reloads the
+// settings, then applies them on Start's UI thread without a restart.
+void Wh_ModSettingsChanged() {
+    LoadSettings();
+    if (HWND wnd = FindStartWindow()) {
+        RunFromWindowThread(wnd, ApplySettings);
     }
 }
