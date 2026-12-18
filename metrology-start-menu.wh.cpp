@@ -414,8 +414,34 @@ std::vector<AppEntry> EnumerateApps() {
 }
 
 
+// START CLOSER
+// Closes Start with its normal animation by pressing the Windows key for the
+// user, unless Start has already lost the foreground; call it after a launch.
+void CloseStart() {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    // An app that already took the foreground has closed Start, so the key
+    // would reopen it.
+    if (pid != GetCurrentProcessId()) {
+        Log(L"[close] skipped, Start no longer has the foreground");
+        return;
+    }
+    // Start is the foreground process here, so it can pass that right on to
+    // the app it just launched before the shell hands focus elsewhere.
+    AllowSetForegroundWindow(ASFW_ANY);
+    INPUT keys[2] = {};
+    keys[0].type = keys[1].type = INPUT_KEYBOARD;
+    keys[0].ki.wVk = keys[1].ki.wVk = VK_LWIN;
+    keys[1].ki.dwFlags = KEYEVENTF_KEYUP;
+    if (SendInput(2, keys, sizeof(INPUT)) != 2) {
+        Log(L"[close] SendInput failed: %u", GetLastError());
+    }
+}
+
+
 // APP LAUNCHER
-// Launches an AppsFolder id, or any other shell target given with a scheme.
+// Launches an AppsFolder id, or any other shell target given with a scheme,
+// then closes Start.
 void Launch(std::wstring const& target) {
     std::wstring t = target.find(L':') != std::wstring::npos &&
                              target.find(L"!") == std::wstring::npos
@@ -425,14 +451,20 @@ void Launch(std::wstring const& target) {
                                       nullptr, SW_SHOWNORMAL);
     if (res <= 32) {
         Log(L"[launch] %s failed: %d", t.c_str(), (int)res);
+        return;
     }
+    CloseStart();
 }
 
 
 // COMMAND RUNNER
-// Runs a system command such as shutdown.exe without a console window.
+// Runs a system command such as shutdown.exe without a console window, then
+// closes Start.
 void RunCommand(wchar_t const* exe, wchar_t const* args) {
-    ShellExecuteW(nullptr, L"open", exe, args, nullptr, SW_HIDE);
+    if ((INT_PTR)ShellExecuteW(nullptr, L"open", exe, args, nullptr,
+                               SW_HIDE) > 32) {
+        CloseStart();
+    }
 }
 
 
@@ -2141,7 +2173,10 @@ UIElement BuildTile(int gi, int ti) {
             !flip->links[flip->current].empty()) {
             link = flip->links[flip->current];
         }
-        ShellExecuteW(nullptr, L"open", link.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+        if ((INT_PTR)ShellExecuteW(nullptr, L"open", link.c_str(), nullptr,
+                                   nullptr, SW_SHOWNORMAL) > 32) {
+            CloseStart();
+        }
     });
 
     xc::MenuFlyout menu;
