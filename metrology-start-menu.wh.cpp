@@ -32,9 +32,12 @@
   $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison.
   #! $min: 2
   #! $max: 60
-- entranceAnimation: true
+- entrance: "on"
   $name: Entrance animation
   $description: Group columns rise and fade in when Start opens.
+  $options:
+    - "on": "On"
+    - "off": "Off"
 */
 // ==/WindhawkModSettings==
 
@@ -4271,13 +4274,8 @@ void RunFromWindowThread(HWND hwnd, void (*proc)()) {
 // Loads the Windhawk settings into g_settings, clamped to their ranges, with
 // a missing value at its default; safe on any thread.
 void LoadSettings() {
-    // A missing value reads 0, and none is stored until the settings page is
-    // first saved, since install.ps1 registers the mod without settings; so
-    // when every number reads 0, entranceAnimation's 0 is not a stored false.
-    bool stored = Wh_GetIntSetting(L"columnCount") ||
-                  Wh_GetIntSetting(L"feedRefreshMinutes") ||
-                  Wh_GetIntSetting(L"notificationPollSeconds") ||
-                  Wh_GetIntSetting(L"flipSeconds");
+    // Windhawk stores only values changed on its settings page, and a missing
+    // number reads 0, which is outside every range here.
     auto number = [](wchar_t const* name, int fallback, int lo, int hi) {
         int v = Wh_GetIntSetting(name);
         return v ? std::clamp(v, lo, hi) : fallback;
@@ -4286,8 +4284,11 @@ void LoadSettings() {
     g_settings.feedRefreshMin = number(L"feedRefreshMinutes", 15, 1, 1440);
     g_settings.pollSec = number(L"notificationPollSeconds", 10, 2, 300);
     g_settings.flipSec = number(L"flipSeconds", 6, 2, 60);
-    g_settings.entrance =
-        !stored || Wh_GetIntSetting(L"entranceAnimation") != 0;
+    // A string, as a missing boolean reads like a stored false, and not named
+    // entranceAnimation, where 0.6.0 may have left a number.
+    PCWSTR entrance = Wh_GetStringSetting(L"entrance");
+    g_settings.entrance = wcscmp(entrance, L"off") != 0;
+    Wh_FreeStringSetting(entrance);
     Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
         L"%ds, entrance %s",
         g_settings.columns.load(), g_settings.feedRefreshMin.load(),
