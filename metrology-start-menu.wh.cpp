@@ -107,10 +107,13 @@ struct AppEntry {
 };
 
 // An id starting with "rss:" is a feed tile; anything else is an AppsFolder id.
+// Row and col are the top-left cell, -1 until ArrangeTiles places the tile.
 struct Tile {
     std::wstring id;
     int size = 1;
     bool live = true;
+    int row = -1;
+    int col = -1;
 };
 
 struct Group {
@@ -131,6 +134,10 @@ struct DragState {
     std::wstring appId;
     int group = -1;
     int tile = -1;
+    // Where the pointer holds the dragged tile, from its top-left; an app row
+    // has no tile yet, so it holds a Medium tile by the middle.
+    double grabX = kCell;
+    double grabY = kCell;
 };
 
 std::atomic<bool> g_unloading{false};
@@ -169,6 +176,111 @@ std::wstring g_filter;
 void RenderTiles();
 void RenderAppList();
 void UpdateBadges();
+
+
+
+// =============================================================================
+// TILE PLACEMENT
+// =============================================================================
+// Places tiles on a group's grid of cells, kGroupCells wide, as Windows 10 did.
+
+
+// CELL STEPPER
+// Steps a tile size to its alignment: Small tiles sit on any cell, larger ones
+// on every other cell, so they stay in Windows 10's 2x2 blocks.
+int CellStep(int size) {
+    return size == 0 ? 1 : 2;
+}
+
+
+// TILE COLLISION CHECKER
+// Checks whether two placed tiles cover a common cell.
+bool TilesCollide(Tile const& a, Tile const& b) {
+    return a.col < b.col + kSpanCols[b.size] && b.col < a.col + kSpanCols[a.size] &&
+           a.row < b.row + kSpanRows[b.size] && b.row < a.row + kSpanRows[a.size];
+}
+
+
+// TILE ARRANGER
+// Arranges a group's tiles as Windows 10 did: `anchor` (an index, or -1)
+// keeps its cell and pushes tiles it covers down, unplaced tiles take the
+// first free cell, and empty two-row bands close up.
+void ArrangeTiles(std::vector<Tile>& tiles, int anchor) {
+    auto placed = [](Tile const& t) { return t.row >= 0 && t.col >= 0; };
+    // Settling tiles in row-major order lets a pushed tile push those below.
+    std::vector<int> order;
+    for (int i = 0; i < (int)tiles.size(); i++) {
+        if (i != anchor || !placed(tiles[i])) order.push_back(i);
+    }
+    std::stable_sort(order.begin(), order.end(), [&](int a, int b) {
+        Tile const& x = tiles[a];
+        Tile const& y = tiles[b];
+        if (placed(x) != placed(y)) return placed(x);
+        return placed(x) && (x.row != y.row ? x.row < y.row : x.col < y.col);
+    });
+    if (anchor >= 0 && anchor < (int)tiles.size() && placed(tiles[anchor])) {
+        order.insert(order.begin(), anchor);
+    }
+
+    std::vector<int> done;
+    auto fits = [&](Tile const& t) {
+        if (t.col + kSpanCols[t.size] > kGroupCells) return false;
+        for (int j : done) {
+            if (TilesCollide(t, tiles[j])) return false;
+        }
+        return true;
+    };
+    for (int i : order) {
+        Tile& t = tiles[i];
+        int step = CellStep(t.size);
+        if (placed(t)) {
+            t.col = std::clamp(t.col, 0, kGroupCells - kSpanCols[t.size]);
+            t.col -= t.col % step;
+            t.row -= t.row % step;
+            while (!fits(t)) t.row += step;
+        } else {
+            // Scans row-major for the first free cell; always ends, since
+            // rows below every tile are empty.
+            bool found = false;
+            for (int r = 0; !found; r += step) {
+                for (int c = 0; !found && c + kSpanCols[t.size] <= kGroupCells;
+                     c += step) {
+                    t.row = r;
+                    t.col = c;
+                    found = fits(t);
+                }
+            }
+        }
+        done.push_back(i);
+    }
+
+    // Closing up empty bands is what lands a drop below the group on its
+    // next row; two rows at a time keeps larger tiles on their blocks.
+    int bottom = 0;
+    for (auto const& t : tiles) bottom = std::max(bottom, t.row + kSpanRows[t.size]);
+    for (int band = 0; band < bottom;) {
+        bool empty = std::none_of(tiles.begin(), tiles.end(), [&](Tile const& t) {
+            return t.row < band + 2 && t.row + kSpanRows[t.size] > band;
+        });
+        if (!empty) {
+            band += 2;
+            continue;
+        }
+        for (auto& t : tiles) {
+            if (t.row >= band + 2) t.row -= 2;
+        }
+        bottom -= 2;
+    }
+}
+
+
+// GROUP ROW COUNTER
+// Counts the rows of cells a group's tiles reach down to.
+int GroupRows(std::vector<Tile> const& tiles) {
+    int rows = 0;
+    for (auto const& t : tiles) rows = std::max(rows, t.row + kSpanRows[t.size]);
+    return rows;
+}
 
 
 
@@ -222,12 +334,16 @@ std::wstring LayoutPath() {
 
 
 // LAYOUT SAVER
-// Saves g_layout as JSON, dropping empty groups first as Windows 10 did.
+// Saves g_layout as JSON, dropping empty groups first as Windows 10 did, and
+// arranging each group so new or overlapping tiles get cells (ArrangeTiles).
 void SaveLayout() {
     auto& groups = g_layout.groups;
     groups.erase(std::remove_if(groups.begin(), groups.end(),
                                 [](Group const& g) { return g.tiles.empty(); }),
                  groups.end());
+    for (auto& g : groups) {
+        ArrangeTiles(g.tiles, -1);
+    }
 
     wj::JsonObject root;
     root.SetNamedValue(L"version", wj::JsonValue::CreateNumberValue(1));
@@ -244,6 +360,8 @@ void SaveLayout() {
             jt.SetNamedValue(L"id", wj::JsonValue::CreateStringValue(t.id));
             jt.SetNamedValue(L"size", wj::JsonValue::CreateNumberValue(t.size));
             jt.SetNamedValue(L"live", wj::JsonValue::CreateBooleanValue(t.live));
+            jt.SetNamedValue(L"row", wj::JsonValue::CreateNumberValue(t.row));
+            jt.SetNamedValue(L"col", wj::JsonValue::CreateNumberValue(t.col));
             jtiles.Append(jt);
         }
         jg.SetNamedValue(L"tiles", jtiles);
@@ -266,7 +384,8 @@ void SaveLayout() {
 
 // LAYOUT LOADER
 // Loads the layout file into g_layout, returning false when there is none
-// or it does not parse.
+// or it does not parse; a layout from before tiles had cells is flowed in
+// order and saved.
 bool LoadLayout() {
     HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_READ, FILE_SHARE_READ,
                            nullptr, OPEN_EXISTING, 0, nullptr);
@@ -286,6 +405,7 @@ bool LoadLayout() {
     Layout layout;
     layout.columns = std::clamp(
         (int)root.GetNamedNumber(L"columns", 2), 1, 4);
+    bool unplaced = false;
     for (auto const& gv : root.GetNamedArray(L"groups", wj::JsonArray())) {
         auto jg = gv.GetObject();
         Group g;
@@ -293,14 +413,22 @@ bool LoadLayout() {
         g.column = (int)jg.GetNamedNumber(L"column", 0);
         for (auto const& tv : jg.GetNamedArray(L"tiles", wj::JsonArray())) {
             auto jt = tv.GetObject();
-            g.tiles.push_back(
-                {std::wstring(jt.GetNamedString(L"id", L"")),
-                 std::clamp((int)jt.GetNamedNumber(L"size", 1), 0, 3),
-                 jt.GetNamedBoolean(L"live", true)});
+            Tile t{std::wstring(jt.GetNamedString(L"id", L"")),
+                   std::clamp((int)jt.GetNamedNumber(L"size", 1), 0, 3),
+                   jt.GetNamedBoolean(L"live", true),
+                   (int)jt.GetNamedNumber(L"row", -1),
+                   (int)jt.GetNamedNumber(L"col", -1)};
+            unplaced |= t.row < 0 || t.col < 0;
+            g.tiles.push_back(std::move(t));
         }
+        ArrangeTiles(g.tiles, -1);
         layout.groups.push_back(std::move(g));
     }
     g_layout = std::move(layout);
+    if (unplaced) {
+        SaveLayout();
+        Log(L"[layout] gave cells to tiles saved without them");
+    }
     return true;
 }
 
@@ -1019,6 +1147,21 @@ bool g_renderPending = false;
 ULONGLONG g_dragStartTick = 0;
 // One per group column, rebuilt by RenderTiles and shown only during a drag.
 std::vector<winrt::weak_ref<xc::Grid>> g_newGroupZones;
+// One per group, rebuilt by RenderTiles: its canvas, and its tile elements
+// in the order of Group::tiles with the cells they were laid out in.
+struct GroupView {
+    winrt::weak_ref<xc::Canvas> canvas;
+    std::vector<winrt::weak_ref<FrameworkElement>> tiles;
+    std::vector<std::pair<int, int>> cells;
+    int rows = 0;
+};
+std::vector<GroupView> g_groupViews;
+// The group and cell the drop preview shows; group -1 when there is none.
+int g_previewGroup = -1;
+int g_previewRow = -1;
+int g_previewCol = -1;
+
+void ClearDropPreview(bool animate);
 
 
 // NEW GROUP ZONE TOGGLER
@@ -1047,12 +1190,15 @@ void Commit() {
 
 
 // DRAG FINISHER
-// Finishes a drag, dropped, cancelled or timed out: clears its state, hides
-// the new group zones, and runs any redraw it held back.
+// Finishes a drag, dropped, cancelled or timed out: clears its state and the
+// drop preview, hides the new group zones, and runs any redraw it held back.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
     g_drag = {};
     g_dragActive = false;
+    // A pending redraw replaces the tiles anyway; sliding them back first
+    // would flash the old layout.
+    ClearDropPreview(!g_renderPending);
     ToggleNewGroupZones(false);
     if (g_renderPending) {
         g_renderPending = false;
@@ -1970,6 +2116,9 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         flip->next = GetTickCount64() + 2000 + rand() % 6000;
         g_flips.push_back(flip);
     }
+    // AllowDrop is not inherited, and a drop needs a source that allows it, so
+    // the faces let drags through to the tile.
+    host.IsHitTestVisible(false);
     tileRoot.Children().Append(host);
     SetBadge(chrome);
     return flip;
@@ -1979,7 +2128,8 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
 // =============================================================================
 // TILES
 // =============================================================================
-// Group columns of VariableSizedWrapGrids, with drag and drop between them.
+// Group columns of groups, each a canvas of cells, with drag and drop
+// between them.
 
 
 // DRAG ACCEPTOR
@@ -1997,35 +2147,155 @@ void AcceptDrag(xc::Panel const& target) {
 }
 
 
-// TILE TAKER
-// Takes the dragged tile out of its group, or makes one for a dragged app,
-// returning false when the drag carries no tile.
-bool TakeDraggedTile(Tile& out) {
-    if (g_drag.kind == DragState::App) {
-        out = {g_drag.appId, 1, true};
-        return true;
+// DRAGGED TILE MAKER
+// Makes a copy of the tile the current drag would drop: the dragged tile, or
+// a Medium tile for an app row.
+Tile DraggedTile() {
+    if (g_drag.kind == DragState::TileItem) {
+        return g_layout.groups[g_drag.group].tiles[g_drag.tile];
     }
-    if (g_drag.kind != DragState::TileItem) {
-        return false;
+    return {g_drag.appId, 1, true};
+}
+
+
+// DROP CELL FINDER
+// Finds the cell the dragged tile's top-left snaps to with the pointer at
+// `pos` on a group's canvas, returned as {row, col}.
+std::pair<int, int> DropCell(wf::Point pos) {
+    int size = DraggedTile().size;
+    int step = CellStep(size);
+    double block = kCell * step;
+    int col = (int)std::lround((pos.X - g_drag.grabX) / block) * step;
+    int row = (int)std::lround((pos.Y - g_drag.grabY) / block) * step;
+    col = std::clamp(col, 0, kGroupCells - kSpanCols[size]);
+    return {std::max(row, 0), col - col % step};
+}
+
+
+// DROP ARRANGER
+// Arranges group `gi`'s tiles as they would be with the current drag dropped
+// at (row, col), or at the first free cell for row -1; the preview and the
+// drop both use it, so a drop lands where it previewed.
+std::vector<Tile> ArrangeDrop(int gi, int row, int col) {
+    auto tiles = g_layout.groups[gi].tiles;
+    int anchor;
+    if (g_drag.kind == DragState::TileItem && g_drag.group == gi) {
+        anchor = g_drag.tile;
+    } else {
+        tiles.push_back(DraggedTile());
+        anchor = (int)tiles.size() - 1;
     }
-    auto& tiles = g_layout.groups[g_drag.group].tiles;
-    out = tiles[g_drag.tile];
-    tiles.erase(tiles.begin() + g_drag.tile);
-    return true;
+    tiles[anchor].row = row;
+    tiles[anchor].col = col;
+    ArrangeTiles(tiles, anchor);
+    return tiles;
+}
+
+
+// TILE SLIDER
+// Slides a tile element by (dx, dy) from the cell it was laid out in.
+void SlideTile(FrameworkElement const& el, double dx, double dy) {
+    // A XAML transform rather than a composition one, so the tile's hit area
+    // moves with it and AddTilt's TransformMatrix is left alone.
+    auto move = el.RenderTransform().try_as<xm::TranslateTransform>();
+    if (!move) {
+        return;
+    }
+    xa::Storyboard sb;
+    for (auto [prop, to] : {std::pair{L"X", dx}, std::pair{L"Y", dy}}) {
+        xa::DoubleAnimation a;
+        a.To(to);
+        a.Duration(DurationHelper::FromTimeSpan(std::chrono::milliseconds(200)));
+        xa::ExponentialEase ease;
+        ease.Exponent(4);
+        ease.EasingMode(xa::EasingMode::EaseOut);
+        a.EasingFunction(ease);
+        xa::Storyboard::SetTarget(a, move);
+        xa::Storyboard::SetTargetProperty(a, prop);
+        sb.Children().Append(a);
+    }
+    sb.Begin();
+}
+
+
+// DROP PREVIEWER
+// Previews dropping the current drag at (row, col) in group `gi` by sliding
+// the group's tiles to where they would land, since rebuilding them mid-drag
+// would end the drag.
+void PreviewDrop(int gi, int row, int col) {
+    if (gi == g_previewGroup && row == g_previewRow && col == g_previewCol) {
+        return;
+    }
+    if (gi != g_previewGroup) {
+        ClearDropPreview(true);
+    }
+    if (gi >= (int)g_groupViews.size()) {
+        return;
+    }
+    auto const& view = g_groupViews[gi];
+    auto canvas = view.canvas.get();
+    auto tiles = ArrangeDrop(gi, row, col);
+    if (!canvas || view.cells.size() > tiles.size()) {
+        return;
+    }
+    for (size_t i = 0; i < view.cells.size(); i++) {
+        if (auto el = view.tiles[i].get()) {
+            SlideTile(el, (tiles[i].col - view.cells[i].second) * kCell,
+                      (tiles[i].row - view.cells[i].first) * kCell);
+        }
+    }
+    // Growing the canvas over pushed tiles keeps the pointer on the drop
+    // target when it follows them down.
+    canvas.Height(std::max({view.rows, GroupRows(tiles), 1}) * kCell);
+    g_previewGroup = gi;
+    g_previewRow = row;
+    g_previewCol = col;
+}
+
+
+// DROP PREVIEW CLEARER
+// Clears the drop preview, sliding its tiles back home when `animate`, else
+// only forgetting it because a redraw is about to replace them.
+void ClearDropPreview(bool animate) {
+    int gi = g_previewGroup;
+    g_previewGroup = -1;
+    if (!animate || gi < 0 || gi >= (int)g_groupViews.size()) {
+        return;
+    }
+    auto const& view = g_groupViews[gi];
+    for (auto const& weak : view.tiles) {
+        if (auto el = weak.get()) {
+            SlideTile(el, 0, 0);
+        }
+    }
+    if (auto canvas = view.canvas.get()) {
+        canvas.Height(std::max(view.rows, 1) * kCell);
+    }
+}
+
+
+// DRAGGED TILE REMOVER
+// Removes a dragged tile from the group it was dragged out of.
+void RemoveDraggedTile() {
+    if (g_drag.kind == DragState::TileItem) {
+        auto& tiles = g_layout.groups[g_drag.group].tiles;
+        tiles.erase(tiles.begin() + g_drag.tile);
+    }
 }
 
 
 // TILE DROPPER
-// Drops the current drag at `index` in group `gi`: a tile or app is
-// inserted there, and a group is moved in front of `gi`.
-void DropAt(int gi, int index) {
+// Drops the current drag in group `gi`: a tile or app lands at (row, col),
+// pushing tiles it covers down, or at the first free cell when row is -1;
+// a group is moved in front of `gi`.
+void DropAt(int gi, int row, int col) {
     auto& groups = g_layout.groups;
-    Log(L"[drag] drop kind %d at group %d index %d", (int)g_drag.kind, gi, index);
-    if (g_drag.kind == DragState::None ||
-        (g_drag.kind == DragState::TileItem && g_drag.group == gi &&
-         g_drag.tile == index)) {
+    Log(L"[drag] drop kind %d at group %d cell %d,%d", (int)g_drag.kind, gi,
+        row, col);
+    if (g_drag.kind == DragState::None) {
         return;
     }
+    ClearDropPreview(false);
     if (g_drag.kind == DragState::GroupItem) {
         int from = g_drag.group;
         if (from != gi) {
@@ -2036,17 +2306,11 @@ void DropAt(int gi, int index) {
                           std::move(moved));
         }
     } else {
-        // Removing the tile first shifts later indices in its own group.
-        if (g_drag.kind == DragState::TileItem && g_drag.group == gi &&
-            g_drag.tile < index) {
-            index--;
+        auto tiles = ArrangeDrop(gi, row, col);
+        if (g_drag.group != gi) {
+            RemoveDraggedTile();
         }
-        Tile t;
-        if (TakeDraggedTile(t)) {
-            auto& tiles = groups[gi].tiles;
-            index = std::clamp(index, 0, (int)tiles.size());
-            tiles.insert(tiles.begin() + index, t);
-        }
+        groups[gi].tiles = std::move(tiles);
     }
     g_drag.kind = DragState::None;
     Commit();
@@ -2061,16 +2325,17 @@ void DropInNewGroup(int column) {
     if (g_drag.kind == DragState::None) {
         return;
     }
+    ClearDropPreview(false);
     if (g_drag.kind == DragState::GroupItem) {
         Group moved = groups[g_drag.group];
         moved.column = column;
         groups.erase(groups.begin() + g_drag.group);
         groups.push_back(std::move(moved));
     } else {
-        Tile t;
-        if (TakeDraggedTile(t)) {
-            groups.push_back({L"", column, {t}});
-        }
+        Tile t = DraggedTile();
+        t.row = t.col = -1;
+        RemoveDraggedTile();
+        groups.push_back({L"", column, {t}});
     }
     g_drag.kind = DragState::None;
     Commit();
@@ -2078,15 +2343,21 @@ void DropInNewGroup(int column) {
 
 
 // TILE BUILDER
-// Builds one tile: accent fill, icon, label, tap to launch, drag to move,
-// and a right-click menu to resize or unpin.
-UIElement BuildTile(int gi, int ti) {
+// Builds one tile at its cell on the group canvas: accent fill, icon, label,
+// tap to launch, drag to move, and a right-click menu to resize or unpin.
+xc::Grid BuildTile(int gi, int ti) {
     Tile const& tile = g_layout.groups[gi].tiles[ti];
     auto accent = wui::ViewManagement::UISettings().GetColorValue(
         wui::ViewManagement::UIColorType::AccentDark1);
 
     xc::Grid t;
     t.Margin(ThicknessHelper::FromUniformLength(2));
+    t.Width(kSpanCols[tile.size] * kCell - 4);
+    t.Height(kSpanRows[tile.size] * kCell - 4);
+    xc::Canvas::SetLeft(t, tile.col * kCell);
+    xc::Canvas::SetTop(t, tile.row * kCell);
+    // Moved by PreviewDrop during a drag.
+    t.RenderTransform(xm::TranslateTransform());
     // Tiles keep white text on the accent fill in both themes, as in Windows 10.
     t.RequestedTheme(ElementTheme::Dark);
     accent.A = 0xE6;
@@ -2152,7 +2423,10 @@ UIElement BuildTile(int gi, int ti) {
         item.Text(kSizeNames[s]);
         item.IsChecked(s == tile.size);
         item.Click([gi, ti, s](auto&&, auto&&) {
-            g_layout.groups[gi].tiles[ti].size = s;
+            auto& tiles = g_layout.groups[gi].tiles;
+            tiles[ti].size = s;
+            // Anchored, so the resized tile keeps its cell and pushes others.
+            ArrangeTiles(tiles, ti);
             Commit();
         });
         resize.Items().Append(item);
@@ -2172,26 +2446,26 @@ UIElement BuildTile(int gi, int ti) {
     t.ContextFlyout(menu);
 
     EnableDrag(t);
-    t.DragStarting([gi, ti, id](UIElement const&,
+    t.DragStarting([gi, ti, id](UIElement const& sender,
                                 DragStartingEventArgs const& e) {
         g_drag = {DragState::TileItem, id, gi, ti};
+        // Plus the margin, since grab offsets count from the tile's cell.
+        auto grab = e.GetPosition(sender);
+        g_drag.grabX = grab.X + 2;
+        g_drag.grabY = grab.Y + 2;
         e.Data().SetText(id);
         e.Data().RequestedOperation(dt::DataPackageOperation::Move);
     });
+    // No Drop handler: a drop bubbles to the group canvas, which works out
+    // the cell from the pointer wherever on the group it lands.
     AcceptDrag(t);
-    t.Drop([gi, ti](auto&&, DragEventArgs const& e) {
-        e.Handled(true);
-        DropAt(gi, ti);
-    });
-
-    xc::VariableSizedWrapGrid::SetColumnSpan(t, kSpanCols[tile.size]);
-    xc::VariableSizedWrapGrid::SetRowSpan(t, kSpanRows[tile.size]);
     return t;
 }
 
 
 // GROUP BUILDER
-// Builds a group: a drag grip, an editable name, and its wrap grid of tiles.
+// Builds a group: a drag grip, an editable name, and its canvas of tiles,
+// each at its own cell; registers the canvas in g_groupViews.
 UIElement BuildGroup(int gi) {
     Group const& group = g_layout.groups[gi];
     xc::StackPanel panel;
@@ -2255,28 +2529,55 @@ UIElement BuildGroup(int gi) {
     });
     header.Children().Append(grip);
     AcceptDrag(header);
+    header.DragOver([](auto&&, auto&&) { ClearDropPreview(true); });
     header.Drop([gi](auto&&, DragEventArgs const& e) {
         e.Handled(true);
-        DropAt(gi, INT_MAX);
+        DropAt(gi, -1, -1);
     });
     panel.Children().Append(header);
 
-    xc::VariableSizedWrapGrid grid;
-    grid.Orientation(xc::Orientation::Horizontal);
-    grid.ItemWidth(kCell);
-    grid.ItemHeight(kCell);
-    grid.MaximumRowsOrColumns(kGroupCells);
-    grid.MinHeight(kCell);
-    AcceptDrag(grid);
-    grid.Background(Brush(0, 0, 0, 0));
-    grid.Drop([gi](auto&&, DragEventArgs const& e) {
-        e.Handled(true);
-        DropAt(gi, INT_MAX);
+    GroupView view;
+    view.rows = GroupRows(group.tiles);
+    xc::Canvas canvas;
+    canvas.Width(kGroupWidth);
+    canvas.Height(std::max(view.rows, 1) * kCell);
+    canvas.Background(Brush(0, 0, 0, 0));
+    AcceptDrag(canvas);
+    canvas.DragOver([gi](wf::IInspectable const& s, DragEventArgs const& e) {
+        if (g_drag.kind == DragState::App || g_drag.kind == DragState::TileItem) {
+            auto [row, col] = DropCell(e.GetPosition(s.as<UIElement>()));
+            PreviewDrop(gi, row, col);
+        }
     });
+    canvas.DragLeave([gi](wf::IInspectable const& s, DragEventArgs const& e) {
+        // Moving onto one of its own tiles raises this too, so only a pointer
+        // outside the canvas ends the preview.
+        auto fe = s.as<FrameworkElement>();
+        auto p = e.GetPosition(fe);
+        if (g_previewGroup == gi &&
+            (p.X < 0 || p.Y < 0 || p.X >= fe.ActualWidth() ||
+             p.Y >= fe.ActualHeight())) {
+            ClearDropPreview(true);
+        }
+    });
+    canvas.Drop([gi](wf::IInspectable const& s, DragEventArgs const& e) {
+        e.Handled(true);
+        if (g_drag.kind == DragState::GroupItem) {
+            DropAt(gi, -1, -1);
+            return;
+        }
+        auto [row, col] = DropCell(e.GetPosition(s.as<UIElement>()));
+        DropAt(gi, row, col);
+    });
+    view.canvas = winrt::make_weak(canvas);
     for (int ti = 0; ti < (int)group.tiles.size(); ti++) {
-        grid.Children().Append(BuildTile(gi, ti));
+        auto t = BuildTile(gi, ti);
+        canvas.Children().Append(t);
+        view.tiles.push_back(winrt::make_weak(t.as<FrameworkElement>()));
+        view.cells.push_back({group.tiles[ti].row, group.tiles[ti].col});
     }
-    panel.Children().Append(grid);
+    g_groupViews.push_back(std::move(view));
+    panel.Children().Append(canvas);
     return panel;
 }
 
@@ -2299,6 +2600,7 @@ UIElement BuildNewGroupZone(int column) {
     t.HorizontalAlignment(HorizontalAlignment::Center);
     zone.Children().Append(t);
     AcceptDrag(zone);
+    zone.DragOver([](auto&&, auto&&) { ClearDropPreview(true); });
     zone.Drop([column](auto&&, DragEventArgs const& e) {
         e.Handled(true);
         DropInNewGroup(column);
@@ -2317,6 +2619,8 @@ void RenderTiles() {
     g_flips.clear();
     g_chromes.clear();
     g_newGroupZones.clear();
+    g_groupViews.clear();
+    g_previewGroup = -1;
     {
         std::vector<std::wstring> urls;
         for (auto const& g : g_layout.groups) {
@@ -2774,6 +3078,8 @@ void Remove() {
     g_activatedToken = {};
     g_flips.clear();
     g_chromes.clear();
+    g_groupViews.clear();
+    g_previewGroup = -1;
     g_hidden.clear();
     g_letterHeaders.clear();
     g_icons.clear();
