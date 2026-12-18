@@ -202,9 +202,10 @@ bool TilesCollide(Tile const& a, Tile const& b) {
 
 
 // TILE ARRANGER
-// Arranges a group's tiles as Windows 10 did: `anchor` (an index, or -1)
-// keeps its cell and pushes tiles it covers down, unplaced tiles take the
-// first free cell, and empty two-row bands close up.
+// Arranges a group's tiles on its cells as Windows 10 did:
+// - `anchor` (an index, or -1) keeps its cell and pushes tiles it covers down
+// - unplaced tiles take the first free cell
+// - empty two-row bands close up
 void ArrangeTiles(std::vector<Tile>& tiles, int anchor) {
     auto placed = [](Tile const& t) { return t.row >= 0 && t.col >= 0; };
     // Settling tiles in row-major order lets a pushed tile push those below.
@@ -280,6 +281,18 @@ int GroupRows(std::vector<Tile> const& tiles) {
     int rows = 0;
     for (auto const& t : tiles) rows = std::max(rows, t.row + kSpanRows[t.size]);
     return rows;
+}
+
+
+// TILE APPENDER
+// Appends a tile to the end of a group, at the left of a new row below all
+// of its tiles, as a new pin goes.
+void AppendTile(std::vector<Tile>& tiles, Tile t) {
+    // An even row keeps a Medium or larger tile on its 2x2 block.
+    int rows = GroupRows(tiles);
+    t.row = rows + rows % 2;
+    t.col = 0;
+    tiles.push_back(std::move(t));
 }
 
 
@@ -1153,6 +1166,10 @@ struct GroupView {
     winrt::weak_ref<xc::Canvas> canvas;
     std::vector<winrt::weak_ref<FrameworkElement>> tiles;
     std::vector<std::pair<int, int>> cells;
+    // Per tile, the offset SlideTile last sent it to and the storyboard it
+    // reuses to get there.
+    std::vector<std::pair<double, double>> offsets;
+    std::vector<xa::Storyboard> slides;
     int rows = 0;
 };
 std::vector<GroupView> g_groupViews;
@@ -1176,6 +1193,27 @@ void ToggleNewGroupZones(bool show) {
 }
 
 
+// CANVAS ROW COUNTER
+// Counts the rows a group canvas spans for `rows` rows of tiles: at least
+// one, plus a spare two-row band while a tile or app is dragged, so a drop
+// can land below the last row.
+int CanvasRows(int rows) {
+    bool spare = g_drag.kind == DragState::App || g_drag.kind == DragState::TileItem;
+    return spare ? rows + 2 : std::max(rows, 1);
+}
+
+
+// GROUP CANVAS SIZER
+// Sizes every group canvas to CanvasRows, in place, as a drag starts or ends.
+void SizeGroupCanvases() {
+    for (auto const& view : g_groupViews) {
+        if (auto canvas = view.canvas.get()) {
+            canvas.Height(CanvasRows(view.rows) * kCell);
+        }
+    }
+}
+
+
 // LAYOUT COMMITTER
 // Commits a layout change: saves it and redraws the tiles, or, during a
 // drag, marks them to redraw once the drag ends.
@@ -1191,7 +1229,8 @@ void Commit() {
 
 // DRAG FINISHER
 // Finishes a drag, dropped, cancelled or timed out: clears its state and the
-// drop preview, hides the new group zones, and runs any redraw it held back.
+// drop preview, hides the new group zones and spare bands, and runs any
+// redraw it held back.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
     g_drag = {};
@@ -1203,6 +1242,8 @@ void FinishDrag(wchar_t const* how) {
     if (g_renderPending) {
         g_renderPending = false;
         ScheduleRender();
+    } else {
+        SizeGroupCanvases();
     }
 }
 
@@ -1425,7 +1466,7 @@ UIElement BuildAppRow(AppEntry const& app) {
         if (g_layout.groups.empty()) {
             g_layout.groups.push_back({L"", 0, {}});
         }
-        g_layout.groups[0].tiles.push_back({id, 1, true});
+        AppendTile(g_layout.groups[0].tiles, {id, 1, true});
         Commit();
     }));
     row.ContextFlyout(menu);
@@ -1433,6 +1474,7 @@ UIElement BuildAppRow(AppEntry const& app) {
     EnableDrag(row);
     row.DragStarting([id](UIElement const&, DragStartingEventArgs const& e) {
         g_drag = {DragState::App, id, -1, -1};
+        SizeGroupCanvases();
         e.Data().SetText(id);
         // Pinning copies, so AcceptDrag must answer Copy or XAML refuses the drop.
         e.AllowedOperations(dt::DataPackageOperation::Copy);
@@ -2174,8 +2216,7 @@ std::pair<int, int> DropCell(wf::Point pos) {
 
 // DROP ARRANGER
 // Arranges group `gi`'s tiles as they would be with the current drag dropped
-// at (row, col), or at the first free cell for row -1; the preview and the
-// drop both use it, so a drop lands where it previewed.
+// at (row, col), or at the first free cell for row -1.
 std::vector<Tile> ArrangeDrop(int gi, int row, int col) {
     auto tiles = g_layout.groups[gi].tiles;
     int anchor;
@@ -2193,27 +2234,48 @@ std::vector<Tile> ArrangeDrop(int gi, int row, int col) {
 
 
 // TILE SLIDER
-// Slides a tile element by (dx, dy) from the cell it was laid out in.
-void SlideTile(FrameworkElement const& el, double dx, double dy) {
+// Slides tile `i` of a group view by (dx, dy) from the cell it was laid out
+// in, doing nothing when that is already where it is headed.
+void SlideTile(GroupView& view, size_t i, double dx, double dy) {
+    if (view.offsets[i] == std::pair{dx, dy}) {
+        return;
+    }
+    auto el = view.tiles[i].get();
+    if (!el) {
+        return;
+    }
     // A XAML transform rather than a composition one, so the tile's hit area
     // moves with it and AddTilt's TransformMatrix is left alone.
     auto move = el.RenderTransform().try_as<xm::TranslateTransform>();
     if (!move) {
         return;
     }
-    xa::Storyboard sb;
-    for (auto [prop, to] : {std::pair{L"X", dx}, std::pair{L"Y", dy}}) {
-        xa::DoubleAnimation a;
-        a.To(to);
-        a.Duration(DurationHelper::FromTimeSpan(std::chrono::milliseconds(200)));
-        xa::ExponentialEase ease;
-        ease.Exponent(4);
-        ease.EasingMode(xa::EasingMode::EaseOut);
-        a.EasingFunction(ease);
-        xa::Storyboard::SetTarget(a, move);
-        xa::Storyboard::SetTargetProperty(a, prop);
-        sb.Children().Append(a);
+    view.offsets[i] = {dx, dy};
+    auto& sb = view.slides[i];
+    if (sb) {
+        // Stop snaps to the base value, so the base is first moved to where
+        // the running slide has the tile, which the next slide starts from.
+        double x = move.X();
+        double y = move.Y();
+        sb.Stop();
+        move.X(x);
+        move.Y(y);
+    } else {
+        sb = xa::Storyboard();
+        for (auto prop : {L"X", L"Y"}) {
+            xa::DoubleAnimation a;
+            a.Duration(DurationHelper::FromTimeSpan(std::chrono::milliseconds(200)));
+            xa::ExponentialEase ease;
+            ease.Exponent(4);
+            ease.EasingMode(xa::EasingMode::EaseOut);
+            a.EasingFunction(ease);
+            xa::Storyboard::SetTarget(a, move);
+            xa::Storyboard::SetTargetProperty(a, prop);
+            sb.Children().Append(a);
+        }
     }
+    sb.Children().GetAt(0).as<xa::DoubleAnimation>().To(dx);
+    sb.Children().GetAt(1).as<xa::DoubleAnimation>().To(dy);
     sb.Begin();
 }
 
@@ -2232,21 +2294,19 @@ void PreviewDrop(int gi, int row, int col) {
     if (gi >= (int)g_groupViews.size()) {
         return;
     }
-    auto const& view = g_groupViews[gi];
+    auto& view = g_groupViews[gi];
     auto canvas = view.canvas.get();
     auto tiles = ArrangeDrop(gi, row, col);
     if (!canvas || view.cells.size() > tiles.size()) {
         return;
     }
     for (size_t i = 0; i < view.cells.size(); i++) {
-        if (auto el = view.tiles[i].get()) {
-            SlideTile(el, (tiles[i].col - view.cells[i].second) * kCell,
-                      (tiles[i].row - view.cells[i].first) * kCell);
-        }
+        SlideTile(view, i, (tiles[i].col - view.cells[i].second) * kCell,
+                  (tiles[i].row - view.cells[i].first) * kCell);
     }
     // Growing the canvas over pushed tiles keeps the pointer on the drop
     // target when it follows them down.
-    canvas.Height(std::max({view.rows, GroupRows(tiles), 1}) * kCell);
+    canvas.Height(CanvasRows(std::max(view.rows, GroupRows(tiles))) * kCell);
     g_previewGroup = gi;
     g_previewRow = row;
     g_previewCol = col;
@@ -2262,14 +2322,12 @@ void ClearDropPreview(bool animate) {
     if (!animate || gi < 0 || gi >= (int)g_groupViews.size()) {
         return;
     }
-    auto const& view = g_groupViews[gi];
-    for (auto const& weak : view.tiles) {
-        if (auto el = weak.get()) {
-            SlideTile(el, 0, 0);
-        }
+    auto& view = g_groupViews[gi];
+    for (size_t i = 0; i < view.tiles.size(); i++) {
+        SlideTile(view, i, 0, 0);
     }
     if (auto canvas = view.canvas.get()) {
-        canvas.Height(std::max(view.rows, 1) * kCell);
+        canvas.Height(CanvasRows(view.rows) * kCell);
     }
 }
 
@@ -2306,6 +2364,7 @@ void DropAt(int gi, int row, int col) {
                           std::move(moved));
         }
     } else {
+        // The same arrangement PreviewDrop showed, so the drop lands there.
         auto tiles = ArrangeDrop(gi, row, col);
         if (g_drag.group != gi) {
             RemoveDraggedTile();
@@ -2453,6 +2512,7 @@ xc::Grid BuildTile(int gi, int ti) {
         auto grab = e.GetPosition(sender);
         g_drag.grabX = grab.X + 2;
         g_drag.grabY = grab.Y + 2;
+        SizeGroupCanvases();
         e.Data().SetText(id);
         e.Data().RequestedOperation(dt::DataPackageOperation::Move);
     });
@@ -2540,7 +2600,7 @@ UIElement BuildGroup(int gi) {
     view.rows = GroupRows(group.tiles);
     xc::Canvas canvas;
     canvas.Width(kGroupWidth);
-    canvas.Height(std::max(view.rows, 1) * kCell);
+    canvas.Height(CanvasRows(view.rows) * kCell);
     canvas.Background(Brush(0, 0, 0, 0));
     AcceptDrag(canvas);
     canvas.DragOver([gi](wf::IInspectable const& s, DragEventArgs const& e) {
@@ -2575,6 +2635,8 @@ UIElement BuildGroup(int gi) {
         canvas.Children().Append(t);
         view.tiles.push_back(winrt::make_weak(t.as<FrameworkElement>()));
         view.cells.push_back({group.tiles[ti].row, group.tiles[ti].col});
+        view.offsets.push_back({0, 0});
+        view.slides.push_back(nullptr);
     }
     g_groupViews.push_back(std::move(view));
     panel.Children().Append(canvas);
@@ -2682,7 +2744,7 @@ xc::Grid BuildFeedBar() {
         if (u.empty()) return;
         if (u.find(L"://") == std::wstring::npos) u = L"https://" + u;
         if (g_layout.groups.empty()) g_layout.groups.push_back({L"", 0, {}});
-        g_layout.groups[0].tiles.push_back({L"rss:" + u, 2, true});
+        AppendTile(g_layout.groups[0].tiles, {L"rss:" + u, 2, true});
         Commit();
     };
     url.KeyDown([add, close](auto&&, xi::KeyRoutedEventArgs const& e) {
