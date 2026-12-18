@@ -92,8 +92,9 @@ update breaks something.
 
 ## Known gaps
 
-- Tile images with `ms-appx:` or `ms-appdata:` sources are not resolved.
-  Only `http(s)` and `file` images render.
+- Package images are matched against files on disk only. Names that exist
+  only in `resources.pri` are not resolved, and `lang-` qualified variants are
+  not matched to the display language.
 - There is no touch dragging.
 - Settings live only in the right-click menus. There are no Windhawk mod
   settings.
