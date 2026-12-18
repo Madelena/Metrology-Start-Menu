@@ -2504,19 +2504,29 @@ AppLive const* FindLive(std::wstring const& id) {
 
 
 // LATEST TOAST FINDER
-// Finds the newest toast for an app, also looking under other ids of the same
-// package, since apps like Phone Link post toasts under per-feature ids.
+// Finds the newest toast under an app's own id, else under any id in its
+// package family, since Phone Link posts under per-feature ids; or nullptr.
 LiveToast const* LatestToast(std::wstring const& id) {
-    auto bang = id.find(L'!');
-    std::wstring family = bang == std::wstring::npos ? id : id.substr(0, bang + 1);
     LiveToast const* best = nullptr;
-    for (auto const& [key, live] : g_live.apps) {
-        if (key != id && (bang == std::wstring::npos || !key.starts_with(family))) {
-            continue;
+    // Rows are read newest first, so each app's first toast is its newest.
+    auto newest = [&](AppLive const& live) {
+        if (!live.toasts.empty() &&
+            (!best || live.toasts[0].arrival > best->arrival)) {
+            best = &live.toasts[0];
         }
-        for (auto const& t : live.toasts) {
-            if (!best || t.arrival > best->arrival) best = &t;
-        }
+    };
+    if (auto live = FindLive(id)) {
+        newest(*live);
+    }
+    auto bang = id.find(L'!');
+    if (best || bang == std::wstring::npos) {
+        return best;
+    }
+    // The map is sorted, so a family's ids are one run from its prefix.
+    std::wstring family = id.substr(0, bang + 1);
+    for (auto it = g_live.apps.lower_bound(family);
+         it != g_live.apps.end() && it->first.starts_with(family); ++it) {
+        newest(it->second);
     }
     return best;
 }
