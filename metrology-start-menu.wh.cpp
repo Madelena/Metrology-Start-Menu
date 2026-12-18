@@ -310,10 +310,9 @@ void SaveLayout() {
 
 
 // COLUMN RECONCILER
-// Reconciles g_layout's column count with the columnCount setting, returning
-// true when the layout changed and needs saving.
-// The setting wins only when it differs from the value last seen, so a count
-// picked in the tile area menu holds until the setting next changes.
+// Reconciles g_layout's column count with the columnCount setting, which wins
+// only when it changed since last seen; returns true when the layout needs
+// saving.
 bool ReconcileColumns() {
     int setting = g_settings.columns;
     if (g_layout.columnsSetting == setting) {
@@ -924,27 +923,47 @@ std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
 }
 
 
-// LIVE DATA POLLER
-// Polls notifications and due feeds once, keeping the last data for any read
-// that fails, and hands a snapshot to the UI thread when anything changed.
-void PollLiveData(LiveSnapshot& last, std::string& lastSignature) {
-    auto snap = std::make_shared<LiveSnapshot>();
-    // An empty snapshot would turn every live tile static until the next poll.
-    if (!ReadNotifications(snap->apps)) {
-        snap->apps = last.apps;
-        Log(L"[live] keeping the last %zu apps' live data", snap->apps.size());
-    }
+// FEED DUE CHECKER
+// Checks whether a feed has never been fetched or is older than the
+// feedRefreshMinutes setting.
+bool FeedDue(LiveSnapshot const& last, std::wstring const& url) {
+    auto it = last.feeds.find(url);
+    return it == last.feeds.end() ||
+           GetTickCount64() - it->second.fetched >
+               g_settings.feedRefreshMin * 60000ULL;
+}
 
+
+// LIVE DATA POLLER
+// Polls the notification database when notifications is true and any due
+// feeds, keeping the last data for any read skipped or failed, and hands a
+// snapshot to the UI thread when anything changed.
+void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
+                  bool notifications) {
     std::vector<std::wstring> urls;
     {
         std::lock_guard lock(g_liveMutex);
         urls = g_feedUrls;
     }
+    if (!notifications && std::none_of(urls.begin(), urls.end(),
+                                       [&](auto const& url) {
+                                           return FeedDue(last, url);
+                                       })) {
+        return;
+    }
+
+    auto snap = std::make_shared<LiveSnapshot>();
+    if (!notifications) {
+        snap->apps = last.apps;
+    } else if (!ReadNotifications(snap->apps)) {
+        // Empty data would turn every live tile static until the next poll.
+        snap->apps = last.apps;
+        Log(L"[live] keeping the last %zu apps' live data", snap->apps.size());
+    }
+
     for (auto const& url : urls) {
         auto it = last.feeds.find(url);
-        bool due = it == last.feeds.end() ||
-                   GetTickCount64() - it->second.fetched >
-                       g_settings.feedRefreshMin * 60000ULL;
+        bool due = FeedDue(last, url);
         Feed feed = due ? FetchFeed(url) : it->second;
         // A failed refresh keeps the old headlines until the next one is due.
         if (due && feed.items.empty() && it != last.feeds.end() &&
@@ -2972,12 +2991,12 @@ void LoadSettings() {
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: redraws the tiles for a new
 // column count and pulls each live tile's next flip within the new interval.
-// Idempotent, since two RunFromWindowThread hooks alive at once both run it.
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
         return;
     }
+    // Must stay idempotent: two live RunFromWindowThread hooks both run this.
     if (g_layoutLoaded && ReconcileColumns()) {
         Commit();
     }
@@ -2997,8 +3016,8 @@ void ApplySettings() {
 
 // THE MOD INITIALIZER
 // Initializes the mod: loads the settings, then starts the worker that
-// enumerates apps, polls live data at the notificationPollSeconds interval,
-// and re-injects every 2s in case Start rebuilt its frame.
+// enumerates apps and, every 2s, fetches due feeds, reads notifications when
+// notificationPollSeconds has passed, and re-injects in case Start rebuilt.
 BOOL Wh_ModInit() {
     Log(L"init %s", WH_MOD_VERSION);
     LoadSettings();
@@ -3015,10 +3034,14 @@ BOOL Wh_ModInit() {
         while (!g_unloading) {
             // Timed rather than counted, so a changed interval applies at once.
             ULONGLONG now = GetTickCount64();
-            if (!lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL) {
+            bool pollDue =
+                !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
+            if (pollDue) {
                 lastPoll = now;
-                PollLiveData(lastLive, lastSignature);
             }
+            // Feeds are checked every pass, so their refresh and a new RSS
+            // tile's first fetch never wait for the notification poll.
+            PollLiveData(lastLive, lastSignature, pollDue);
             if (HWND wnd = FindStartWindow()) {
                 RunFromWindowThread(wnd, Inject);
             }

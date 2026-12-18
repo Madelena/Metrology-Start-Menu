@@ -47,11 +47,10 @@ Tail mod log.
 
 ## Settings that also have a menu
 
-A mod cannot write its own Windhawk settings, so the two can disagree. The
-Windhawk value is the default; a choice in a right-click menu is saved in
-`layout.json` and wins until the Windhawk value next changes. `layout.json`
-records the Windhawk value last seen (`columnsSetting`) to tell when that
-happens (`ReconcileColumns`). Today this covers only the group column count.
+A mod cannot write its own Windhawk settings, so a setting that a right-click
+menu also changes can disagree with the menu. `ReconcileColumns` decides which
+wins for the group column count, the only such setting today; give any new one
+the same rule.
 
 ## Facts about Start that the code depends on
 
