@@ -2624,6 +2624,118 @@ void PlayEntrance() {
 
 
 // =============================================================================
+// OPEN DETECTION
+// =============================================================================
+// Tells Start opening from Start re-activated by a click inside it, for the
+// Activated handler in THE INJECTOR.
+
+// What last hid Start, or null when it has stayed open since the last opening.
+wchar_t const* g_hiddenBy = nullptr;
+// Set by the first hide signal; until then openings fall back to focus timing.
+bool g_sawHide = false;
+HWINEVENTHOOK g_cloakHook = nullptr;
+winrt::event_token g_visibilityToken{};
+
+
+// HIDDEN MARKER
+// Marks Start as hidden by `signal`, so its next activation is an opening.
+void MarkHidden(wchar_t const* signal) {
+    g_hiddenBy = signal;
+    g_sawHide = true;
+    Log(L"[visibility] hidden, by %s", signal);
+}
+
+
+// CLOAK WATCHER
+// Watches every window cloak and marks Start hidden when the shell cloaks
+// Start's CoreWindow, which is how it closes without hiding the window.
+void CALLBACK WatchCloak(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG,
+                         DWORD, DWORD) {
+    WCHAR cls[64];
+    // Tooltip and flyout windows are cloaked too, and must not count.
+    if (idObject == OBJID_WINDOW &&
+        GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId() &&
+        GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
+        wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
+        MarkHidden(L"cloak");
+    }
+}
+
+
+// OPENING WATCHER
+// Watches for Start being hidden, through the shell's cloak and the
+// CoreWindow's visibility; call on the UI thread when injecting.
+void WatchOpenings() {
+    // System-wide, since the shell may cloak Start from its own process.
+    if (!g_cloakHook) {
+        g_cloakHook =
+            SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CLOAKED, nullptr,
+                            WatchCloak, 0, 0, WINEVENT_OUTOFCONTEXT);
+    }
+    if (!g_visibilityToken) {
+        g_visibilityToken = Window::Current().VisibilityChanged(
+            [](auto&&, wui::Core::VisibilityChangedEventArgs const& e) {
+                if (!e.Visible()) {
+                    MarkHidden(L"visibility");
+                }
+            });
+    }
+    if (!Window::Current().Visible()) {
+        MarkHidden(L"visibility");
+    }
+}
+
+
+// OPENING UNWATCHER
+// Unwatches what WatchOpenings watched; call on the UI thread when removing.
+void UnwatchOpenings() {
+    if (g_cloakHook) {
+        UnhookWinEvent(g_cloakHook);
+        g_cloakHook = nullptr;
+    }
+    try {
+        if (g_visibilityToken) {
+            Window::Current().VisibilityChanged(g_visibilityToken);
+        }
+    } catch (...) {
+    }
+    g_visibilityToken = {};
+}
+
+
+// OPENING DETECTOR
+// Detects whether an activation `awayMs` after the last deactivation opens
+// Start, returning the signal that shows it or null, and consumes it.
+wchar_t const* DetectOpening(ULONGLONG awayMs) {
+    wchar_t const* by = g_hiddenBy;
+    g_hiddenBy = nullptr;
+    // A system that never sends a hide signal must not lose the entrance.
+    if (!by && !g_sawHide && awayMs > 1000) {
+        by = L"focus timing";
+    }
+    return by;
+}
+
+
+// FOREGROUND DESCRIBER
+// Describes the foreground window as its class and process id, for the log.
+std::wstring DescribeForeground() {
+    HWND fg = GetForegroundWindow();
+    WCHAR cls[64] = L"none";
+    DWORD pid = 0;
+    if (fg) {
+        GetClassNameW(fg, cls, ARRAYSIZE(cls));
+        GetWindowThreadProcessId(fg, &pid);
+    }
+    wchar_t text[128];
+    swprintf_s(text, L"%s in %s %u", cls,
+               pid == GetCurrentProcessId() ? L"Start, pid" : L"pid", pid);
+    return text;
+}
+
+
+
+// =============================================================================
 // INJECTION
 // =============================================================================
 // Swaps Start's content for this mod's UI on Start's UI thread, and back.
@@ -2748,8 +2860,9 @@ void Inject() {
         g_uiSettings = wui::ViewManagement::UISettings();
         g_colorToken = g_uiSettings.ColorValuesChanged(
             [](auto&&, auto&&) { OnColorValuesChanged(); });
-        // Start is also re-activated by clicks inside it, so only an
-        // activation after over a second out of focus counts as an opening.
+        // Start is also re-activated by clicks inside it, so only the first
+        // activation after Start was hidden counts as an opening.
+        WatchOpenings();
         g_activatedToken = Window::Current().Activated(
             [](auto&&, wui::Core::WindowActivatedEventArgs const& e) {
                 static ULONGLONG deactivatedAt = 0;
@@ -2757,11 +2870,16 @@ void Inject() {
                 ULONGLONG now = GetTickCount64();
                 if (state == wui::Core::CoreWindowActivationState::Deactivated) {
                     deactivatedAt = now;
+                    Log(L"[activate] deactivated, foreground %s",
+                        DescribeForeground().c_str());
                     return;
                 }
-                bool opened = deactivatedAt && now - deactivatedAt > 1000;
-                Log(L"[activate] state %d, %llums after deactivation%s",
-                    (int)state, deactivatedAt ? now - deactivatedAt : 0,
+                ULONGLONG away = deactivatedAt ? now - deactivatedAt : 0;
+                wchar_t const* openedBy = DetectOpening(away);
+                bool opened = openedBy != nullptr;
+                Log(L"[activate] state %d, %llums after deactivation, opened "
+                    L"by %s%s",
+                    (int)state, away, opened ? openedBy : L"nothing",
                     opened ? L", playing entrance" : L"");
                 deactivatedAt = 0;
                 if (opened) {
@@ -2805,6 +2923,7 @@ void Remove() {
         if (g_activatedToken) Window::Current().Activated(g_activatedToken);
     } catch (...) {
     }
+    UnwatchOpenings();
     g_uiSettings = nullptr;
     g_activatedToken = {};
     g_flips.clear();
