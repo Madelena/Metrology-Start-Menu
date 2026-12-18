@@ -52,6 +52,14 @@ menu also changes can disagree with the menu. `ReconcileColumns` decides which
 wins for the group column count, the only such setting today; give any new one
 the same rule.
 
+## Design rules
+
+- **Tile arrangement:** Windows 10's, all in `ArrangeTiles`, whose header
+  lists them. A tile keeps its cell and is never pulled left or up into a
+  gap; tiles that a placed, dropped or resized tile overlaps move straight
+  down; only a two-cell row band empty across the whole group collapses.
+  Change the rules there, not in its callers.
+
 ## Facts about Start that the code depends on
 
 Found by experiment on Windows 11 build 26300. Recheck them after a Windows
