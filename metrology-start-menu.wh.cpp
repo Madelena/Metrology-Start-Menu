@@ -257,11 +257,12 @@ bool TilesCollide(Tile const& a, Tile const& b) {
 //   and kept inside the group
 // - a tile overlapping one settled before it moves straight down, just far
 //   enough, which can push the tiles below it down in turn
-// - nothing ever moves left or up into a gap, except that a two-cell row band
-//   empty across the whole group is removed and the bands below move up
+// - nothing ever moves left or up into a gap, except that, when `collapse`, a
+//   two-cell row band empty across the whole group is removed and the bands
+//   below move up; a drop preview passes false so its cells match the pointer
 // - unplaced tiles, from layouts saved without cells, flow into the first
 //   free cell in order, once
-void ArrangeTiles(std::vector<Tile>& tiles, int anchor) {
+void ArrangeTiles(std::vector<Tile>& tiles, int anchor, bool collapse = true) {
     auto placed = [](Tile const& t) { return t.row >= 0 && t.col >= 0; };
     // Settling tiles in row-major order lets a pushed tile push those below.
     std::vector<int> order;
@@ -309,9 +310,12 @@ void ArrangeTiles(std::vector<Tile>& tiles, int anchor) {
         }
         done.push_back(i);
     }
+    if (!collapse) {
+        return;
+    }
 
-    // Closing up empty bands is what lands a drop below the group on its
-    // next row; two rows at a time keeps larger tiles on their blocks.
+    // Removing whole two-row bands, not single rows, keeps larger tiles on
+    // their 2x2 blocks.
     int bottom = 0;
     for (auto const& t : tiles) bottom = std::max(bottom, t.row + kSpanRows[t.size]);
     for (int band = 0; band < bottom;) {
@@ -1883,7 +1887,8 @@ struct GroupView {
     int rows = 0;
 };
 std::vector<GroupView> g_groupViews;
-// The group and cell the drop preview shows; group -1 when there is none.
+// The group and cell the drop preview shows, row -1 when from a group header;
+// group -1 when there is none.
 int g_previewGroup = -1;
 int g_previewRow = -1;
 int g_previewCol = -1;
@@ -3078,12 +3083,13 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
 
 // DRAG ACCEPTOR
 // Accepts any of this mod's drags over a drop target, as the operation its
-// source allows: Copy for an app row, Move for a tile or a group.
+// source allows (Copy for an app row, Move for a tile or a group), and dims
+// the dragged tile on the first DragOver until FinishDrag undims it.
 void AcceptDrag(xc::Panel const& target) {
     target.AllowDrop(true);
     target.DragOver([](auto&&, DragEventArgs const& e) {
         // Dimmed here, not in DragStarting, so XAML's drag visual is taken
-        // from the tile at full opacity; FinishDrag undims it.
+        // from the tile at full opacity.
         if (auto el = g_dragSource.get(); el && el.Opacity() == 1) {
             el.Opacity(0.5);
         }
@@ -3122,11 +3128,15 @@ std::pair<int, int> DropCell(wf::Point pos) {
 
 
 // DROP ARRANGER
-// Arranges group `gi`'s tiles as they would be with the current drag dropped
-// at (row, col), or where a new pin goes for row -1, and sets `anchor` to the
-// dropped tile's index.
+// Arranges group `gi`'s tiles as the current drag dropped at (row, col)
+// would leave them, with no band collapsed so the cells match the pointer, or
+// where a new pin goes for row -1, and sets `anchor` to the dropped tile's
+// index.
 std::vector<Tile> ArrangeDrop(int gi, int row, int col, int& anchor) {
     auto tiles = g_layout.groups[gi].tiles;
+    // Without collapsing, a slot below the fresh band under the home layout
+    // would grow the canvas and follow the pointer down it (PreviewDrop).
+    int lowest = EndRow(tiles);
     if (g_drag.kind == DragState::TileItem && g_drag.group == gi) {
         anchor = g_drag.tile;
     } else {
@@ -3136,10 +3146,12 @@ std::vector<Tile> ArrangeDrop(int gi, int row, int col, int& anchor) {
     if (row < 0) {
         row = EndRow(tiles, anchor);
         col = 0;
+    } else {
+        row = std::min(row, lowest + 2 - CellStep(tiles[anchor].size));
     }
     tiles[anchor].row = row;
     tiles[anchor].col = col;
-    ArrangeTiles(tiles, anchor);
+    ArrangeTiles(tiles, anchor, false);
     return tiles;
 }
 
@@ -3299,7 +3311,9 @@ void DropAt(int gi, int row, int col) {
                           std::move(moved));
         }
     } else {
-        // The same arrangement PreviewDrop showed, so the drop lands there.
+        // The arrangement PreviewDrop showed, uncollapsed until Commit's
+        // SaveLayout closes any band the tile left, so it lands by the same
+        // neighbours.
         int anchor;
         auto tiles = ArrangeDrop(gi, row, col, anchor);
         Log(L"[drag] landed at %d,%d", tiles[anchor].row, tiles[anchor].col);
@@ -3574,7 +3588,23 @@ UIElement BuildGroup(int gi) {
     });
     header.Children().Append(grip);
     AcceptDrag(header);
-    header.DragOver([](auto&&, auto&&) { ClearDropPreview(true); });
+    header.DragOver([gi](auto&&, auto&&) {
+        if (g_drag.kind == DragState::App || g_drag.kind == DragState::TileItem) {
+            PreviewDrop(gi, -1, -1);
+        } else {
+            ClearDropPreview(true);
+        }
+    });
+    header.DragLeave([gi](wf::IInspectable const& s, DragEventArgs const& e) {
+        // Moving onto the name or the grip raises this too, and moving down
+        // onto the canvas hands the preview to the canvas's DragOver.
+        auto fe = s.as<FrameworkElement>();
+        auto p = e.GetPosition(fe);
+        if (g_previewGroup == gi && g_previewRow < 0 &&
+            (p.X < 0 || p.Y < 0 || p.X >= fe.ActualWidth())) {
+            ClearDropPreview(true);
+        }
+    });
     header.Drop([gi](auto&&, DragEventArgs const& e) {
         e.Handled(true);
         DropAt(gi, -1, -1);

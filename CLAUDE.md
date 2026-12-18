@@ -54,11 +54,8 @@ the same rule.
 
 ## Design rules
 
-- **Tile arrangement:** Windows 10's, all in `ArrangeTiles`, whose header
-  lists them. A tile keeps its cell and is never pulled left or up into a
-  gap; tiles that a placed, dropped or resized tile overlaps move straight
-  down; only a two-cell row band empty across the whole group collapses.
-  Change the rules there, not in its callers.
+- **Tile arrangement:** follows Windows 10. The rules live in `ArrangeTiles`'
+  header; change them there, not in its callers.
 
 ## Facts about Start that the code depends on
 
