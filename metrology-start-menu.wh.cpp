@@ -77,6 +77,7 @@
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.Numerics.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Management.Deployment.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
@@ -216,6 +217,7 @@ void RenderAppList();
 void UpdateBadges();
 HWND FindStartWindow();
 std::wstring DescribeForeground();
+void ForgetApp(std::wstring const& id);
 
 
 
@@ -412,7 +414,8 @@ void SeedLayout() {
 // =============================================================================
 // APPS AND ACTIONS
 // =============================================================================
-// Enumerates shell:AppsFolder and launches apps and system actions.
+// Enumerates shell:AppsFolder, launches apps and system actions, and runs
+// the actions the shell offers on an app.
 
 
 // APP ENUMERATOR
@@ -545,6 +548,153 @@ void RunCommand(wchar_t const* exe, wchar_t const* args) {
     if ((INT_PTR)ShellExecuteW(nullptr, L"open", exe, args, nullptr,
                                SW_HIDE) > 32) {
         CloseStart();
+    }
+}
+
+
+// AppsFolder item properties that this toolchain's propkey.h lacks.
+const PROPERTYKEY kPkeyPackageFullName = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}},
+    21};
+const PROPERTYKEY kPkeyIsUninstallable = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}},
+    39};
+
+// What an app offers beyond pinning, as the tile menu and app menu show it.
+struct AppActions {
+    bool packaged = false;
+    bool runAs = false;
+    bool openLocation = false;
+    bool uninstall = false;
+    std::wstring familyName;   // packaged only
+};
+
+// ReadAppActions' answers per AppsFolder id, kept because building an app's
+// shell menu takes up to a few hundred ms; ApplyPendingApps clears it.
+std::map<std::wstring, AppActions> g_appActions;
+
+
+// APP ITEM PARSER
+// Parses an AppsFolder id into its shell item; returns null when there is none.
+winrt::com_ptr<IShellItem2> ParseAppItem(std::wstring const& id) {
+    winrt::com_ptr<IShellItem2> item;
+    std::wstring path = L"shell:AppsFolder\\" + id;
+    SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(item.put()));
+    return item;
+}
+
+
+// PACKAGE NAME READER
+// Reads a packaged app's package full name, or returns "" when it has none
+// or cannot be uninstalled.
+std::wstring ReadPackageFullName(IShellItem2* item) {
+    std::wstring name;
+    PWSTR str = nullptr;
+    BOOL removable = TRUE;
+    if (item && SUCCEEDED(item->GetString(kPkeyPackageFullName, &str))) {
+        // System apps such as Settings say no; a missing value is not a no.
+        item->GetBool(kPkeyIsUninstallable, &removable);
+        if (removable) {
+            name = str;
+        }
+        CoTaskMemFree(str);
+    }
+    return name;
+}
+
+
+// SHELL MENU OPENER
+// Opens the shell's own context menu for an app's shell item, the one
+// Explorer shows in shell:AppsFolder, and passes it populated to `use`;
+// returns false when there is none.
+bool WithShellMenu(IShellItem* item,
+                   std::function<void(IContextMenu*, HMENU)> const& use) {
+    winrt::com_ptr<IContextMenu> menu;
+    if (!item || FAILED(item->BindToHandler(nullptr, BHID_SFUIObject,
+                                            IID_PPV_ARGS(menu.put())))) {
+        return false;
+    }
+    HMENU hmenu = CreatePopupMenu();
+    bool ok = SUCCEEDED(menu->QueryContextMenu(hmenu, 0, 1, 0x7FFF, CMF_NORMAL));
+    if (ok) {
+        use(menu.get(), hmenu);
+    }
+    DestroyMenu(hmenu);
+    return ok;
+}
+
+
+// APP ACTION READER
+// Reads which actions an app offers from its shell verbs and package
+// properties, so the menus hide what does not apply, as Windows does; caches
+// the answer in g_appActions.
+AppActions ReadAppActions(std::wstring const& id) {
+    if (auto it = g_appActions.find(id); it != g_appActions.end()) {
+        return it->second;
+    }
+    AppActions a;
+    a.packaged = id.find(L'!') != std::wstring::npos;
+    if (a.packaged) {
+        a.familyName = id.substr(0, id.find(L'!'));
+    }
+    // Not cached: a failed parse may be transient, and caching it would hide
+    // the items for the rest of the session.
+    auto item = ParseAppItem(id);
+    if (!item) {
+        return a;
+    }
+    WithShellMenu(item.get(), [&](IContextMenu* menu, HMENU hmenu) {
+        for (int i = 0, n = GetMenuItemCount(hmenu); i < n; i++) {
+            UINT cmd = GetMenuItemID(hmenu, i);
+            wchar_t verb[64] = L"";
+            // Ids start at 1 (QueryContextMenu's idCmdFirst); submenus are -1.
+            if (cmd == (UINT)-1 || cmd < 1 ||
+                FAILED(menu->GetCommandString(cmd - 1, GCS_VERBW, nullptr,
+                                              (LPSTR)verb, ARRAYSIZE(verb)))) {
+                continue;
+            }
+            a.runAs |= !_wcsicmp(verb, L"RunAs");
+            a.openLocation |= !_wcsicmp(verb, L"OpenFileLocation");
+            a.uninstall |= !_wcsicmp(verb, L"Uninstall");
+        }
+    });
+    if (a.packaged) {
+        a.uninstall = !ReadPackageFullName(item.get()).empty();
+    }
+    g_appActions[id] = a;
+    return a;
+}
+
+
+// APP VERB INVOKER
+// Invokes a verb from an app's shell context menu, such as "RunAs" or
+// "OpenFileLocation", letting the window it opens take the foreground, and
+// closes Start once it is invoked.
+void InvokeAppVerb(std::wstring const& id, char const* verb) {
+    // Start is foreground at the click; this passes that right on, so the new
+    // window comes to the front.
+    AllowSetForegroundWindow(ASFW_ANY);
+    std::wstring wverb(verb, verb + strlen(verb));
+    auto item = ParseAppItem(id);
+    bool found = WithShellMenu(item.get(), [&](IContextMenu* menu, HMENU) {
+        CMINVOKECOMMANDINFOEX info{};
+        info.cbSize = sizeof(info);
+        // ASYNCOK lets the shell finish on its own thread, so a UAC prompt
+        // does not block Start's UI thread.
+        info.fMask = CMIC_MASK_UNICODE | CMIC_MASK_ASYNCOK;
+        info.lpVerb = verb;
+        info.lpVerbW = wverb.c_str();
+        info.nShow = SW_SHOWNORMAL;
+        HRESULT hr = menu->InvokeCommand((CMINVOKECOMMANDINFO*)&info);
+        if (FAILED(hr)) {
+            Log(L"[verb] %s on %s failed: 0x%08X", wverb.c_str(), id.c_str(),
+                (unsigned)hr);
+        } else {
+            CloseStart();
+        }
+    });
+    if (!found) {
+        Log(L"[verb] no shell menu for %s", id.c_str());
     }
 }
 
@@ -1552,6 +1702,8 @@ void ScheduleRender() {
 bool g_dragActive = false;
 bool g_renderPending = false;
 ULONGLONG g_dragStartTick = 0;
+// Apps uninstalled during a drag, which FinishDrag forgets once it ends.
+std::vector<std::wstring> g_pendingForget;
 // One per group column, rebuilt by RenderTiles and shown only during a drag.
 std::vector<winrt::weak_ref<xc::Grid>> g_newGroupZones;
 
@@ -1583,12 +1735,17 @@ void Commit() {
 
 // DRAG FINISHER
 // Finishes a drag, dropped, cancelled or timed out: clears its state, hides
-// the new group zones, and runs any redraw it held back.
+// the new group zones, and runs any redraw or ForgetApp it held back.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
     g_drag = {};
     g_dragActive = false;
     ToggleNewGroupZones(false);
+    auto forget = std::move(g_pendingForget);
+    g_pendingForget.clear();
+    for (auto const& id : forget) {
+        ForgetApp(id);
+    }
     if (g_renderPending) {
         g_renderPending = false;
         ScheduleRender();
@@ -1677,10 +1834,14 @@ xc::Button RailButton(wchar_t const* glyph, wchar_t const* tip,
 
 
 // MENU ITEM MAKER
-// Makes a flyout item that runs `onClick`.
-xc::MenuFlyoutItem MenuItem(wchar_t const* text, std::function<void()> onClick) {
+// Makes a flyout item that runs `onClick`, with an icon when given `glyph`.
+xc::MenuFlyoutItem MenuItem(wchar_t const* text, std::function<void()> onClick,
+                            wchar_t const* glyph = nullptr) {
     xc::MenuFlyoutItem item;
     item.Text(text);
+    if (glyph) {
+        item.Icon(Glyph(glyph));
+    }
     item.Click([onClick](auto&&, auto&&) { onClick(); });
     return item;
 }
@@ -1713,6 +1874,141 @@ UIElement BuildRail() {
     add(RailButton(L"", L"Settings", [] { Launch(L"ms-settings:"); }));
     add(RailButton(L"", L"Power", nullptr, power));
     return rail;
+}
+
+
+
+// =============================================================================
+// APP MENUS
+// =============================================================================
+// The items the tile menu (BuildTile) and app menu (BuildAppRow) share after
+// their own: a More submenu and Uninstall, laid out as in Windows 10.
+
+
+// EVERYWHERE UNPINNER
+// Unpins every tile for an app from every group, without committing.
+void UnpinEverywhere(std::wstring const& id) {
+    for (auto& group : g_layout.groups) {
+        std::erase_if(group.tiles, [&](Tile const& t) { return t.id == id; });
+    }
+}
+
+
+// APP FORGETTER
+// Forgets an uninstalled app: drops its app row and unpins its tiles, or,
+// during a drag, queues it for FinishDrag.
+void ForgetApp(std::wstring const& id) {
+    // Erasing tiles mid-drag would shift the tile indices the drag and its
+    // drop targets hold.
+    if (g_dragActive) {
+        g_pendingForget.push_back(id);
+        return;
+    }
+    std::erase_if(g_apps, [&](AppEntry const& a) { return a.id == id; });
+    g_appActions.erase(id);
+    UnpinEverywhere(id);
+    RenderAppList();
+    Commit();
+}
+
+
+// PACKAGE UNINSTALLER
+// Uninstalls a packaged app for the current user and forgets it, or opens
+// Settings > Apps when Windows refuses, so the user can do it there.
+void UninstallPackage(std::wstring const& id) {
+    // Read now, not cached, since an app update changes the full name.
+    std::wstring fullName = ReadPackageFullName(ParseAppItem(id).get());
+    if (fullName.empty()) {
+        Log(L"[uninstall] no removable package for %s", id.c_str());
+        Launch(L"ms-settings:appsfeatures");
+        return;
+    }
+    Log(L"[uninstall] removing %s", fullName.c_str());
+    try {
+        auto op = winrt::Windows::Management::Deployment::PackageManager()
+                      .RemovePackageAsync(fullName);
+        op.Completed([id](auto const& op, wf::AsyncStatus status) {
+            bool ok = status == wf::AsyncStatus::Completed;
+            Log(L"[uninstall] %s: %s 0x%08X", id.c_str(),
+                ok ? L"removed" : L"failed",
+                (unsigned)static_cast<int32_t>(op.ErrorCode()));
+            if (auto d = g_dispatcher; d && !g_unloading) {
+                d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [id, ok] {
+                    if (g_unloading || !g_injected) {
+                        return;
+                    }
+                    if (ok) {
+                        ForgetApp(id);
+                    } else {
+                        Launch(L"ms-settings:appsfeatures");
+                    }
+                });
+            }
+        });
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[uninstall] %s refused: 0x%08X", id.c_str(),
+            (unsigned)e.code().value);
+        Launch(L"ms-settings:appsfeatures");
+    }
+}
+
+
+// APP ITEM ADDER
+// Adds More, holding whatever the caller put in `more` plus the app actions
+// that apply, then Uninstall; an RSS tile gets only the caller's items.
+void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
+                 std::wstring const& id) {
+    more.Text(L"More");
+    more.Icon(Glyph(L"\uE712"));
+    AppActions a;
+    if (!id.starts_with(L"rss:")) {
+        a = ReadAppActions(id);
+    }
+    if (a.runAs) {
+        more.Items().Append(MenuItem(L"Run as administrator", [id] {
+            InvokeAppVerb(id, "RunAs");
+        }, L"\uE7EF"));
+    }
+    if (a.openLocation) {
+        more.Items().Append(MenuItem(L"Open file location", [id] {
+            InvokeAppVerb(id, "OpenFileLocation");
+        }, L"\uE838"));
+    }
+    if (a.packaged) {
+        std::wstring uri = L"ms-settings:appsfeatures-app?" + a.familyName;
+        more.Items().Append(MenuItem(L"App settings", [uri] {
+            AllowSetForegroundWindow(ASFW_ANY);
+            Launch(uri);
+        }, L"\uE713"));
+    }
+    if (more.Items().Size() > 0) {
+        menu.Items().Append(more);
+    }
+    if (!a.uninstall) {
+        return;
+    }
+
+    if (!a.packaged) {
+        // Windows 11 sends desktop apps to Settings, which runs their uninstaller.
+        menu.Items().Append(MenuItem(L"Uninstall", [] {
+            AllowSetForegroundWindow(ASFW_ANY);
+            Launch(L"ms-settings:appsfeatures");
+        }, L"\uE74D"));
+        return;
+    }
+    // A submenu holds the confirmation, since popups and dialogs are clipped
+    // at Start's frame edge.
+    xc::MenuFlyoutSubItem confirm;
+    confirm.Text(L"Uninstall");
+    confirm.Icon(Glyph(L"\uE74D"));
+    xc::MenuFlyoutItem note;
+    note.Text(L"This app and its related info will be uninstalled.");
+    note.IsEnabled(false);
+    confirm.Items().Append(note);
+    confirm.Items().Append(MenuItem(L"Uninstall", [id] {
+        UninstallPackage(id);
+    }));
+    menu.Items().Append(confirm);
 }
 
 
@@ -1784,8 +2080,8 @@ xc::Grid BuildJumpOverlay() {
 
 
 // APP ROW BUILDER
-// Builds one app row: icon and name, tap to launch, drag to pin, and a
-// right-click Pin to Start.
+// Builds one app row: icon and name, tap to launch, drag to pin, and the
+// app menu on right-click.
 UIElement BuildAppRow(AppEntry const& app) {
     xc::Grid row;
     row.Height(40);
@@ -1809,14 +2105,38 @@ UIElement BuildAppRow(AppEntry const& app) {
     std::wstring id = app.id;
     row.Tapped([id](auto&&, auto&&) { Launch(id); });
 
-    xc::MenuFlyout menu;
-    menu.Items().Append(MenuItem(L"Pin to Start", [id] {
-        if (g_layout.groups.empty()) {
-            g_layout.groups.push_back({L"", 0, {}});
+    // Fills the app menu; the shell is asked only on opening, not per row.
+    auto fillMenu = [id](xc::MenuFlyout const& menu, bool withApp) {
+        menu.Items().Clear();
+        bool pinned = false;
+        for (auto const& group : g_layout.groups) {
+            for (auto const& tile : group.tiles) {
+                pinned |= tile.id == id;
+            }
         }
-        g_layout.groups[0].tiles.push_back({id, 1, true});
-        Commit();
-    }));
+        if (pinned) {
+            menu.Items().Append(MenuItem(L"Unpin from Start", [id] {
+                UnpinEverywhere(id);
+                Commit();
+            }, L"\uE77A"));
+        } else {
+            menu.Items().Append(MenuItem(L"Pin to Start", [id] {
+                if (g_layout.groups.empty()) {
+                    g_layout.groups.push_back({L"", 0, {}});
+                }
+                g_layout.groups[0].tiles.push_back({id, 1, true});
+                Commit();
+            }, L"\uE718"));
+        }
+        if (withApp) {
+            AddAppItems(menu, xc::MenuFlyoutSubItem(), id);
+        }
+    };
+    xc::MenuFlyout menu;
+    fillMenu(menu, false);
+    menu.Opening([fillMenu](wf::IInspectable const& sender, auto&&) {
+        fillMenu(sender.as<xc::MenuFlyout>(), true);
+    });
     row.ContextFlyout(menu);
 
     EnableDrag(row);
@@ -2628,9 +2948,24 @@ void DropInNewGroup(int column) {
 }
 
 
+// TILE FINDER
+// Finds the tile a menu was built for, or returns null when the layout has
+// changed under the menu since.
+Tile* TileAt(int gi, int ti, std::wstring const& id) {
+    if (gi < 0 || gi >= (int)g_layout.groups.size()) {
+        return nullptr;
+    }
+    auto& tiles = g_layout.groups[gi].tiles;
+    if (ti < 0 || ti >= (int)tiles.size() || tiles[ti].id != id) {
+        return nullptr;
+    }
+    return &tiles[ti];
+}
+
+
 // TILE BUILDER
 // Builds one tile: accent fill, icon, label, tap to launch, drag to move,
-// and a right-click menu to resize or unpin.
+// and the tile menu on right-click.
 UIElement BuildTile(int gi, int ti) {
     Tile const& tile = g_layout.groups[gi].tiles[ti];
     auto accent = wui::ViewManagement::UISettings().GetColorValue(
@@ -2698,31 +3033,57 @@ UIElement BuildTile(int gi, int ti) {
         }
     });
 
+    // Fills the tile menu; the shell is asked only on opening, not per tile.
+    auto fillMenu = [gi, ti, id](xc::MenuFlyout const& menu, bool withApp) {
+        menu.Items().Clear();
+        Tile const* tile = TileAt(gi, ti, id);
+        if (!tile) {
+            return;
+        }
+        menu.Items().Append(MenuItem(L"Unpin from Start", [gi, ti, id] {
+            if (TileAt(gi, ti, id)) {
+                auto& tiles = g_layout.groups[gi].tiles;
+                tiles.erase(tiles.begin() + ti);
+                Commit();
+            }
+        }, L"\uE77A"));
+        xc::MenuFlyoutSubItem resize;
+        resize.Text(L"Resize");
+        resize.Icon(Glyph(L"\uE740"));
+        for (int s = 0; s < 4; s++) {
+            xc::ToggleMenuFlyoutItem item;
+            item.Text(kSizeNames[s]);
+            item.IsChecked(s == tile->size);
+            item.Click([gi, ti, id, s](auto&&, auto&&) {
+                if (Tile* t = TileAt(gi, ti, id)) {
+                    t->size = s;
+                    Commit();
+                }
+            });
+            resize.Items().Append(item);
+        }
+        menu.Items().Append(resize);
+        xc::MenuFlyoutSubItem more;
+        more.Items().Append(MenuItem(
+            tile->live ? L"Turn live tile off" : L"Turn live tile on",
+            [gi, ti, id] {
+                if (Tile* t = TileAt(gi, ti, id)) {
+                    t->live = !t->live;
+                    Commit();
+                }
+            }, L"\uECA5"));
+        if (withApp) {
+            AddAppItems(menu, more, id);
+        } else {
+            more.Text(L"More");
+            menu.Items().Append(more);
+        }
+    };
     xc::MenuFlyout menu;
-    xc::MenuFlyoutSubItem resize;
-    resize.Text(L"Resize");
-    for (int s = 0; s < 4; s++) {
-        xc::ToggleMenuFlyoutItem item;
-        item.Text(kSizeNames[s]);
-        item.IsChecked(s == tile.size);
-        item.Click([gi, ti, s](auto&&, auto&&) {
-            g_layout.groups[gi].tiles[ti].size = s;
-            Commit();
-        });
-        resize.Items().Append(item);
-    }
-    menu.Items().Append(resize);
-    menu.Items().Append(MenuItem(
-        tile.live ? L"Turn live tile off" : L"Turn live tile on", [gi, ti] {
-            auto& t = g_layout.groups[gi].tiles[ti];
-            t.live = !t.live;
-            Commit();
-        }));
-    menu.Items().Append(MenuItem(L"Unpin from Start", [gi, ti] {
-        auto& tiles = g_layout.groups[gi].tiles;
-        tiles.erase(tiles.begin() + ti);
-        Commit();
-    }));
+    fillMenu(menu, false);
+    menu.Opening([fillMenu](wf::IInspectable const& sender, auto&&) {
+        fillMenu(sender.as<xc::MenuFlyout>(), true);
+    });
     t.ContextFlyout(menu);
 
     EnableDrag(t);
@@ -3298,6 +3659,7 @@ void ApplyPendingApps() {
         return;
     }
     g_apps = std::move(*apps);
+    g_appActions.clear();
     g_names.clear();
     g_icons.clear();
     for (auto& app : g_apps) {
