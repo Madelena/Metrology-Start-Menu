@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.6.3
+// @version         0.6.4
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -2080,6 +2080,46 @@ void FitCanvas(GroupView& view, bool animate) {
 }
 
 
+// PLACEMENT LOGGER
+// Logs, once layout has run, where `el` ended up relative to g_root and the
+// first ancestor that could hide it.
+// TODO: remove once the drop slot and the new group zone label are seen on
+// screen (#15); it exists only because neither showed in 0.6.3.
+void LogPlacement(FrameworkElement const& el, wchar_t const* name) {
+    auto weak = winrt::make_weak(el);
+    std::wstring tag = name;
+    g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [weak, tag] {
+        auto e = weak.get();
+        if (!e || !g_root) {
+            Log(L"[place] %s: gone", tag.c_str());
+            return;
+        }
+        wf::Point at{-1, -1};
+        try {
+            at = e.TransformToVisual(g_root).TransformPoint({0, 0});
+        } catch (...) {
+        }
+        std::wstring hider = L"none";
+        for (auto p = xm::VisualTreeHelper::GetParent(e).try_as<FrameworkElement>(); p;
+             p = xm::VisualTreeHelper::GetParent(p).try_as<FrameworkElement>()) {
+            if (p.Visibility() != Visibility::Visible || p.Opacity() < 0.01 ||
+                p.Clip()) {
+                hider = std::wstring(winrt::get_class_name(p)) + L" '" +
+                        std::wstring(p.Name()) + L"'" +
+                        (p.Clip() ? L" clips" : L" hidden");
+                break;
+            }
+        }
+        Log(L"[place] %s: %s, opacity %.2f, %.0fx%.0f at %.0f,%.0f in the root, "
+            L"hider %s",
+            tag.c_str(),
+            e.Visibility() == Visibility::Visible ? L"visible" : L"collapsed",
+            e.Opacity(), e.ActualWidth(), e.ActualHeight(), at.X, at.Y,
+            hider.c_str());
+    });
+}
+
+
 // SPARE AREA TOGGLER
 // Opens or closes spare area `area`: a group's spare rows for an index below
 // the group count, else the new group zone of column `area` minus that count.
@@ -2117,6 +2157,9 @@ void ToggleSpareArea(int area, bool open) {
     }
     if (auto label = view.label.get()) {
         label.Opacity(open ? 0.35 : 0);
+        if (open) {
+            LogPlacement(label, L"new group zone label");
+        }
     }
 }
 
@@ -3613,6 +3656,9 @@ void PreviewDrop(int gi, int row, int col) {
         xc::Canvas::SetLeft(slot, landed.col * kCell);
         xc::Canvas::SetTop(slot, landed.row * kCell);
         slot.Visibility(Visibility::Visible);
+        LogPlacement(slot, L"drop slot");
+    } else {
+        Log(L"[drag] group %d has no drop slot", gi);
     }
     Log(L"[drag] over group %d cell %d,%d, would land at %d,%d", gi, row, col,
         landed.row, landed.col);
@@ -3638,6 +3684,7 @@ void ClearDropPreview(bool animate) {
     }
     auto& view = g_groupViews[gi];
     view.shown = view.rows;
+    Log(L"[drag] preview of group %d cleared", gi);
     if (auto slot = view.slot.get()) {
         slot.Visibility(Visibility::Collapsed);
     }
