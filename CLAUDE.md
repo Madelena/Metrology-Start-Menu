@@ -87,8 +87,11 @@ update breaks something.
 - **Matrix helpers:** the MinGW `Foundation.Numerics` headers declare
   `make_float4x4_rotation_x/y` and `make_float4x4_scale` but do not define
   them, so linking fails. Build those matrices by hand.
-- **Window::Activated:** it also fires on clicks inside Start. The entrance
-  animation plays only after more than 1s out of focus.
+- **Window::Activated:** it also fires on clicks inside Start, so
+  `DetectOpening` counts an activation as an opening only when it is the first
+  since Start's CoreWindow was cloaked or its Window reported
+  `VisibilityChanged(false)`. Until either hide signal has fired once, more
+  than 1s out of focus counts instead.
 - **Popups:** Flyouts and other popups are clipped at Start's frame edge, so
   inline UI is used instead, like the RSS URL bar.
 - **Rebuilding during a drag:** rebuilding tiles mid-drag destroys the drag
