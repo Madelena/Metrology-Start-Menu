@@ -170,6 +170,7 @@ std::wstring g_filter;
 void RenderTiles();
 void RenderAppList();
 void UpdateBadges();
+void ForgetApp(std::wstring const& id);
 
 
 
@@ -452,26 +453,52 @@ struct AppActions {
     bool runAs = false;
     bool openLocation = false;
     bool uninstall = false;
-    bool taskbarPin = false;     // the shell offers these only to some callers
-    bool taskbarUnpin = false;
     std::wstring familyName;   // packaged only
-    std::wstring fullName;     // packaged only, set when it can be uninstalled
 };
+
+// ReadAppActions' answers per AppsFolder id, kept because building an app's
+// shell menu takes up to a few hundred ms; ApplyPendingApps clears it.
+std::map<std::wstring, AppActions> g_appActions;
+
+
+// APP ITEM PARSER
+// Parses an AppsFolder id into its shell item; returns null when there is none.
+winrt::com_ptr<IShellItem2> ParseAppItem(std::wstring const& id) {
+    winrt::com_ptr<IShellItem2> item;
+    std::wstring path = L"shell:AppsFolder\\" + id;
+    SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(item.put()));
+    return item;
+}
+
+
+// PACKAGE NAME READER
+// Reads a packaged app's package full name, or returns "" when it has none
+// or cannot be uninstalled.
+std::wstring ReadPackageFullName(IShellItem2* item) {
+    std::wstring name;
+    PWSTR str = nullptr;
+    BOOL removable = TRUE;
+    if (item && SUCCEEDED(item->GetString(kPkeyPackageFullName, &str))) {
+        // System apps such as Settings say no; a missing value is not a no.
+        item->GetBool(kPkeyIsUninstallable, &removable);
+        if (removable) {
+            name = str;
+        }
+        CoTaskMemFree(str);
+    }
+    return name;
+}
 
 
 // SHELL MENU OPENER
-// Opens the shell's own context menu for an AppsFolder id, the one Explorer
-// shows in shell:AppsFolder, and passes it populated to `use`; returns false
-// when there is none.
-bool WithShellMenu(std::wstring const& id,
+// Opens the shell's own context menu for an app's shell item, the one
+// Explorer shows in shell:AppsFolder, and passes it populated to `use`;
+// returns false when there is none.
+bool WithShellMenu(IShellItem* item,
                    std::function<void(IContextMenu*, HMENU)> const& use) {
-    winrt::com_ptr<IShellItem> item;
     winrt::com_ptr<IContextMenu> menu;
-    std::wstring path = L"shell:AppsFolder\\" + id;
-    if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr,
-                                           IID_PPV_ARGS(item.put()))) ||
-        FAILED(item->BindToHandler(nullptr, BHID_SFUIObject,
-                                   IID_PPV_ARGS(menu.put())))) {
+    if (!item || FAILED(item->BindToHandler(nullptr, BHID_SFUIObject,
+                                            IID_PPV_ARGS(menu.put())))) {
         return false;
     }
     HMENU hmenu = CreatePopupMenu();
@@ -486,11 +513,24 @@ bool WithShellMenu(std::wstring const& id,
 
 // APP ACTION READER
 // Reads which actions an app offers from its shell verbs and package
-// properties, so the menus hide what does not apply, as Windows does.
+// properties, so the menus hide what does not apply, as Windows does; caches
+// the answer in g_appActions.
 AppActions ReadAppActions(std::wstring const& id) {
+    if (auto it = g_appActions.find(id); it != g_appActions.end()) {
+        return it->second;
+    }
     AppActions a;
     a.packaged = id.find(L'!') != std::wstring::npos;
-    WithShellMenu(id, [&](IContextMenu* menu, HMENU hmenu) {
+    if (a.packaged) {
+        a.familyName = id.substr(0, id.find(L'!'));
+    }
+    // Not cached: a failed parse may be transient, and caching it would hide
+    // the items for the rest of the session.
+    auto item = ParseAppItem(id);
+    if (!item) {
+        return a;
+    }
+    WithShellMenu(item.get(), [&](IContextMenu* menu, HMENU hmenu) {
         for (int i = 0, n = GetMenuItemCount(hmenu); i < n; i++) {
             UINT cmd = GetMenuItemID(hmenu, i);
             wchar_t verb[64] = L"";
@@ -503,30 +543,12 @@ AppActions ReadAppActions(std::wstring const& id) {
             a.runAs |= !_wcsicmp(verb, L"RunAs");
             a.openLocation |= !_wcsicmp(verb, L"OpenFileLocation");
             a.uninstall |= !_wcsicmp(verb, L"Uninstall");
-            a.taskbarPin |= !_wcsicmp(verb, L"taskbarpin");
-            a.taskbarUnpin |= !_wcsicmp(verb, L"taskbarunpin");
         }
     });
-    if (!a.packaged) {
-        return a;
+    if (a.packaged) {
+        a.uninstall = !ReadPackageFullName(item.get()).empty();
     }
-
-    a.familyName = id.substr(0, id.find(L'!'));
-    winrt::com_ptr<IShellItem2> item;
-    std::wstring path = L"shell:AppsFolder\\" + id;
-    PWSTR str = nullptr;
-    BOOL removable = TRUE;
-    if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr,
-                                              IID_PPV_ARGS(item.put()))) &&
-        SUCCEEDED(item->GetString(kPkeyPackageFullName, &str))) {
-        // System apps such as Settings say no; a missing value is not a no.
-        item->GetBool(kPkeyIsUninstallable, &removable);
-        if (removable) {
-            a.fullName = str;
-        }
-        CoTaskMemFree(str);
-    }
-    a.uninstall = !a.fullName.empty();
+    g_appActions[id] = a;
     return a;
 }
 
@@ -539,7 +561,8 @@ void InvokeAppVerb(std::wstring const& id, char const* verb) {
     // window comes to the front.
     AllowSetForegroundWindow(ASFW_ANY);
     std::wstring wverb(verb, verb + strlen(verb));
-    bool found = WithShellMenu(id, [&](IContextMenu* menu, HMENU) {
+    auto item = ParseAppItem(id);
+    bool found = WithShellMenu(item.get(), [&](IContextMenu* menu, HMENU) {
         CMINVOKECOMMANDINFOEX info{};
         info.cbSize = sizeof(info);
         // ASYNCOK lets the shell finish on its own thread, so a UAC prompt
@@ -1141,6 +1164,8 @@ void ScheduleRender() {
 bool g_dragActive = false;
 bool g_renderPending = false;
 ULONGLONG g_dragStartTick = 0;
+// Apps uninstalled during a drag, which FinishDrag forgets once it ends.
+std::vector<std::wstring> g_pendingForget;
 // One per group column, rebuilt by RenderTiles and shown only during a drag.
 std::vector<winrt::weak_ref<xc::Grid>> g_newGroupZones;
 
@@ -1172,12 +1197,17 @@ void Commit() {
 
 // DRAG FINISHER
 // Finishes a drag, dropped, cancelled or timed out: clears its state, hides
-// the new group zones, and runs any redraw it held back.
+// the new group zones, and runs any redraw or ForgetApp it held back.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
     g_drag = {};
     g_dragActive = false;
     ToggleNewGroupZones(false);
+    auto forget = std::move(g_pendingForget);
+    g_pendingForget.clear();
+    for (auto const& id : forget) {
+        ForgetApp(id);
+    }
     if (g_renderPending) {
         g_renderPending = false;
         ScheduleRender();
@@ -1327,15 +1357,19 @@ void UnpinEverywhere(std::wstring const& id) {
 
 
 // APP FORGETTER
-// Forgets an uninstalled app: drops its app row and unpins its tiles.
+// Forgets an uninstalled app: drops its app row and unpins its tiles, or,
+// during a drag, queues it for FinishDrag.
 void ForgetApp(std::wstring const& id) {
-    std::erase_if(g_apps, [&](AppEntry const& a) { return a.id == id; });
-    UnpinEverywhere(id);
-    // Rebuilding the list mid-drag would end the drag, so the row then stays
-    // until the next search redraws the list.
-    if (!g_dragActive) {
-        RenderAppList();
+    // Erasing tiles mid-drag would shift the tile indices the drag and its
+    // drop targets hold.
+    if (g_dragActive) {
+        g_pendingForget.push_back(id);
+        return;
     }
+    std::erase_if(g_apps, [&](AppEntry const& a) { return a.id == id; });
+    g_appActions.erase(id);
+    UnpinEverywhere(id);
+    RenderAppList();
     Commit();
 }
 
@@ -1343,7 +1377,14 @@ void ForgetApp(std::wstring const& id) {
 // PACKAGE UNINSTALLER
 // Uninstalls a packaged app for the current user and forgets it, or opens
 // Settings > Apps when Windows refuses, so the user can do it there.
-void UninstallPackage(std::wstring const& id, std::wstring const& fullName) {
+void UninstallPackage(std::wstring const& id) {
+    // Read now, not cached, since an app update changes the full name.
+    std::wstring fullName = ReadPackageFullName(ParseAppItem(id).get());
+    if (fullName.empty()) {
+        Log(L"[uninstall] no removable package for %s", id.c_str());
+        Launch(L"ms-settings:appsfeatures");
+        return;
+    }
     Log(L"[uninstall] removing %s", fullName.c_str());
     try {
         auto op = winrt::Windows::Management::Deployment::PackageManager()
@@ -1380,35 +1421,27 @@ void UninstallPackage(std::wstring const& id, std::wstring const& fullName) {
 void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
                  std::wstring const& id) {
     more.Text(L"More");
-    more.Icon(Glyph(L""));
+    more.Icon(Glyph(L"\uE712"));
     AppActions a;
     if (!id.starts_with(L"rss:")) {
         a = ReadAppActions(id);
     }
-    // Shown only when the shell offers the verb to Start, which it may not.
-    if (a.taskbarPin || a.taskbarUnpin) {
-        bool pin = a.taskbarPin;
-        more.Items().Append(MenuItem(
-            pin ? L"Pin to taskbar" : L"Unpin from taskbar",
-            [id, pin] { InvokeAppVerb(id, pin ? "taskbarpin" : "taskbarunpin"); },
-            pin ? L"" : L""));
-    }
     if (a.runAs) {
         more.Items().Append(MenuItem(L"Run as administrator", [id] {
             InvokeAppVerb(id, "RunAs");
-        }, L""));
+        }, L"\uE7EF"));
     }
     if (a.openLocation) {
         more.Items().Append(MenuItem(L"Open file location", [id] {
             InvokeAppVerb(id, "OpenFileLocation");
-        }, L""));
+        }, L"\uE838"));
     }
     if (a.packaged) {
         std::wstring uri = L"ms-settings:appsfeatures-app?" + a.familyName;
         more.Items().Append(MenuItem(L"App settings", [uri] {
             AllowSetForegroundWindow(ASFW_ANY);
             Launch(uri);
-        }, L""));
+        }, L"\uE713"));
     }
     if (more.Items().Size() > 0) {
         menu.Items().Append(more);
@@ -1422,21 +1455,20 @@ void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
         menu.Items().Append(MenuItem(L"Uninstall", [] {
             AllowSetForegroundWindow(ASFW_ANY);
             Launch(L"ms-settings:appsfeatures");
-        }, L""));
+        }, L"\uE74D"));
         return;
     }
     // A submenu holds the confirmation, since popups and dialogs are clipped
     // at Start's frame edge.
     xc::MenuFlyoutSubItem confirm;
     confirm.Text(L"Uninstall");
-    confirm.Icon(Glyph(L""));
+    confirm.Icon(Glyph(L"\uE74D"));
     xc::MenuFlyoutItem note;
     note.Text(L"This app and its related info will be uninstalled.");
     note.IsEnabled(false);
     confirm.Items().Append(note);
-    std::wstring fullName = a.fullName;
-    confirm.Items().Append(MenuItem(L"Uninstall", [id, fullName] {
-        UninstallPackage(id, fullName);
+    confirm.Items().Append(MenuItem(L"Uninstall", [id] {
+        UninstallPackage(id);
     }));
     menu.Items().Append(confirm);
 }
@@ -1548,7 +1580,7 @@ UIElement BuildAppRow(AppEntry const& app) {
             menu.Items().Append(MenuItem(L"Unpin from Start", [id] {
                 UnpinEverywhere(id);
                 Commit();
-            }, L""));
+            }, L"\uE77A"));
         } else {
             menu.Items().Append(MenuItem(L"Pin to Start", [id] {
                 if (g_layout.groups.empty()) {
@@ -1556,7 +1588,7 @@ UIElement BuildAppRow(AppEntry const& app) {
                 }
                 g_layout.groups[0].tiles.push_back({id, 1, true});
                 Commit();
-            }, L""));
+            }, L"\uE718"));
         }
         if (withApp) {
             AddAppItems(menu, xc::MenuFlyoutSubItem(), id);
@@ -2956,6 +2988,7 @@ void ApplyPendingApps() {
         return;
     }
     g_apps = std::move(*apps);
+    g_appActions.clear();
     g_names.clear();
     g_icons.clear();
     for (auto& app : g_apps) {
