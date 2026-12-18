@@ -220,7 +220,8 @@ xc::Grid g_jumpOverlay{nullptr};
 xc::StackPanel g_tileColumns{nullptr};
 std::map<wchar_t, FrameworkElement> g_letterHeaders;
 std::wstring g_filter;
-// Ticks of the last hide signal and of the last close CloseStart asked for.
+// Ticks of the last hide signal and of the last close CloseStart or its late
+// check asked for.
 ULONGLONG g_hiddenAt = 0;
 ULONGLONG g_closeAskedAt = 0;
 // One-shot timer of CloseStartLater, kept so Remove can stop it.
@@ -656,7 +657,8 @@ wchar_t const* ReadCloak() {
 
 
 // WINDOWS KEY PRESSER
-// Presses and releases the Windows key for the user, which toggles Start.
+// Presses and releases the Windows key for the user, which toggles Start, and
+// starts DetectOpening's 1s window in which only a reopened Start is opening.
 void PressWindowsKey() {
     g_closeAskedAt = GetTickCount64();
     INPUT keys[2] = {};
@@ -4020,12 +4022,18 @@ void UnwatchOpenings() {
 // OPENING DETECTOR
 // Detects whether an activation `awayMs` after the last deactivation opens
 // Start, returning the signal that shows it or null, and consumes it; within
-// 1s of a close CloseStart asked for, nothing is an opening.
+// 1s of a close request, only a Start hidden since and now uncloaked and
+// visible again is an opening.
 wchar_t const* DetectOpening(ULONGLONG awayMs) {
-    // An activation then belongs to the close, and must leave the hide signal
-    // for the real opening after it (#31).
+    // Any other activation then belongs to the close, and must leave the hide
+    // signal for the real opening after it (#31).
     if (g_closeAskedAt && GetTickCount64() - g_closeAskedAt < 1000) {
-        return nullptr;
+        bool reopened = g_hiddenBy && g_hiddenAt >= g_closeAskedAt &&
+                        wcscmp(ReadCloak(), L"clear") == 0 &&
+                        Window::Current().Visible();
+        if (!reopened) {
+            return nullptr;
+        }
     }
     wchar_t const* by = g_hiddenBy;
     g_hiddenBy = nullptr;

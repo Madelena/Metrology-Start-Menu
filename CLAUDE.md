@@ -94,8 +94,9 @@ update breaks something.
   `DetectOpening` counts an activation as an opening only when it is the first
   since Start's CoreWindow was cloaked or its Window reported
   `VisibilityChanged(false)`. Until either hide signal has fired once, more
-  than 1s out of focus counts instead. Nothing counts within 1s of `CloseStart`
-  asking for a close (#31).
+  than 1s out of focus counts instead. Within 1s of `CloseStart` or its late
+  check asking for a close, only an activation after a newer hide signal, with
+  Start uncloaked and visible again, counts (#31).
 - **Popups:** Flyouts and other popups are clipped at Start's frame edge, so
   inline UI is used instead, like the RSS URL bar.
 - **Rebuilding during a drag:** rebuilding tiles mid-drag destroys the drag
