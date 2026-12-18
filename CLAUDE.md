@@ -41,8 +41,11 @@ Tail mod log.
 - The user's layout is `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.
 - Mod settings are in the `==WindhawkModSettings==` block and stored under
   the mod's registry key in `Settings`, which `install.ps1` never touches, so
-  they survive a redeploy. A deploy writes no defaults either, so
-  `LoadSettings` must give every missing value its default. Windhawk here is
+  they survive a redeploy. A deploy writes no defaults either, and Windhawk
+  stores only values changed on the settings page, so `LoadSettings` must
+  give every missing value its default. A missing value reads 0 or "", so
+  an on-by-default switch is a string with `$options`, not a boolean, which
+  could not tell missing from off (`entrance`). Windhawk here is
   1.7.3, so 2.0-only annotations such as `$min` go behind `#! ` markers.
 
 ## Settings that also have a menu
@@ -91,7 +94,9 @@ update breaks something.
   `DetectOpening` counts an activation as an opening only when it is the first
   since Start's CoreWindow was cloaked or its Window reported
   `VisibilityChanged(false)`. Until either hide signal has fired once, more
-  than 1s out of focus counts instead.
+  than 1s out of focus counts instead. Within 1s of `CloseStart` or its late
+  check asking for a close, only an activation after a newer hide signal, with
+  Start uncloaked and visible again, counts (#31).
 - **Popups:** Flyouts and other popups are clipped at Start's frame edge, so
   inline UI is used instead, like the RSS URL bar.
 - **Rebuilding during a drag:** rebuilding tiles mid-drag destroys the drag
