@@ -220,6 +220,11 @@ xc::Grid g_jumpOverlay{nullptr};
 xc::StackPanel g_tileColumns{nullptr};
 std::map<wchar_t, FrameworkElement> g_letterHeaders;
 std::wstring g_filter;
+// Ticks of the last hide signal and of the last close CloseStart asked for.
+ULONGLONG g_hiddenAt = 0;
+ULONGLONG g_closeAskedAt = 0;
+// One-shot timer of CloseStartLater, kept so Remove can stop it.
+DispatcherTimer g_closeTimer{nullptr};
 
 
 void RenderTiles();
@@ -636,28 +641,24 @@ std::vector<AppEntry> EnumerateApps() {
 }
 
 
-// START CLOSER
-// Closes Start with its normal animation by pressing the Windows key for the
-// user, unless the shell has already cloaked Start; call it after a launch.
-void CloseStart() {
+// CLOAK READER
+// Reads whether the shell has cloaked Start's CoreWindow, returning "cloaked",
+// "clear" or "unknown", for the close decision and the log.
+wchar_t const* ReadCloak() {
     HWND wnd = FindStartWindow();
     BOOL cloaked = FALSE;
-    HRESULT hr = wnd ? DwmGetWindowAttribute(wnd, DWMWA_CLOAKED, &cloaked,
-                                             sizeof cloaked)
-                     : E_HANDLE;
-    // The key toggles Start, so it must not reach a closed Start; who owns
-    // the foreground is no guide, as an app can take it while Start stays open.
-    if (SUCCEEDED(hr) && cloaked) {
-        Log(L"[close] skipped, Start already cloaked (0x%x), foreground %s",
-            cloaked, DescribeForeground().c_str());
-        return;
+    if (!wnd || FAILED(DwmGetWindowAttribute(wnd, DWMWA_CLOAKED, &cloaked,
+                                             sizeof cloaked))) {
+        return L"unknown";
     }
-    Log(L"[close] pressing Windows key, cloak %s (0x%x), foreground %s",
-        SUCCEEDED(hr) ? L"clear" : L"unknown", (unsigned)hr,
-        DescribeForeground().c_str());
-    // While Start is the foreground process it can pass that right on to the
-    // app it just launched, before the shell hands focus elsewhere.
-    AllowSetForegroundWindow(ASFW_ANY);
+    return cloaked ? L"cloaked" : L"clear";
+}
+
+
+// WINDOWS KEY PRESSER
+// Presses and releases the Windows key for the user, which toggles Start.
+void PressWindowsKey() {
+    g_closeAskedAt = GetTickCount64();
     INPUT keys[2] = {};
     keys[0].type = keys[1].type = INPUT_KEYBOARD;
     keys[0].ki.wVk = keys[1].ki.wVk = VK_LWIN;
@@ -665,6 +666,67 @@ void CloseStart() {
     if (SendInput(2, keys, sizeof(INPUT)) != 2) {
         Log(L"[close] SendInput failed: %u", GetLastError());
     }
+}
+
+
+// LATE START CLOSER
+// Closes Start 750ms after a launch whose app took the foreground, unless a
+// hide signal or the cloak shows that the shell has closed Start itself.
+void CloseStartLater() {
+    if (!g_closeTimer) {
+        g_closeTimer = DispatcherTimer();
+        // Long enough for a close the shell began to send its hide signal.
+        g_closeTimer.Interval(std::chrono::milliseconds(750));
+        g_closeTimer.Tick([](auto&&, auto&&) {
+            g_closeTimer.Stop();
+            ULONGLONG since = GetTickCount64() - g_closeAskedAt;
+            wchar_t const* cloak = ReadCloak();
+            bool hidden = g_hiddenAt >= g_closeAskedAt ||
+                          wcscmp(cloak, L"cloaked") == 0 ||
+                          !Window::Current().Visible();
+            Log(L"[close] late check %llums after the request: %s, cloak %s, "
+                L"foreground %s",
+                since,
+                hidden ? L"the shell closed Start" : L"Start still open, "
+                                                     L"pressing Windows key",
+                cloak, DescribeForeground().c_str());
+            if (!hidden && !g_unloading) {
+                PressWindowsKey();
+            }
+        });
+    }
+    g_closeTimer.Stop();
+    g_closeTimer.Start();
+}
+
+
+// START CLOSER
+// Closes Start with its normal animation by pressing the Windows key for the
+// user, unless the shell is closing it already; call it after a launch.
+void CloseStart() {
+    g_closeAskedAt = GetTickCount64();
+    wchar_t const* cloak = ReadCloak();
+    if (wcscmp(cloak, L"cloaked") == 0) {
+        Log(L"[close] skipped, Start already cloaked, foreground %s",
+            DescribeForeground().c_str());
+        return;
+    }
+    // While Start is the foreground process it can pass that right on to the
+    // app it just launched, before the shell hands focus elsewhere.
+    AllowSetForegroundWindow(ASFW_ANY);
+    DWORD pid = 0;
+    GetWindowThreadProcessId(GetForegroundWindow(), &pid);
+    // The key toggles Start, and a Start that has lost the foreground may be
+    // mid-close already, so the key then waits until the shell has had its go.
+    if (pid != GetCurrentProcessId()) {
+        Log(L"[close] deferred, Start lost the foreground to %s, cloak %s",
+            DescribeForeground().c_str(), cloak);
+        CloseStartLater();
+        return;
+    }
+    Log(L"[close] pressing Windows key, Start has the foreground, cloak %s",
+        cloak);
+    PressWindowsKey();
 }
 
 
@@ -3890,6 +3952,7 @@ winrt::event_token g_visibilityToken{};
 // Marks Start as hidden by `signal`, so its next activation is an opening.
 void MarkHidden(wchar_t const* signal) {
     g_hiddenBy = signal;
+    g_hiddenAt = GetTickCount64();
     g_sawHide = true;
     Log(L"[visibility] hidden, by %s", signal);
 }
@@ -3956,8 +4019,14 @@ void UnwatchOpenings() {
 
 // OPENING DETECTOR
 // Detects whether an activation `awayMs` after the last deactivation opens
-// Start, returning the signal that shows it or null, and consumes it.
+// Start, returning the signal that shows it or null, and consumes it; within
+// 1s of a close CloseStart asked for, nothing is an opening.
 wchar_t const* DetectOpening(ULONGLONG awayMs) {
+    // An activation then belongs to the close, and must leave the hide signal
+    // for the real opening after it (#31).
+    if (g_closeAskedAt && GetTickCount64() - g_closeAskedAt < 1000) {
+        return nullptr;
+    }
     wchar_t const* by = g_hiddenBy;
     g_hiddenBy = nullptr;
     // A system that never sends a hide signal must not lose the entrance.
@@ -4130,10 +4199,15 @@ void Inject() {
                 wchar_t const* openedBy = DetectOpening(away);
                 bool opened = openedBy != nullptr;
                 bool entrance = opened && g_settings.entrance;
+                // Times since the last close request and hide signal tell a
+                // re-activation during a close from Start reopening after it.
                 Log(L"[activate] state %d, %llums after deactivation, opened "
-                    L"by %s%s",
+                    L"by %s%s; cloak %s, close asked %lldms ago, hidden "
+                    L"%lldms ago",
                     (int)state, away, opened ? openedBy : L"nothing",
-                    entrance ? L", playing entrance" : L"");
+                    entrance ? L", playing entrance" : L"", ReadCloak(),
+                    g_closeAskedAt ? (long long)(now - g_closeAskedAt) : -1LL,
+                    g_hiddenAt ? (long long)(now - g_hiddenAt) : -1LL);
                 deactivatedAt = 0;
                 if (opened) {
                     SettleFlips();
@@ -4172,6 +4246,10 @@ void Remove() {
     if (g_flipTimer) {
         g_flipTimer.Stop();
         g_flipTimer = nullptr;
+    }
+    if (g_closeTimer) {
+        g_closeTimer.Stop();
+        g_closeTimer = nullptr;
     }
     try {
         if (g_uiSettings) g_uiSettings.ColorValuesChanged(g_colorToken);
