@@ -2558,6 +2558,8 @@ struct FlipState {
     std::vector<FrameworkElement> faces;
     std::vector<std::wstring> links;
     int current = 0;
+    int toastFace = -1;          // index of the toast face, -1 when none
+    std::wstring name;           // the tile's name, for the [live] open line
     double height = 0;
     ULONGLONG next = 0;
     ULONGLONG flippedAt = 0;     // tick when sb began, to spot a frozen slide
@@ -2582,6 +2584,8 @@ LiveSnapshot g_live;
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 DispatcherTimer g_flipTimer{nullptr};
+// Flips since Start last opened, counted by Flip and reset by SettleFlips.
+int g_flipCount = 0;
 
 
 // LIVE APPLIER
@@ -2888,11 +2892,14 @@ xc::StackPanel ContentStack(bool roomForBranding) {
 
 // FACE BUILDER
 // Builds the faces for one tile, in flip order: tile notifications for its
-// size (each with its peek image first), else the icon and latest toast, else
-// headlines for a feed tile. Empty means the tile stays static.
+// size (each with its peek image first), else the latest toast then the icon,
+// else headlines for a feed tile, and sets toastFace to the toast face's
+// index or -1. Empty means the tile stays static.
 std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
-                                             std::vector<std::wstring>& links) {
+                                             std::vector<std::wstring>& links,
+                                             int& toastFace) {
+    toastFace = -1;
     std::vector<FrameworkElement> faces;
     bool branded = tile.size != 0;
 
@@ -2958,8 +2965,11 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         body.MaxLines(tile.size == 3 ? 8 : tile.size == 2 ? 3 : 2);
         stack.Children().Append(body);
         face.Children().Append(stack);
-        faces.push_back(iconFace);
+        // Toast first, so a look at Start within 2 to 8s of a redraw, before
+        // the first flip, shows it rather than the icon.
+        toastFace = (int)faces.size();
         faces.push_back(face);
+        faces.push_back(iconFace);
     }
     return faces;
 }
@@ -3109,6 +3119,7 @@ void Flip(std::shared_ptr<FlipState> const& flip) {
     flip->sb = sb;
     flip->flippedAt = GetTickCount64();
     sb.Begin();
+    g_flipCount++;
 }
 
 
@@ -3140,11 +3151,19 @@ void OnFlipTick() {
 
 // FLIP SETTLER
 // Settles every live tile on its current face at rest when Start opens, so a
-// flip begun while Start was hidden neither plays nor finishes on screen.
+// flip begun while Start was hidden neither plays nor finishes on screen, and
+// logs which tiles open on their toast face.
 void SettleFlips() {
-    int frozen = 0;
+    int frozen = 0, tileFaced = 0, toasted = 0;
     ULONGLONG now = GetTickCount64(), oldest = 0;
+    std::wstring onToast;
     for (auto const& flip : g_flips) {
+        // Feed tiles are the only ones with links.
+        tileFaced += flip->toastFace < 0 && flip->links.empty();
+        toasted += flip->toastFace >= 0;
+        if (flip->toastFace >= 0 && flip->current == flip->toastFace) {
+            onToast += (onToast.empty() ? L"" : L", ") + flip->name;
+        }
         if (flip->sb) {
             // A 700ms slide still Active well past its length means its clock
             // stalled while Start was hidden; a recent one proves nothing.
@@ -3163,8 +3182,18 @@ void SettleFlips() {
         }
         flip->next = now + 2000 + rand() % 6000;
     }
-    Log(L"[live] open: %zu live tiles, %d slides frozen, oldest %llums",
-        g_flips.size(), frozen, oldest);
+    int liveApps = 0;
+    for (auto const& c : g_chromes) {
+        liveApps += c->live && !c->id.starts_with(L"rss:");
+    }
+    // TODO: drop the counts after "oldest", and g_flipCount, once a toast
+    // face is confirmed on screen when this line says one is showing.
+    Log(L"[live] open: %zu live tiles, %d slides frozen, oldest %llums; %d "
+        L"live app tiles, %d with tile faces, %d with a toast face, on it now: "
+        L"%s; %d flips since the last open",
+        g_flips.size(), frozen, oldest, liveApps, tileFaced, toasted,
+        onToast.empty() ? L"none" : onToast.c_str(), g_flipCount);
+    g_flipCount = 0;
 }
 
 
@@ -3179,7 +3208,8 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
     double h = kSpanRows[tile.size] * kCell - 4;
     std::shared_ptr<FlipState> flip;
     std::vector<std::wstring> links;
-    auto faces = tile.live ? BuildLiveFaces(tile, *chrome, iconFace, links)
+    int toastFace = -1;
+    auto faces = tile.live ? BuildLiveFaces(tile, *chrome, iconFace, links, toastFace)
                            : std::vector<FrameworkElement>{};
 
     xc::Grid host;
@@ -3198,6 +3228,8 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         flip->host = winrt::make_weak(host);
         flip->faces = std::move(faces);
         flip->links = std::move(links);
+        flip->toastFace = toastFace;
+        flip->name = chrome->name;
         flip->height = h;
         flip->next = GetTickCount64() + 2000 + rand() % 6000;
         g_flips.push_back(flip);
