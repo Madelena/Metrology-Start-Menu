@@ -14,7 +14,6 @@
 > - **Not built yet:**
 >   - Open file location
 >   - Importing `LayoutModification.xml`
->   - `ms-appx` tile images
 >   - Touch dragging
 >
 > CLAUDE.md records what was learned along the way.

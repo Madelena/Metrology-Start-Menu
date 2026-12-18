@@ -18,6 +18,7 @@
 
 #include <windhawk_utils.h>
 
+#include <appmodel.h>
 #include <powrprof.h>
 #include <shellapi.h>
 #include <shlobj.h>
@@ -169,6 +170,7 @@ std::wstring g_filter;
 void RenderTiles();
 void RenderAppList();
 void UpdateBadges();
+HWND FindStartWindow();
 
 
 
@@ -446,6 +448,314 @@ wchar_t LetterOf(std::wstring const& name) {
 
 
 // =============================================================================
+// PACKAGE IMAGES
+// =============================================================================
+// Resolves ms-appx and ms-appdata image sources to files on the worker thread,
+// so the UI thread's UriImage only ever gets web and file URIs.
+
+// The display state that picks one of an asset's qualified variants.
+struct AssetContext {
+    int scale = 100;  // display scale, percent
+    bool dark = true;  // Windows app mode
+    bool contrast = false;  // high contrast is on
+};
+
+// Install folders per package family, main package first; worker thread only.
+std::map<std::wstring, std::vector<std::wstring>> g_packageDirs;
+// Resolved file URIs, empty for a miss, per ms-appx request; worker only.
+std::map<std::wstring, std::wstring> g_appxImages;
+
+
+// LOWERCASER
+// Lowercases a string for case-insensitive path and scheme comparison.
+std::wstring Lower(std::wstring s) {
+    std::transform(s.begin(), s.end(), s.begin(), towlower);
+    return s;
+}
+
+
+// ASSET CONTEXT READER
+// Reads the current display scale, app theme and high contrast setting.
+AssetContext ReadAssetContext() {
+    AssetContext ctx;
+    HWND wnd = FindStartWindow();
+    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
+    ctx.scale = MulDiv(dpi ? dpi : GetDpiForSystem(), 100, 96);
+    DWORD light = 1, size = sizeof(light);
+    SHRegGetValueW(HKEY_CURRENT_USER,
+                   L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                   L"AppsUseLightTheme", SRRF_RT_REG_DWORD, nullptr, &light, &size);
+    ctx.dark = light == 0;
+    HIGHCONTRASTW hc{sizeof(hc)};
+    ctx.contrast = SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0) &&
+                   (hc.dwFlags & HCF_HIGHCONTRASTON);
+    return ctx;
+}
+
+
+// PACKAGE FOLDER FINDER
+// Finds the install folders of a family's main and resource packages, main
+// first, cached until the main folder disappears in an app update.
+std::vector<std::wstring> const& PackageDirs(std::wstring const& family) {
+    auto it = g_packageDirs.find(family);
+    if (it != g_packageDirs.end() &&
+        (it->second.empty() ||
+         GetFileAttributesW(it->second[0].c_str()) != INVALID_FILE_ATTRIBUTES)) {
+        return it->second;
+    }
+    std::vector<std::wstring> dirs;
+    // Resource packages hold the scale variants a bundle split off the main one.
+    constexpr UINT32 kFilter = PACKAGE_FILTER_HEAD | PACKAGE_FILTER_RESOURCE;
+    UINT32 count = 0, length = 0;
+    LONG rc = FindPackagesByPackageFamily(family.c_str(), kFilter, &count,
+                                          nullptr, &length, nullptr, nullptr);
+    if (rc == ERROR_INSUFFICIENT_BUFFER && count > 0) {
+        std::vector<PWSTR> names(count);
+        std::vector<wchar_t> buffer(length);
+        std::vector<UINT32> props(count);
+        rc = FindPackagesByPackageFamily(family.c_str(), kFilter, &count,
+                                         names.data(), &length, buffer.data(),
+                                         props.data());
+        for (UINT32 i = 0; rc == ERROR_SUCCESS && i < count; i++) {
+            wchar_t path[1024];
+            UINT32 n = ARRAYSIZE(path);
+            if (GetPackagePathByFullName(names[i], &n, path) != ERROR_SUCCESS) {
+                continue;
+            }
+            bool resource = props[i] & PACKAGE_PROPERTY_RESOURCE;
+            dirs.insert(resource ? dirs.end() : dirs.begin(), std::wstring(path));
+        }
+    }
+    Log(L"[images] %s: %zu package folders", family.c_str(), dirs.size());
+    return g_packageDirs[family] = std::move(dirs);
+}
+
+
+// QUALIFIER SCORER
+// Scores an MRT qualifier list such as "scale-200_contrast-black" against
+// `ctx`, higher for a better match, or -1 when a qualifier rules it out.
+int QualifierScore(std::wstring const& quals, AssetContext const& ctx) {
+    int score = 1000;
+    for (size_t pos = 0; pos < quals.size();) {
+        size_t end = std::min(quals.find(L'_', pos), quals.size());
+        std::wstring token = quals.substr(pos, end - pos);
+        pos = end + 1;
+        size_t dash = token.find(L'-');
+        if (dash == std::wstring::npos || dash == 0) {
+            return -1;
+        }
+        std::wstring key = token.substr(0, dash), value = token.substr(dash + 1);
+        int n = _wtoi(value.c_str());
+        if (key == L"scale") {
+            // Nearest the display scale wins, and a tie goes to the larger.
+            score -= std::abs(n - ctx.scale) + (n < ctx.scale ? 1 : 0);
+        } else if (key == L"targetsize") {
+            score -= std::max(0, 256 - n) / 4;
+        } else if (key == L"contrast") {
+            if (value == L"standard") {
+                score -= ctx.contrast ? 200 : 0;
+            } else if (!ctx.contrast) {
+                return -1;
+            } else if (value != L"high" && (value == L"white") == ctx.dark) {
+                score -= 50;
+            }
+        } else if (key == L"theme") {
+            score += (value == L"dark") == ctx.dark ? 20 : -300;
+        } else if (key == L"altform" || key == L"lang" || key == L"language" ||
+                   key == L"homeregion" || key == L"dxfeaturelevel" ||
+                   key == L"config" || key == L"layoutdir" || key == L"device") {
+            score -= 100;
+        } else {
+            return -1;
+        }
+    }
+    return std::max(score, 0);
+}
+
+
+// QUALIFIED FILE SCANNER
+// Scans `dir` for `name.<qualifiers>.ext` and, when `subfolders` is set, its
+// qualifier subfolders such as scale-200 too, keeping the best match in `best`.
+void ScanQualified(std::wstring const& dir, std::wstring const& name,
+                   std::wstring const& ext, std::wstring const& folderQuals,
+                   AssetContext const& ctx, bool subfolders, std::wstring& best,
+                   int& bestScore) {
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd,
+                                   FindExSearchNameMatch, nullptr,
+                                   FIND_FIRST_EX_LARGE_FETCH);
+    if (find == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        std::wstring entry = Lower(fd.cFileName);
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (subfolders && entry != L"." && entry != L".." &&
+                QualifierScore(entry, ctx) >= 0) {
+                ScanQualified(dir + L"\\" + fd.cFileName, name, ext, entry, ctx,
+                              false, best, bestScore);
+            }
+            continue;
+        }
+        std::wstring quals;
+        if (entry == name + ext) {
+            quals = folderQuals;
+        } else if (entry.size() > name.size() + 1 + ext.size() &&
+                   entry.starts_with(name + L".") && entry.ends_with(ext)) {
+            quals = entry.substr(name.size() + 1,
+                                 entry.size() - name.size() - 1 - ext.size());
+            if (!folderQuals.empty()) quals = folderQuals + L"_" + quals;
+        } else {
+            continue;
+        }
+        int score = QualifierScore(quals, ctx);
+        if (score > bestScore) {
+            bestScore = score;
+            best = dir + L"\\" + fd.cFileName;
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+}
+
+
+// PACKAGE FILE FINDER
+// Finds the file for relative path `rel` under the first of `dirs` that has
+// it exactly, else the best qualified variant across all; empty when none.
+std::wstring FindPackageFile(std::vector<std::wstring> const& dirs,
+                             std::wstring const& rel, AssetContext const& ctx) {
+    for (auto const& d : dirs) {
+        std::wstring path = d + L"\\" + rel;
+        DWORD attrs = GetFileAttributesW(path.c_str());
+        if (attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY)) {
+            return path;
+        }
+    }
+    size_t slash = rel.rfind(L'\\');
+    std::wstring sub = slash == std::wstring::npos ? L"" : L"\\" + rel.substr(0, slash);
+    std::wstring file = Lower(slash == std::wstring::npos ? rel : rel.substr(slash + 1));
+    size_t dot = file.rfind(L'.');
+    std::wstring name = file.substr(0, dot);
+    std::wstring ext = dot == std::wstring::npos ? L"" : file.substr(dot);
+    std::wstring best;
+    int bestScore = -1;
+    for (auto const& d : dirs) {
+        ScanQualified(d + sub, name, ext, L"", ctx, true, best, bestScore);
+    }
+    return best;
+}
+
+
+// FILE URI MAKER
+// Makes an escaped file:/// URI from a local path, empty on failure.
+std::wstring FileUri(std::wstring const& path) {
+    wchar_t url[4096];
+    DWORD n = ARRAYSIZE(url);
+    return SUCCEEDED(UrlCreateFromPathW(path.c_str(), url, &n, 0)) ? url : L"";
+}
+
+
+// IMAGE URI RESOLVER
+// Resolves app `aumid`'s image source to a URI UriImage can load: web and file
+// URIs pass through, while ms-appx, ms-appdata and relative sources (joined
+// to `base`, a notification's baseUri) become file URIs, empty when unmatched.
+std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base,
+                             std::wstring src, AssetContext const& ctx) {
+    constexpr wchar_t kSpace[] = L" \t\r\n";
+    size_t first = src.find_first_not_of(kSpace);
+    if (first == std::wstring::npos) {
+        return {};
+    }
+    src = src.substr(first, src.find_last_not_of(kSpace) - first + 1);
+    // A scheme ends at the first colon, unless a slash comes before it.
+    auto schemeEnd = [&] {
+        size_t colon = src.find(L':');
+        return colon < src.find(L'/') ? colon : std::wstring::npos;
+    };
+    size_t colon = schemeEnd();
+    if (colon == std::wstring::npos && !base.empty()) {
+        src = base + (base.ends_with(L'/') ? L"" : L"/") + src;
+        colon = schemeEnd();
+    }
+    if (colon == std::wstring::npos) {
+        src = L"ms-appx:///" + src;
+        colon = 7;
+    }
+    std::wstring scheme = Lower(src.substr(0, colon));
+    if (scheme == L"http" || scheme == L"https" || scheme == L"file") {
+        return src;
+    }
+    // A bare drive path, as some desktop apps put in their toasts.
+    if (colon == 1) {
+        return FileUri(src);
+    }
+    size_t bang = aumid.find(L'!');
+    if ((scheme != L"ms-appx" && scheme != L"ms-appdata") ||
+        bang == std::wstring::npos) {
+        return {};
+    }
+    std::wstring family = aumid.substr(0, bang);
+
+    // Drop any //host (a package name) and any query or fragment.
+    std::wstring path = src.substr(colon + 1);
+    if (path.starts_with(L"//")) {
+        size_t slash = path.find(L'/', 2);
+        path = slash == std::wstring::npos ? L"" : path.substr(slash);
+    }
+    path = path.substr(0, path.find_first_of(L"?#"));
+    if (!path.empty()) {
+        UrlUnescapeW(path.data(), nullptr, nullptr, URL_UNESCAPE_INPLACE);
+        path.resize(wcslen(path.c_str()));
+    }
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    path.erase(0, path.find_first_not_of(L'\\'));
+    if (path.empty() || path.find(L"..") != std::wstring::npos) {
+        return {};
+    }
+
+    if (scheme == L"ms-appdata") {
+        size_t slash = path.find(L'\\');
+        std::wstring root = Lower(path.substr(0, slash));
+        wchar_t const* state = root == L"local"     ? L"LocalState"
+                               : root == L"roaming" ? L"RoamingState"
+                               : root == L"temp"    ? L"TempState"
+                                                    : nullptr;
+        if (!state || slash == std::wstring::npos) {
+            return {};
+        }
+        wchar_t appData[MAX_PATH];
+        if (!GetEnvironmentVariableW(L"LOCALAPPDATA", appData, MAX_PATH)) {
+            return {};
+        }
+        std::wstring dir = std::wstring(appData) + L"\\Packages\\" + family + L"\\" + state;
+        // Not cached, since an app writes these files while it runs.
+        std::wstring file = FindPackageFile({dir}, path.substr(slash + 1), ctx);
+        return file.empty() ? L"" : FileUri(file);
+    }
+
+    auto const& dirs = PackageDirs(family);
+    if (dirs.empty()) {
+        return {};
+    }
+    // The main folder's versioned name keys out results from before an update.
+    std::wstring key = dirs[0] + L"|" + path + L"|" + std::to_wstring(ctx.scale) +
+                       (ctx.dark ? L"d" : L"l") + (ctx.contrast ? L"c" : L"");
+    auto it = g_appxImages.find(key);
+    if (it != g_appxImages.end()) {
+        return it->second;
+    }
+    if (g_appxImages.size() > 4096) {
+        g_appxImages.clear();
+    }
+    std::wstring file = FindPackageFile(dirs, path, ctx);
+    if (file.empty()) {
+        Log(L"[images] %s: no file for %s", family.c_str(), src.c_str());
+    }
+    return g_appxImages[key] = file.empty() ? L"" : FileUri(file);
+}
+
+
+
+// =============================================================================
 // LIVE DATA
 // =============================================================================
 // Worker side of live tiles: reads the notification database and RSS feeds
@@ -461,7 +771,10 @@ struct LiveNode {
     std::vector<LiveNode> children;
 };
 
+// Image sources here and in LiveToast stay as the app wrote them until
+// ResolveAppImages turns them into web or file URIs, or empties them.
 struct LiveBinding {
+    std::wstring baseUri;  // prefix for relative image sources
     std::wstring background, peek;
     int overlay = 20;  // hint-overlay, percent darkening over the background
     bool brandName = true, brandLogo = true;  // from the branding attribute
@@ -470,7 +783,7 @@ struct LiveBinding {
 };
 
 struct LiveToast {
-    std::wstring title, body, image;
+    std::wstring title, body, image, baseUri;
     int64_t arrival = 0;
 };
 
@@ -600,6 +913,10 @@ void ParseTilePayload(std::wstring const& xml, AppLive& live) {
         }
         binding.brandName = branding != L"none" && branding != L"logo";
         binding.brandLogo = branding != L"none" && branding != L"name";
+        binding.baseUri = Attr(b, L"baseUri");
+        if (binding.baseUri.empty() && b.ParentNode()) {
+            binding.baseUri = Attr(b.ParentNode(), L"baseUri");
+        }
         ParseLiveNodes(b, binding, binding.nodes, legacyBg);
         if (tmpl.find(L"Peek") != std::wstring::npos &&
             binding.peek.empty() && !binding.background.empty()) {
@@ -629,13 +946,50 @@ LiveToast ParseToastPayload(std::wstring const& xml, int64_t arrival) {
             break;
         }
     }
+    for (auto tag : {L"binding", L"visual"}) {
+        for (auto const& el : doc.GetElementsByTagName(tag)) {
+            if (toast.baseUri.empty()) toast.baseUri = Attr(el, L"baseUri");
+        }
+    }
     return toast;
+}
+
+
+// LIVE IMAGE RESOLVER
+// Resolves every image source in app `id`'s tile bindings and toasts in
+// place, folding the results into each binding's payloadHash so that a theme
+// or scale change that picks other files still redraws the tile.
+void ResolveAppImages(std::wstring const& id, AppLive& live, AssetContext const& ctx) {
+    size_t unused = 0;
+    auto resolve = [&](std::wstring const& base, std::wstring& src, size_t& hash) {
+        if (src.empty()) return;
+        src = ResolveImageUri(id, base, src, ctx);
+        hash = hash * 31 + std::hash<std::wstring>{}(src);
+    };
+    // Recurses into groups and subgroups.
+    auto walk = [&](auto& self, std::vector<LiveNode>& nodes,
+                    LiveBinding& b) -> void {
+        for (auto& n : nodes) {
+            if (n.kind == LiveNode::Image) resolve(b.baseUri, n.src, b.payloadHash);
+            self(self, n.children, b);
+        }
+    };
+    for (auto& queue : live.tiles) {
+        for (auto& b : queue) {
+            resolve(b.baseUri, b.background, b.payloadHash);
+            resolve(b.baseUri, b.peek, b.payloadHash);
+            walk(walk, b.nodes, b);
+        }
+    }
+    // LiveFingerprint reads toast images directly, so their hash is unused.
+    for (auto& t : live.toasts) resolve(t.baseUri, t.image, unused);
 }
 
 
 // NOTIFICATION READER
 // Reads live tile, badge and toast rows from wpndatabase.db through Windows'
-// own winsqlite3.dll, newest first, into `out`; returns false on failure.
+// own winsqlite3.dll, newest first, into `out` with their images resolved;
+// returns false on failure.
 bool ReadNotifications(std::map<std::wstring, AppLive>& out) {
     using open_t = int(__cdecl*)(const char*, void**, int, const char*);
     using prepare_t = int(__cdecl*)(void*, const char*, int, void**,
@@ -714,6 +1068,10 @@ bool ReadNotifications(std::map<std::wstring, AppLive>& out) {
     }
     if (stmt) finalize(stmt);
     if (db) close(db);
+    if (ok) {
+        AssetContext ctx = ReadAssetContext();
+        for (auto& [id, live] : out) ResolveAppImages(id, live, ctx);
+    }
     return ok;
 }
 
@@ -844,7 +1202,9 @@ std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
             for (auto const& b : q) sig += std::to_wstring(b.payloadHash) + L",";
             sig += L";";
         }
-        for (auto const& t : a.toasts) sig += std::to_wstring(t.arrival) + L",";
+        for (auto const& t : a.toasts) {
+            sig += std::to_wstring(t.arrival) + L"/" + t.image + L",";
+        }
     }
     for (auto const& [url, f] : snap.feeds) {
         sig += url + L"|" + std::to_wstring(f.items.size()) +
@@ -1479,8 +1839,8 @@ LiveToast const* LatestToast(std::wstring const& id) {
 
 
 // URI IMAGE MAKER
-// Makes an Image for a web or file URL; package-relative ms-appx and
-// ms-appdata sources are not resolved yet and yield nullptr.
+// Makes an Image for a web or file URL, or nullptr for anything else, such
+// as a package image that ResolveAppImages found no file for.
 xc::Image UriImage(std::wstring const& src, xm::Stretch stretch) {
     if (!(src.starts_with(L"http") || src.starts_with(L"file:"))) {
         return nullptr;
@@ -1718,7 +2078,7 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
 
     auto toast = tile.size == 0 ? nullptr : LatestToast(tile.id);
     if (toast) {
-        auto face = FaceFrame(L"", 0, chrome, true, true);
+        auto face = FaceFrame(toast->image, 45, chrome, true, true);
         auto stack = ContentStack(true);
         xc::TextBlock title;
         title.Text(toast->title);
