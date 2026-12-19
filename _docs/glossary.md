@@ -65,7 +65,7 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Insert bar** | The line that marks where a dragged group would land: in the gap above a group, or below a column's last group. |
 | **Cell** | The grid unit inside a group: a Small tile plus the gap between tiles, 52px by default (a 48px tile and a 4px gap). A group is 6 or 8 cells wide, 3 or 4 Medium tiles across. All of these are Windhawk settings. |
 | **Gap strip** | The empty strip below each group, as tall as the gap between groups setting (24px by default). During a drag it is part of the group's drop target, and its dwell opens the spare rows. |
-| **Feed bar** | The inline bar where an RSS or Atom URL is typed to add an RSS tile. |
+| **Edit bar** | The inline bar above the tile area where text is typed: an RSS or Atom URL for a new RSS tile or a tile's feed, a custom name, or a custom icon. Once called the feed bar. |
 
 
 ## Tiles
@@ -78,8 +78,10 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **RSS tile** | A tile for a feed. Its id starts with `rss:`. Click opens the current item's link. |
 | **Static face** | The tile's normal look: icon and label on the fill color. |
 | **Live tile** | A tile with live tile turned on, which cycles through live faces. Turned on or off per tile. |
-| **Live face** | A face showing live content, from one of three sources:<br>- **tile face:** the app's own tile notification<br>- **toast face:** one of the app's most recent toasts (5 by default, the Recent toasts setting), shown in turn, newest first; a Large tile lists the 3 newest on one face instead. For apps that send no tile content<br>- **feed face:** an RSS item |
-| **Live tile source** | Where a tile's live faces come from: tile notifications, toasts, badge or RSS feeds. Today a fixed fallback order; choosing them per tile is *(planned, #22)*. |
+| **Live face** | A face showing live content, from one of three sources:<br>- **tile face:** the app's own tile notification<br>- **toast face:** one of the app's most recent toasts (5 by default, the Recent toasts setting), shown in turn, newest first; a Large tile lists the 3 newest on one face instead. By default only for apps that send no tile content<br>- **feed face:** an RSS item, from an RSS tile's own feed or a feed added to any tile |
+| **Live tile source** | Where a tile's live faces come from: tile notifications, notifications (toasts), badge, or RSS feeds, checked per tile in the **Live tile sources** submenu. Faces flip in that order, with the icon face after any toast or added feed. A tile never changed there keeps the default: tile notifications for its size, else toasts, plus the badge; an RSS tile shows its own feed. |
+| **Custom name** | A name given to a tile, shown in place of the app's or feed's name on every face and in its tooltip. |
+| **Custom icon** | An image file or http(s) URL that replaces a tile's icon, at icon size, on the static face and in every branding row. |
 | **Jump list** | An app's recent and pinned files, plus app-defined tasks. Shown in the tile menu and as thumbnails *(planned, #28)*. |
 | **Now playing** | The track a music player is playing, as a live tile source *(planned, #30)*. |
 | **Branding** | The small app icon and the app name along the bottom of a live face. The icon is missing today (#23). |
@@ -97,7 +99,7 @@ All are right-click menus, also called context menus.
 
 | Term | Opens on | Holds today |
 | --- | --- | --- |
-| **Tile menu** | a tile | Resize, Turn live tile on/off, Unpin from Start |
+| **Tile menu** | a tile | Unpin from Start, Resize, Customize (Rename, Change icon, and a reset for each), More (Turn live tile on/off, Live tile sources) |
 | **App menu** | an app row | Pin to Start |
 | **Tile area menu** | empty tile area | 1 to 4 columns, Theme, Tile style and Background submenus, Add RSS feed tile |
 | **Account menu** | Account button (left click) | Lock, Sign out |
@@ -120,6 +122,9 @@ All are right-click menus, also called context menus.
 | **Reflow** | What changing tiles per group (6 or 8 cells) does to every group: its tiles pack into the new width in reading order, Small tiles that share a 2x2 block moving together. |
 | **Rename group** | Edit a group name in place. |
 | **Show or hide All apps** | Toggle the All apps list with the hamburger button. The choice is saved in the layout. |
+| **Rename tile** | Give a tile a custom name in the edit bar, from Customize in the tile menu. Blank text or Reset name goes back to the app's name. |
+| **Change icon** | Give a tile a custom icon in the edit bar, from Customize in the tile menu. Blank text or Reset icon goes back to the app's icon. |
+| **Add feed** | Add an RSS feed to any tile from Live tile sources, in the edit bar. Each feed there can be shown or hidden, edited, or removed. |
 | **Commit** | Save the layout and redraw the tile area. During a drag, the redraw waits until the drag ends. |
 
 
