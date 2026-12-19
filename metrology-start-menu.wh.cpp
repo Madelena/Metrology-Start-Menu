@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.8.1
+// @version         0.9.0
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -141,7 +141,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   #! $max: 200
 - fullScreen: "off"
   $name: Full screen
-  $description: Start covers the screen above the taskbar, as Windows 10 did with Use Start full screen. The All apps list then opens from the rail in place of the tiles. A choice made in the tile area menu holds until this value next changes. Default is Off.
+  $description: Start covers the screen above the taskbar, as Windows 10 did with Use Start full screen. The All apps list then opens from the rail in place of the tiles. Default is Off.
   $options:
     - "off": "Off"
     - "on": "On"
@@ -408,8 +408,8 @@ const ChoiceSpec kChoices[] = {
     {L"fullScreen", L"Full screen", {L"off", L"on", nullptr},
      {L"Off", L"On", nullptr}, &Layout::fullScreen, &Settings::fullScreen},
 };
-// The kChoices entry the tile area menu shows as one checkable item, not a
-// submenu.
+// The kChoices entry set only by its Windhawk setting, which the tile area
+// menu leaves out.
 constexpr int kFullScreenChoice = 3;
 
 // The tile grid's sizes in px, defaulting to Windows 10's: a 48px Small tile
@@ -8814,13 +8814,6 @@ UIElement BuildTileArea() {
                     Commit();
                 }));
         }
-        xc::ToggleMenuFlyoutItem full;
-        full.Text(kChoices[kFullScreenChoice].menu);
-        full.IsChecked(IsFullScreen());
-        full.Click([](auto&&, auto&&) {
-            ChooseAppearance(kFullScreenChoice, IsFullScreen() ? kWindowed : kFullScreen);
-        });
-        menu.Items().Append(full);
         menu.Items().Append(xc::MenuFlyoutSeparator());
         for (int ci = 0; ci < (int)std::size(kChoices); ci++) {
             if (ci == kFullScreenChoice) {
