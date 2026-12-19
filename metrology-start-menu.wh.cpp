@@ -129,6 +129,8 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstdarg>
 #include <functional>
 #include <map>
@@ -389,6 +391,9 @@ winrt::event_token g_activatedToken{};
 xc::Grid g_root{nullptr};
 // The search box and list together, collapsed when the list is hidden.
 FrameworkElement g_appColumn{nullptr};
+// Clip of the Canvas holding g_appColumn, trimmed to the list's grid column
+// as the list slides (SetListWidth).
+xm::RectangleGeometry g_appClip{nullptr};
 xc::Button g_hamburger{nullptr};
 xc::StackPanel g_appList{nullptr};
 xc::ScrollViewer g_appScroll{nullptr};
@@ -3262,7 +3267,8 @@ void RenderAppList() {
 
 // APP COLUMN BUILDER
 // Builds the search box above the scrolling app list, with the jump grid
-// layered over the list.
+// layered over the list, and returns them in a clipped Canvas that lets the
+// list slide (SetListWidth).
 UIElement BuildAppColumn() {
     xc::Grid col;
     col.RowDefinitions().Append(xc::RowDefinition());
@@ -3300,40 +3306,164 @@ UIElement BuildAppColumn() {
     xc::Grid::SetRow(g_jumpOverlay, 1);
     col.Children().Append(g_jumpOverlay);
     g_appColumn = col;
-    return col;
+
+    // A Canvas lays the list out at full width however narrow its grid
+    // column gets, so a slide moves the list instead of squashing it.
+    col.Width(kListWidth);
+    // A Canvas measures without a height limit, which would lay out every row.
+    col.Height(kStartHeight);
+    xc::Canvas host;
+    host.Children().Append(col);
+    g_appClip = xm::RectangleGeometry();
+    host.Clip(g_appClip);
+    host.SizeChanged([](auto&&, SizeChangedEventArgs const& e) {
+        if (g_appColumn) g_appColumn.Height(e.NewSize().Height);
+    });
+    return host;
 }
 
 
-// START FITTER
-// Fits Start to the layout: shows or hides the All apps list column as
-// g_layout.allApps says, and sets Start's width to the rail, that column and
-// the group columns.
-void FitStart() {
+// The All apps list column's width now, between 0 and kListWidth, and the
+// running slide: its start width, target, start time and length;
+// g_slideToken is empty when no slide runs.
+double g_listWidth = kListWidth;
+double g_slideFrom = 0;
+double g_slideTo = 0;
+std::chrono::steady_clock::time_point g_slideStart;
+std::chrono::milliseconds g_slideLength{0};
+winrt::event_token g_slideToken{};
+
+// A full slide's length, and the shortest a part of one reversed midway takes.
+constexpr int kSlideMs = 280;
+constexpr int kMinSlideMs = 100;
+
+
+// LIST WIDTH SETTER
+// Sets the All apps list column to `width` and Start's width to match, the
+// list's content moving left by what the column lacks; the root's SizeChanged
+// resizes the backdrop and frame clips in the same layout pass.
+void SetListWidth(double width) {
+    g_listWidth = width;
+    // Pixels rather than Auto, so the column cannot grow back to fit anything.
+    g_root.ColumnDefinitions().GetAt(1).Width(GridLengthHelper::FromPixels(width));
+    if (g_appColumn && g_appClip) {
+        xc::Canvas::SetLeft(g_appColumn, width - kListWidth);
+        g_appClip.Rect({0, 0, (float)width, (float)kStartHeight});
+    }
+    g_root.Width(kRailWidth + width + 24 +
+                 g_layout.columns * (g_grid.groupWidth + g_grid.columnGap));
+}
+
+
+// SLIDE ENDER
+// Ends any running slide and puts the list where g_layout.allApps says,
+// collapsing it when hidden; opening Start calls it, so Start never opens
+// mid-slide.
+void EndSlide() {
+    if (g_slideToken) {
+        xm::CompositionTarget::Rendering(g_slideToken);
+        g_slideToken = {};
+    }
     // Inject builds the root's columns before anything calls this.
     if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
         return;
     }
     bool shown = g_layout.allApps;
-    // Zero rather than Auto, so the column cannot grow back to fit anything.
-    g_root.ColumnDefinitions().GetAt(1).Width(
-        GridLengthHelper::FromPixels(shown ? kListWidth : 0));
+    SetListWidth(shown ? kListWidth : 0);
     if (g_appColumn) {
         g_appColumn.Visibility(shown ? Visibility::Visible
                                      : Visibility::Collapsed);
+    }
+}
+
+
+// SLIDE STEPPER
+// Steps a running slide to its exponential ease-out position for this frame,
+// and ends it once its time is up.
+void StepSlide() {
+    if (!g_root) {
+        EndSlide();
+        return;
+    }
+    double t = std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - g_slideStart).count() /
+               (double)g_slideLength.count();
+    if (t >= 1) {
+        EndSlide();
+        return;
+    }
+    // ExponentialEase EaseOut with exponent 6, as PlayEntrance uses.
+    double eased = (1 - std::exp(-6 * t)) / (1 - std::exp(-6.0));
+    try {
+        SetListWidth(g_slideFrom + (g_slideTo - g_slideFrom) * eased);
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[apps] slide step failed, ending it: %08X", e.code().value);
+        EndSlide();
+    }
+}
+
+
+// ALL APPS SLIDER
+// Slides the All apps list toward what g_layout.allApps says from wherever it
+// is now, so a toggle mid-slide reverses it smoothly.
+void SlideAllApps() {
+    if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
+        return;
+    }
+    double target = g_layout.allApps ? kListWidth : 0;
+    double distance = std::abs(target - g_listWidth);
+    if (distance < 0.5) {
+        EndSlide();
+        return;
+    }
+    g_slideFrom = g_listWidth;
+    g_slideTo = target;
+    g_slideStart = std::chrono::steady_clock::now();
+    // A reversal covers less ground than a full slide, so it takes less time.
+    g_slideLength = std::chrono::milliseconds(std::max(
+        kMinSlideMs, (int)std::lround(kSlideMs * distance / kListWidth)));
+    if (g_appColumn) {
+        g_appColumn.Visibility(Visibility::Visible);
+    }
+    if (!g_slideToken) {
+        // Rendering runs before each frame's layout, so the backdrop and frame
+        // clips resize in the same frame as the list.
+        g_slideToken = xm::CompositionTarget::Rendering(
+            [](auto&&, auto&&) { StepSlide(); });
+    }
+}
+
+
+// START FITTER
+// Fits Start to the layout: sets the All apps list column as g_layout.allApps
+// says, or leaves it to a running slide, and Start's width to the rail, that
+// column and the group columns.
+void FitStart() {
+    if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
+        return;
+    }
+    bool shown = g_layout.allApps;
+    if (!g_slideToken) {
+        EndSlide();
+    } else if ((shown ? kListWidth : 0) != g_slideTo) {
+        // A layout reloaded mid-slide changed its mind.
+        SlideAllApps();
+    } else {
+        // The group columns may have changed under the slide.
+        SetListWidth(g_listWidth);
     }
     if (g_hamburger) {
         xc::ToolTipService::SetToolTip(
             g_hamburger,
             winrt::box_value(shown ? L"Hide all apps" : L"Show all apps"));
     }
-    g_root.Width(kRailWidth + (shown ? kListWidth : 0) + 24 +
-                 g_layout.columns * (g_grid.groupWidth + g_grid.columnGap));
 }
 
 
 // ALL APPS SHOWER
-// Shows or hides the All apps list as `show` says and saves the choice in the
-// layout; the hamburger button calls it, and so will Start settings (#7).
+// Shows or hides the All apps list as `show` says, sliding it, and saves the
+// choice in the layout; the hamburger button calls it, and so will Start
+// settings (#7).
 void ShowAllApps(bool show) {
     if (g_layout.allApps == show) {
         return;
@@ -3344,6 +3474,7 @@ void ShowAllApps(bool show) {
     if (g_layoutLoaded) {
         SaveLayout();
     }
+    SlideAllApps();
     FitStart();
 }
 
@@ -6454,6 +6585,7 @@ void Inject() {
                 deactivatedAt = 0;
                 if (opened) {
                     SettleFlips();
+                    EndSlide();
                 }
                 if (entrance) {
                     PlayEntrance();
@@ -6516,6 +6648,11 @@ void Remove() {
     } catch (...) {
     }
     UnwatchOpenings();
+    try {
+        if (g_slideToken) xm::CompositionTarget::Rendering(g_slideToken);
+    } catch (...) {
+    }
+    g_slideToken = {};
     g_uiSettings = nullptr;
     g_activatedToken = {};
     DetachTileCallbacks();
@@ -6539,6 +6676,7 @@ void Remove() {
     g_dragSource = nullptr;
     g_tintLayer = nullptr;
     g_appColumn = nullptr;
+    g_appClip = nullptr;
     g_hamburger = nullptr;
     g_blurHost = nullptr;
     g_backdropSprite = nullptr;
