@@ -69,6 +69,12 @@ function Install-Mod {
     # Start-Process, because calling windhawk.exe directly waits on the new
     # tray instance and never returns.
     Start-Process "$WhRoot\windhawk.exe" -ArgumentList '-restart', '-tray-only'
+    # The service injects mods into new processes, and -restart sometimes
+    # leaves it stopped, so a Start that restarts afterwards gets no mod.
+    Start-Sleep 10
+    if ((Get-Service Windhawk).Status -eq 'Stopped') {
+        Start-Service Windhawk
+    }
     if ($old -and $old -ne $dllName) {
         Start-Sleep 3
         Remove-Item "$modsDir\$old" -ErrorAction SilentlyContinue
