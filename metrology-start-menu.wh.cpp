@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.7.7
+// @version         0.7.8
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -31,77 +31,77 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 /*
 - columnCount: 2
   $name: Group columns
-  $description: Number of group columns in the tile area, 1 to 6. Start shows only as many as fit on the screen it opens on, and groups in the columns left out go to the end of the last one shown. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start. Default: 2.
+  $description: Number of group columns in the tile area, 1 to 6. Start shows only as many as fit on the screen it opens on, and groups in the columns left out go to the end of the last one shown. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start. Default is 2.
   #! $min: 1
   #! $max: 6
 - feedRefreshMinutes: 15
   $name: RSS refresh interval (minutes)
-  $description: How often RSS tiles fetch their feed again. Default: 15.
+  $description: How often RSS tiles fetch their feed again. Default is 15.
   #! $min: 1
   #! $max: 1440
 - notificationPollSeconds: 10
   $name: Notification poll interval (seconds)
-  $description: How often live tiles and badges check Windows' notification database for new content. Default: 10.
+  $description: How often live tiles and badges check Windows' notification database for new content. Default is 10.
   #! $min: 2
   #! $max: 300
 - flipSeconds: 6
   $name: Live tile flip interval (seconds)
-  $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default: 6.
+  $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default is 6.
   #! $min: 2
   #! $max: 60
 - recentToasts: 5
   $name: Recent toasts per live tile
-  $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default: 5.
+  $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
   #! $min: 1
   #! $max: 20
 - mediumTilesAcross: "3"
   $name: Tiles per group
-  $description: How many Medium tiles fit across a group. Changing it keeps every tile, flowing them in reading order into the wider or narrower groups. Default: 3 Medium tiles.
+  $description: How many Medium tiles fit across a group. Changing it keeps every tile, flowing them in reading order into the wider or narrower groups. Default is 3 Medium tiles.
   $options:
     - "3": "3 Medium tiles (6 cells)"
     - "4": "4 Medium tiles (8 cells)"
 - tileSize: 48
   $name: Small tile size (px)
-  $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them. Default: 48.
+  $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them. Default is 48.
   #! $min: 24
   #! $max: 120
 - tileGap: 4
   $name: Gap between tiles (px)
-  $description: Space between neighbouring tiles in a group. Default: 4.
+  $description: Space between neighbouring tiles in a group. Default is 4.
   #! $min: 1
   #! $max: 24
 - groupColumnGap: 32
   $name: Gap between group columns (px)
-  $description: Space between one group column and the next. Default: 32.
+  $description: Space between one group column and the next. Default is 32.
   #! $min: 1
   #! $max: 160
 - groupGap: 24
   $name: Gap between groups (px)
-  $description: Space below each group in a group column, above the next group's name. Default: 24.
+  $description: Space below each group in a group column, above the next group's name. Default is 24.
   #! $min: 8
   #! $max: 96
 - entrance: "on"
   $name: Entrance animation
-  $description: Group columns rise and fade in when Start opens. Default: On.
+  $description: Group columns rise and fade in when Start opens. Default is On.
   $options:
     - "on": "On"
     - "off": "Off"
 - theme: automatic
   $name: Theme
-  $description: Light or dark. Automatic follows Windows' app mode. A choice made in the tile area menu holds until this value next changes. Default: Automatic.
+  $description: Light or dark. Automatic follows Windows' app mode. A choice made in the tile area menu holds until this value next changes. Default is Automatic.
   $options:
     - automatic: Automatic
     - light: Light
     - dark: Dark
 - tileStyle: metro
   $name: Tile style
-  $description: Metro fills tiles with the accent color and keeps corners square. Fluent fills them with the theme's surface color and rounds the corners of tiles and the window frame. A choice made in the tile area menu holds until this value next changes. Default: Metro.
+  $description: Metro fills tiles with the accent color and keeps corners square. Fluent fills them with the theme's surface color and rounds the corners of tiles and the window frame. A choice made in the tile area menu holds until this value next changes. Default is Metro.
   $options:
     - metro: Metro
     - fluent: Fluent
 - background: acrylic
   $name: Background
-  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. Both show as flat color while Windows' Transparency effects is off. A choice made in the tile area menu holds until this value next changes. Default: Acrylic.
+  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. Both show as flat color while Windows' Transparency effects is off. A choice made in the tile area menu holds until this value next changes. Default is Acrylic.
   $options:
     - acrylic: Acrylic
     - mica: Mica
@@ -3993,6 +3993,9 @@ struct RevealItem {
 // One region's items, rebuilt with what they are on, and its pointer state.
 struct RevealRegion {
     bool tiles = false;  // the tile area, whose reach scales with tileSize
+    // Lights only the hovered item, its border included, as the rail and
+    // All apps list do, where lighting neighbours read as too much.
+    bool confined = false;
     std::vector<winrt::weak_ref<UIElement>> frames;
     std::vector<RevealItem> items;
     // Its "Level" scales every border light, so one animation fades them all.
@@ -4012,8 +4015,8 @@ struct RevealRegion {
     FrameworkElement::LayoutUpdated_revoker relight;
 };
 RevealRegion g_tileReveal{true};
-RevealRegion g_railReveal;
-RevealRegion g_listReveal;
+RevealRegion g_railReveal{.confined = true};
+RevealRegion g_listReveal{.confined = true};
 RevealRegion g_jumpReveal;
 RevealRegion* const kRevealRegions[] = {&g_tileReveal, &g_railReveal,
                                         &g_listReveal, &g_jumpReveal};
@@ -4305,11 +4308,15 @@ void AimReveal(RevealRegion& rg, wf::Point window) {
         float right = r.X + r.Width, bottom = r.Y + r.Height;
         float dx = std::max({r.X - p.X, 0.0f, p.X - right});
         float dy = std::max({r.Y - p.Y, 0.0f, p.Y - bottom});
-        bool reached = dx * dx + dy * dy < reach * reach;
+        bool reached = rg.confined ? dx == 0 && dy == 0
+                                   : dx * dx + dy * dy < reach * reach;
         if ((reached || it.reached) && MakeRevealLights(rg, it)) {
             ShapeRevealLights(it, r.Width, r.Height);
-            winrt::Windows::Foundation::Numerics::float2 center{p.X - r.X,
-                                                                p.Y - r.Y};
+            // A confined item just left is aimed away, or its edge would
+            // stay lit beside the pointer.
+            winrt::Windows::Foundation::Numerics::float2 center{
+                reached || !rg.confined ? p.X - r.X : -2 * reach,
+                reached || !rg.confined ? p.Y - r.Y : -2 * reach};
             it.borderLight.EllipseCenter(center);
             it.surfaceLight.EllipseCenter(center);
         }
