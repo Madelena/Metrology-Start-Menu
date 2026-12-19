@@ -1,0 +1,139 @@
+# Glossary
+
+The names to use for the parts of Start, what they do, and the actions on them, in conversation, issues and code comments. If a term is missing or ambiguous, add it here before using it.
+
+Terms marked *(planned, #n)* describe something that does not exist yet; the issue defines it.
+
+
+## Start as a whole
+
+| Term | Meaning |
+| --- | --- |
+| **Start** | The whole Start menu window the mod draws, inside Windows' `StartMenuExperienceHost.exe`. |
+| **Window frame** | Start's outer edge. Its corners are square in Metro style and rounded in Fluent style *(planned, #6)*. |
+| **Window padding** | The space between the window frame and Start's content. |
+| **Backdrop** | The material behind everything: Acrylic today; Mica or a flat color *(planned, #6)*. |
+| **Tint** | The color layer over the backdrop that follows the theme. |
+| **Theme** | Light or dark. Today it follows Windows' app mode; choosing Automatic, Light or Dark is *(planned, #21)*. |
+| **Style** | The overall look: **Metro** (accent-filled tiles, square corners) or **Fluent** (surface-filled tiles, rounded corners) *(planned, #6)*. |
+| **Entrance animation** | Each group column rises and fades in, staggered left to right. It plays when Start opens after being out of focus for more than 1s. |
+| **Full screen mode** | Start covering the screen above the taskbar *(planned, #20)*. |
+
+
+## Left rail
+
+The narrow column of buttons on Start's far left.
+
+| Term | Meaning |
+| --- | --- |
+| **Rail button** | One icon button in the rail. |
+| **Account button** | Opens the account menu: Lock, Sign out. It should show the profile picture *(planned, #7)*. |
+| **Folder buttons** | Documents and Pictures today. Later the folders chosen in Windows' Start settings *(planned, #7)*. |
+| **Settings button** | Opens Windows Settings. |
+| **Power button** | Opens the power menu: Sleep, Shut down, Restart. |
+| **Hamburger button** | Top of the rail. It shows and hides the All apps list *(planned, #10)*. |
+
+
+## All apps list
+
+The scrolling, alphabetical list of every installed app, between the rail and the tile area.
+
+| Term | Meaning |
+| --- | --- |
+| **Search box** | The "Type here to search" box above the list. Typing filters the list, and Enter launches the first match. |
+| **App row** | One app in the list: icon and name. Click to launch, right-click for the app menu, drag to pin. |
+| **Letter header** | The letter above each alphabetical section. Click it to open the jump grid. |
+| **Jump grid** | The overlay grid of letters that scrolls the list to a section. Letters with no apps are dimmed. |
+| **Recently added, Most used** | Sections at the top of the list, as in Windows 10 *(planned, #7)*. |
+
+
+## Tile area
+
+Everything to the right of the All apps list: the scrolling surface that holds the groups.
+
+| Term | Meaning |
+| --- | --- |
+| **Group column** | A vertical stack of groups. The tile area has 1 to 4, set in the tile area menu. Not to be confused with a cell column inside a group. |
+| **Group** | A named set of tiles within a group column. |
+| **Group header** | The row above a group: the group name, and the drag handle at its right. |
+| **Group name** | Editable in place: click it and type. Empty shows "Name group". |
+| **Drag handle** | The grip at the right of a group header that drags the whole group. The code calls it `grip`. |
+| **New group zone** | The "Drop here to start a new group" target at the bottom of each group column. |
+| **Cell** | The grid unit inside a group: 52px, holding a 48px Small tile. A group is 6 cells wide; 8 cells is *(planned, #19)*. |
+| **Feed bar** | The inline bar where an RSS or Atom URL is typed to add an RSS tile. |
+
+
+## Tiles
+
+| Term | Meaning |
+| --- | --- |
+| **Tile** | One pinned app or feed in a group. Click to launch. |
+| **Tile size** | **Small** 1x1 cells, **Medium** 2x2, **Wide** 4x2, **Large** 4x4. |
+| **App tile** | A tile for an app, identified by its AppsFolder id (an AUMID for packaged apps). |
+| **RSS tile** | A tile for a feed. Its id starts with `rss:`. Click opens the current item's link. |
+| **Static face** | The tile's normal look: icon and label on the fill color. |
+| **Live tile** | A tile with live tile turned on, which cycles through live faces. Turned on or off per tile. |
+| **Live face** | A face showing live content, from one of three sources:<br>- **tile face:** the app's own tile notification<br>- **toast face:** one of the app's up to 5 most recent toasts, shown in turn, newest first; a Large tile lists the 3 newest on one face instead. For apps that send no tile content<br>- **feed face:** an RSS item |
+| **Live tile source** | Where a tile's live faces come from: tile notifications, toasts, badge or RSS feeds. Today a fixed fallback order; choosing them per tile is *(planned, #22)*. |
+| **Jump list** | An app's recent and pinned files, plus app-defined tasks. Shown in the tile menu and as thumbnails *(planned, #28)*. |
+| **Now playing** | The track a music player is playing, as a live tile source *(planned, #30)*. |
+| **Branding** | The small app icon and the app name along the bottom of a live face. The icon is missing today (#23). |
+| **Flip** | The slide from one face to the next, every 6 to 10s. |
+| **Peek** | A tile face that slides partly aside to reveal an image underneath. |
+| **Badge** | The count or glyph in a tile's corner, from the app's badge notification. |
+| **Hover highlight** | The change to a tile under the pointer. Today a grey overlay replaces the fill; a lighter fill with a Reveal glow is *(planned, #26)*. |
+| **Reveal** | Windows 10's Fluent glow that lights tile borders near the cursor *(planned, #26)*. |
+| **Tilt** | The 3D lean a tile gives under the pointer when pressed. |
+
+
+## Menus
+
+All are right-click menus, also called context menus.
+
+| Term | Opens on | Holds today |
+| --- | --- | --- |
+| **Tile menu** | a tile | Resize, Turn live tile on/off, Unpin from Start |
+| **App menu** | an app row | Pin to Start |
+| **Tile area menu** | empty tile area | 1 to 4 columns, Add RSS feed tile |
+| **Account menu** | Account button (left click) | Lock, Sign out |
+| **Power menu** | Power button (left click) | Sleep, Shut down, Restart |
+
+#3 extends the tile menu and the app menu to match Windows.
+
+
+## Actions
+
+| Term | Meaning |
+| --- | --- |
+| **Launch** | Open an app or a feed link. Start should close afterwards; today it stays open (#31). |
+| **Pin** | Add an app to the tile area as a tile, from the app menu or by dragging an app row. A new pin goes to the end of the first group. |
+| **Unpin** | Remove a tile from the tile area. The app stays installed. |
+| **Resize** | Change a tile's size from the tile menu. |
+| **Drag** | Press on a tile, an app row or a drag handle and move 12px or more; a shorter move counts as a click. |
+| **Drop** | Release a drag:<br>- on a tile, to put the dragged tile there<br>- on the new group zone, to start a group<br>- on another group, to move a group in front of it |
+| **Reorder** | Change the order of tiles in a group, or of groups in a group column, by dragging. |
+| **Rename group** | Edit a group name in place. |
+| **Commit** | Save the layout and redraw the tile area. During a drag, the redraw waits until the drag ends. |
+
+
+## Data
+
+| Term | Meaning |
+| --- | --- |
+| **Layout** | The groups, their tiles and the column count, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Seeding** | Building a first layout when none exists. Today from a fixed list of apps; from Windows' Pinned list *(planned, #11)*. |
+| **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
+| **Mod log** | `%TEMP%\metrology-start-menu.log`. |
+
+
+## Windows 11's own Start
+
+Windows' Start content, which the mod hides. Use these names when referring to Windows' versions, not the mod's.
+
+| Term | Meaning |
+| --- | --- |
+| **Pinned section** | Windows 11's grid of pinned apps. Kept in sync with the first group *(planned, #11)*. |
+| **Recommended section** | Windows 11's recent files and apps. The mod does not show it. |
+| **Mobile device panel** | The Phone Link panel at Start's side, controlled by "Show mobile device in Start". Kept on the right *(planned, #8)*. |
+| **Windows search** | The search panel Windows 11 shows when you type in Start. Sized and placed to match Start *(planned, #27)*. |
+| **Start settings** | Settings > Personalization > Start, which the mod should follow *(planned, #7)*. |
