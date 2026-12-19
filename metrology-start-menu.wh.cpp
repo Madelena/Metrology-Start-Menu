@@ -31,76 +31,77 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 /*
 - columnCount: 2
   $name: Group columns
-  $description: Number of group columns in the tile area, 1 to 4. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start.
+  $description: Number of group columns in the tile area, 1 to 4. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start. Default: 2.
   #! $min: 1
   #! $max: 4
 - feedRefreshMinutes: 15
   $name: RSS refresh interval (minutes)
-  $description: How often RSS tiles fetch their feed again.
+  $description: How often RSS tiles fetch their feed again. Default: 15.
   #! $min: 1
   #! $max: 1440
 - notificationPollSeconds: 10
   $name: Notification poll interval (seconds)
-  $description: How often live tiles and badges check Windows' notification database for new content.
+  $description: How often live tiles and badges check Windows' notification database for new content. Default: 10.
   #! $min: 2
   #! $max: 300
 - flipSeconds: 6
   $name: Live tile flip interval (seconds)
-  $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison.
+  $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default: 6.
   #! $min: 2
   #! $max: 60
 - recentToasts: 5
   $name: Recent toasts per live tile
-  $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20.
+  $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default: 5.
   #! $min: 1
   #! $max: 20
 - mediumTilesAcross: "3"
   $name: Tiles per group
-  $description: How many Medium tiles fit across a group. Changing it keeps every tile, flowing them in reading order into the wider or narrower groups.
+  $description: How many Medium tiles fit across a group. Changing it keeps every tile, flowing them in reading order into the wider or narrower groups. Default: 3 Medium tiles.
   $options:
     - "3": "3 Medium tiles (6 cells)"
     - "4": "4 Medium tiles (8 cells)"
 - tileSize: 48
   $name: Small tile size (px)
-  $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them.
+  $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them. Default: 48.
   #! $min: 24
   #! $max: 120
 - tileGap: 4
   $name: Gap between tiles (px)
-  $description: Space between neighbouring tiles in a group.
+  $description: Space between neighbouring tiles in a group. Default: 4.
   #! $min: 1
   #! $max: 24
 - groupColumnGap: 32
   $name: Gap between group columns (px)
+  $description: Space between one group column and the next. Default: 32.
   #! $min: 1
   #! $max: 160
 - groupGap: 24
   $name: Gap between groups (px)
-  $description: Space below each group in a group column, above the next group's name.
+  $description: Space below each group in a group column, above the next group's name. Default: 24.
   #! $min: 8
   #! $max: 96
 - entrance: "on"
   $name: Entrance animation
-  $description: Group columns rise and fade in when Start opens.
+  $description: Group columns rise and fade in when Start opens. Default: On.
   $options:
     - "on": "On"
     - "off": "Off"
 - theme: automatic
   $name: Theme
-  $description: Light or dark. Automatic follows Windows' app mode. A choice made in the tile area menu holds until this value next changes.
+  $description: Light or dark. Automatic follows Windows' app mode. A choice made in the tile area menu holds until this value next changes. Default: Automatic.
   $options:
     - automatic: Automatic
     - light: Light
     - dark: Dark
 - tileStyle: metro
   $name: Tile style
-  $description: Metro fills tiles with the accent color and keeps corners square. Fluent fills them with the theme's surface color and rounds the corners of tiles and the window frame. A choice made in the tile area menu holds until this value next changes.
+  $description: Metro fills tiles with the accent color and keeps corners square. Fluent fills them with the theme's surface color and rounds the corners of tiles and the window frame. A choice made in the tile area menu holds until this value next changes. Default: Metro.
   $options:
     - metro: Metro
     - fluent: Fluent
 - background: acrylic
   $name: Background
-  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. A choice made in the tile area menu holds until this value next changes.
+  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. A choice made in the tile area menu holds until this value next changes. Default: Acrylic.
   $options:
     - acrylic: Acrylic
     - mica: Mica
