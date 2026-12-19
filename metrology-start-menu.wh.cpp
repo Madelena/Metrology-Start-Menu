@@ -2972,6 +2972,21 @@ UIElement BuildAppColumn() {
 // UI side of live tiles: builds the faces a tile flips between, and the timer
 // that flips them with Windows 10's slide-up animation.
 
+// One tile's badge and the branding rows and unbranded content that must stay
+// clear of it, kept so a badge can change in place while the faces stay up.
+struct TileChrome : std::enable_shared_from_this<TileChrome> {
+    std::wstring id, name;
+    int size = 1;
+    bool live = false;
+    winrt::weak_ref<xc::Grid> root;
+    winrt::weak_ref<FrameworkElement> shown;  // the face on screen (MatchBadge)
+    FrameworkElement badge{nullptr};
+    std::wstring badgeValue;
+    double badgeWidth = 0;
+    std::vector<xc::Grid> rows;
+    std::vector<xc::StackPanel> unbranded;  // content of branding="none" faces
+};
+
 // One live tile's faces, shared with its tap handler so a feed tile opens the
 // headline on screen.
 struct FlipState {
@@ -2987,20 +3002,7 @@ struct FlipState {
     ULONGLONG flippedAt = 0;     // tick when sb began, to spot a frozen slide
     xa::Storyboard sb{nullptr};  // the last flip's slide, stopped by the next
     winrt::event_token slid{};   // sb's Completed handler
-};
-
-// One tile's badge and the branding rows and unbranded content that must stay
-// clear of it, kept so a badge can change in place while the faces stay up.
-struct TileChrome {
-    std::wstring id, name;
-    int size = 1;
-    bool live = false;
-    winrt::weak_ref<xc::Grid> root;
-    FrameworkElement badge{nullptr};
-    std::wstring badgeValue;
-    double badgeWidth = 0;
-    std::vector<xc::Grid> rows;
-    std::vector<xc::StackPanel> unbranded;  // content of branding="none" faces
+    std::weak_ptr<TileChrome> chrome;  // whose badge follows the faces
 };
 
 LiveSnapshot g_live;
@@ -3328,6 +3330,18 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
 }
 
 
+// BADGE MATCHER
+// Matches a tile's badge to the theme of the face on screen, so a Fluent
+// tile's badge turns white with the text over a darkened image.
+void MatchBadge(TileChrome& chrome) {
+    if (!chrome.badge) {
+        return;
+    }
+    auto face = chrome.shown.get();
+    chrome.badge.RequestedTheme(face ? face.RequestedTheme() : ElementTheme::Default);
+}
+
+
 // FACE FRAME MAKER
 // Makes an empty face of the tile's size, with an optional background image
 // darkened by `overlay` percent under white text once it loads, and a
@@ -3350,11 +3364,13 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
             auto opened = bitmap.ImageOpened(
                 [weak = winrt::make_weak(shade),
-                 weakFace = winrt::make_weak(face)](auto&&, auto&&) {
+                 weakFace = winrt::make_weak(face),
+                 weakChrome = chrome.weak_from_this()](auto&&, auto&&) {
                     if (auto s = weak.get()) s.Visibility(Visibility::Visible);
                     // White text on the darkened image, also on a Fluent
                     // tile in the light theme.
                     if (auto f = weakFace.get()) f.RequestedTheme(ElementTheme::Dark);
+                    if (auto c = weakChrome.lock()) MatchBadge(*c);
                 });
             g_imageRevokes.push_back(
                 [bitmap, opened] { bitmap.ImageOpened(opened); });
@@ -3561,6 +3577,7 @@ void SetBadge(std::shared_ptr<TileChrome> const& chrome) {
             ReserveBadgeRoom(*c, e.NewSize().Width);
         }
     });
+    MatchBadge(*chrome);
     root.Children().Append(chrome->badge);
 }
 
@@ -3596,6 +3613,10 @@ void Flip(std::shared_ptr<FlipState> const& flip) {
     }
     auto old = flip->faces[prev];
     auto now = flip->faces[flip->current];
+    if (auto c = flip->chrome.lock()) {
+        c->shown = winrt::make_weak(now);
+        MatchBadge(*c);
+    }
 
     xa::Storyboard sb;
     auto slide = [&](FrameworkElement const& el, double from, double to) {
@@ -3730,6 +3751,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
     xm::RectangleGeometry clip;
     clip.Rect({0, 0, (float)w, (float)h});
     host.Clip(clip);
+    chrome->shown = winrt::make_weak(faces.empty() ? iconFace : faces[0]);
     if (faces.empty()) {
         host.Children().Append(iconFace);
     } else {
@@ -3746,6 +3768,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         flip->faces = std::move(faces);
         flip->links = std::move(links);
         flip->name = chrome->name;
+        flip->chrome = chrome;
         flip->height = h;
         flip->next = GetTickCount64() + 2000 + rand() % 6000;
         g_flips.push_back(flip);
@@ -4808,52 +4831,33 @@ bool IsDarkMode() {
 }
 
 
-// BACKDROP BUILDER
-// Builds the backdrop as a composition visual under a tint layer, both
-// spanning g_root's columns, for SwitchBackdrop to fill; leaves g_tintLayer
-// null on failure so ApplyTheme falls back to XAML acrylic.
-// XAML's AcrylicBrush turns solid whenever Start loses focus, which darkened
-// Start on every launch and drag; the composition brush has no such policy.
-void BuildBackdrop() {
+// BACKDROP DROPPER
+// Drops the composition backdrop from g_root and nulls its globals, so
+// ApplyTheme falls back to XAML acrylic.
+void DropBackdrop() {
+    uint32_t index = 0;
+    for (xc::Grid layer : {g_tintLayer, g_blurHost}) {
+        if (layer && g_root && g_root.Children().IndexOf(layer, index)) {
+            g_root.Children().RemoveAt(index);
+        }
+    }
     g_tintLayer = nullptr;
     g_blurHost = nullptr;
     g_backdropSprite = nullptr;
+    g_backdropClip = nullptr;
     g_backdropAsked = -1;
-    try {
-        int span = (int)g_root.ColumnDefinitions().Size();
-        xc::Grid blurHost;
-        xc::Grid::SetColumnSpan(blurHost, span);
-        auto compositor =
-            Hosting::ElementCompositionPreview::GetElementVisual(blurHost).Compositor();
-        auto sprite = compositor.CreateSpriteVisual();
-        Hosting::ElementCompositionPreview::SetElementChildVisual(blurHost, sprite);
-        blurHost.SizeChanged([sprite](auto&&, SizeChangedEventArgs const& e) {
-            auto size = e.NewSize();
-            sprite.Size({size.Width, size.Height});
-        });
-
-        xc::Grid tint;
-        xc::Grid::SetColumnSpan(tint, span);
-        g_root.Children().Append(blurHost);
-        g_root.Children().Append(tint);
-        g_tintLayer = tint;
-        g_blurHost = blurHost;
-        g_backdropSprite = sprite;
-    } catch (winrt::hresult_error const& e) {
-        Log(L"[backdrop] composition backdrop failed, using acrylic: %08X",
-            e.code().value);
-    }
 }
 
 
 // BACKDROP SWITCHER
 // Switches the backdrop sprite to show `kind`, returning the Backdrop it
 // shows: acrylic where Windows lacks Mica's blurred wallpaper brush.
+// On failure it drops the composition backdrop (DropBackdrop) and returns
+// what ApplyTheme's XAML fallback shows.
 int SwitchBackdrop(int kind) {
     if (kind == g_backdropAsked) {
         return g_backdropShown;
     }
-    g_backdropAsked = kind;
     try {
         auto compositor = g_backdropSprite.Compositor();
         wc::CompositionBrush brush{nullptr};
@@ -4876,13 +4880,55 @@ int SwitchBackdrop(int kind) {
         g_backdropSprite.Brush(brush);
         g_blurHost.Visibility(shown == kFlat ? Visibility::Collapsed
                                              : Visibility::Visible);
+        g_backdropAsked = kind;
         g_backdropShown = shown;
         Log(L"[backdrop] showing %s", kChoices[2].names[shown]);
     } catch (winrt::hresult_error const& e) {
-        Log(L"[backdrop] switching to %s failed: %08X", kChoices[2].names[kind],
-            e.code().value);
+        Log(L"[backdrop] switching to %s failed, using XAML acrylic: %08X",
+            kChoices[2].names[kind], e.code().value);
+        DropBackdrop();
+        g_backdropShown = kind == kFlat ? kFlat : kAcrylic;
     }
     return g_backdropShown;
+}
+
+
+// BACKDROP BUILDER
+// Builds the backdrop as a composition visual under a tint layer, both
+// spanning g_root's columns, and fills it with the chosen Backdrop; leaves
+// g_tintLayer null on failure so ApplyTheme falls back to XAML acrylic.
+// XAML's AcrylicBrush turns solid whenever Start loses focus, which darkened
+// Start on every launch and drag; the composition brush has no such policy.
+void BuildBackdrop() {
+    DropBackdrop();
+    try {
+        int span = (int)g_root.ColumnDefinitions().Size();
+        xc::Grid blurHost;
+        xc::Grid::SetColumnSpan(blurHost, span);
+        auto compositor =
+            Hosting::ElementCompositionPreview::GetElementVisual(blurHost).Compositor();
+        auto sprite = compositor.CreateSpriteVisual();
+        Hosting::ElementCompositionPreview::SetElementChildVisual(blurHost, sprite);
+        blurHost.SizeChanged([sprite](auto&&, SizeChangedEventArgs const& e) {
+            auto size = e.NewSize();
+            sprite.Size({size.Width, size.Height});
+        });
+
+        xc::Grid tint;
+        xc::Grid::SetColumnSpan(tint, span);
+        // Set before appending, so a failure from here on is dropped whole.
+        g_tintLayer = tint;
+        g_blurHost = blurHost;
+        g_backdropSprite = sprite;
+        g_root.Children().Append(blurHost);
+        g_root.Children().Append(tint);
+        // Makes the first brush here, as a failing one drops the backdrop.
+        SwitchBackdrop(g_layout.background.value);
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[backdrop] composition backdrop failed, using acrylic: %08X",
+            e.code().value);
+        DropBackdrop();
+    }
 }
 
 
@@ -5004,8 +5050,9 @@ void OnColorValuesChanged() {
     if (auto d = g_dispatcher) {
         d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
             if (!g_unloading && g_injected) {
+                // App rows are drag sources holding no theme colour (HoverBrush
+                // reads g_dark per hover), so they are left alone.
                 ApplyTheme();
-                RenderAppList();
                 RedrawTiles();
             }
         });

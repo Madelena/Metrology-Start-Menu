@@ -129,6 +129,7 @@ update breaks something.
   only in `resources.pri` are not resolved, and `lang-` qualified variants are
   not matched to the display language.
 - There is no touch dragging.
-- The Windhawk settings page can show a column count that a menu choice has
-  since overridden (see "Settings that also have a menu"). Setting it back to
-  the value it shows changes nothing; pick a different value, or use the menu.
+- The Windhawk settings page can show a column count, theme, tile style or
+  background that a menu choice has since overridden (see "Settings that also
+  have a menu"). Setting it back to the value it shows changes nothing; pick a
+  different value, or use the menu.
