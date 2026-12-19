@@ -95,8 +95,8 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Flip** | The slide from one face to the next, every 6 to 10s. |
 | **Peek** | A tile face that slides partly aside to reveal an image underneath. |
 | **Badge** | The count or glyph in a tile's corner, from the app's badge notification. |
-| **Hover highlight** | The change to a tile under the pointer. Today a grey overlay replaces a Metro tile's fill, and a stronger surface color a Fluent tile's; a lighter fill with a Reveal glow is *(planned, #26)*. |
-| **Reveal** | Windows 10's Fluent glow that lights tile borders near the cursor *(planned, #26)*. |
+| **Hover highlight** | The change to an element under the pointer. A tile keeps its fill and takes Reveal's surface light over it. App rows, letter headers, the jump grid and the drag handle take a flat translucent highlight instead. |
+| **Reveal** | Windows 10's Fluent light that follows the pointer over the tile area, on tiles only:<br>- **surface light:** a soft spot over the hovered tile, everything on it included, brighter while it is pressed<br>- **border light:** along the edge of every tile within about 100px of the pointer (scaled with the Small tile size), 1px on a Fluent tile, over its elevation stroke, and 2px on a Metro one<br>White on a dark tile, black on a light one: a Metro tile is dark in both themes, so only a Fluent tile in the light theme takes black. It fades out when the pointer leaves the tile area, and goes dark at once when Start hides or a drag starts, staying dark until the pointer next moves. Tiles redrawn under a resting pointer, as by a live update, come back lit. |
 | **Tilt** | The 3D lean a tile gives under the pointer when pressed. |
 
 
