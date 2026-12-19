@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.8.0
+// @version         0.8.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -2059,12 +2059,12 @@ struct JumpCategory {
     std::vector<JumpEntry> entries;
 };
 
-// A recent file's face: its name, and its thumbnail, or its icon (`photo`
-// false) when the shell has no thumbnail.
+// A recent file's face: its name, and its shell thumbnail in `image`, or for
+// an image file the shell has none for, the file itself as `uri`.
 struct JumpThumb {
     std::wstring name;
-    bool photo = false;
     AppEntry image;
+    std::wstring uri;
 };
 
 // One app's Jump List as the menus and faces use it, without COM objects;
@@ -2101,7 +2101,7 @@ constexpr double kMenuRowPx = 40;
 // less the tile menu's own 5 items, the separator and the flyout's padding.
 constexpr size_t kJumpRows = (size_t)(kStartHeight / kMenuRowPx) - 7;
 // Recent files faces per tile.
-constexpr size_t kThumbMax = 3;
+constexpr size_t kThumbMax = 5;
 // How long a read serves the menus before they ask again, and how long a menu
 // waits for that read before it settles for the older one.
 constexpr ULONGLONG kJumpFreshMs = 30000;
@@ -2442,15 +2442,31 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
 }
 
 
+// XAML IMAGE TESTER
+// Tests whether a path's extension is an image format XAML decodes itself.
+bool IsXamlImage(std::wstring const& path) {
+    static constexpr wchar_t const* kExts[] = {L".jpg", L".jpeg", L".png", L".bmp",
+                                               L".gif", L".tif", L".tiff", L".ico",
+                                               L".jxr", L".webp"};
+    auto dot = path.find_last_of(L'.');
+    if (dot == std::wstring::npos) return false;
+    std::wstring ext = path.substr(dot);
+    for (auto& c : ext) c = towlower(c);
+    return std::any_of(std::begin(kExts), std::end(kExts),
+                       [&](wchar_t const* e) { return ext == e; });
+}
+
+
 // RECENT THUMBNAIL READER
-// Reads up to kThumbMax of an app's recent files' thumbnails, or icons where
-// they have none, reusing `cache` (by path) and refilling it with these only.
+// Reads up to kThumbMax of an app's recent files' thumbnails, skipping files
+// that have none, reusing `cache` (by path, null for no thumbnail) and
+// refilling it with these only.
 std::vector<std::shared_ptr<JumpThumb const>> ReadThumbs(
     std::wstring const& appId,
     std::map<std::wstring, std::shared_ptr<JumpThumb const>>& cache) {
     std::vector<std::shared_ptr<JumpThumb const>> thumbs;
     std::map<std::wstring, std::shared_ptr<JumpThumb const>> kept;
-    auto list = ReadDocList(appId, ADLT_RECENT, kThumbMax * 2);
+    auto list = ReadDocList(appId, ADLT_RECENT, kThumbMax * 4);
     UINT n = 0;
     if (!list || FAILED(list->GetCount(&n))) {
         cache.clear();
@@ -2461,28 +2477,38 @@ std::vector<std::shared_ptr<JumpThumb const>> ReadThumbs(
         winrt::com_ptr<IShellItem> item;
         PWSTR str = nullptr;
         if (FAILED(list->GetAt(i, IID_PPV_ARGS(item.put()))) ||
-            FAILED(item->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
+            FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &str))) {
             continue;
         }
         std::wstring path = str;
         CoTaskMemFree(str);
-        auto thumb = cache.contains(path) ? cache[path] : nullptr;
-        if (!thumb) {
+        if (!cache.contains(path)) {
             auto t = std::make_shared<JumpThumb>();
-            if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) {
-                t->name = str;
-                CoTaskMemFree(str);
+            // The list's own items are bare paths that often make no
+            // thumbnail, so the file is asked for again in full.
+            winrt::com_ptr<IShellItem> file;
+            if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr,
+                                                      IID_PPV_ARGS(file.put())))) {
+                if (SUCCEEDED(file->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) {
+                    t->name = str;
+                    CoTaskMemFree(str);
+                }
+                if (!ReadImage(file.get(), 256, SIIGBF_THUMBNAILONLY, dc, t->image) &&
+                    IsXamlImage(path)) {
+                    t->uri = FileUri(path);
+                }
             }
-            t->photo = ReadImage(item.get(), 256, SIIGBF_THUMBNAILONLY, dc, t->image);
-            if (!t->photo) {
-                ReadIcon(item.get(), kIconPx, dc, t->image);
-            }
-            thumb = t;
+            bool has = !t->image.bgra.empty() || !t->uri.empty();
+            cache[path] = has ? t : nullptr;
         }
-        kept[path] = thumb;
-        thumbs.push_back(thumb);
+        kept[path] = cache[path];
+        if (kept[path]) {
+            thumbs.push_back(kept[path]);
+        }
     }
     ReleaseDC(nullptr, dc);
+    Log(L"[jumplist] %s thumbnails: %zu of %u recent files", appId.c_str(),
+        thumbs.size(), n);
     cache = std::move(kept);
     return thumbs;
 }
@@ -6494,37 +6520,46 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 
 
 // RECENT FILE FACE MAKER
-// Makes a Recent files face: the file's thumbnail filling it, darkened under
-// white text, or its icon above the name when it has none, and branding.
+// Makes a Recent files face: the file's thumbnail filling it, shaded only
+// along the bottom under its name and the branding.
 xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     xc::Grid face;
-    auto stack = ContentStack(true);
+    xc::Image img{nullptr};
     if (!thumb.image.bgra.empty()) {
-        xc::Image img;
+        img = xc::Image();
         img.Source(IconBitmap(thumb.image));
-        if (thumb.photo) {
-            img.Stretch(xm::Stretch::UniformToFill);
-            face.Children().Append(img);
-            xc::Grid shade;
-            shade.Background(Brush(0x73, 0, 0, 0));
-            face.Children().Append(shade);
-            face.RequestedTheme(ElementTheme::Dark);
-        } else {
-            double side = 32 * g_grid.small / 48;
-            img.Width(side);
-            img.Height(side);
-            img.HorizontalAlignment(HorizontalAlignment::Left);
-            img.Margin(ThicknessHelper::FromLengths(0, 0, 0, 4));
-            stack.Children().Append(img);
+        img.Stretch(xm::Stretch::UniformToFill);
+    } else if ((img = UriImage(thumb.uri, xm::Stretch::UniformToFill))) {
+        // Decoded near tile size, not at the photo's own.
+        if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
+            bitmap.DecodePixelWidth(512);
         }
     }
+    if (img) {
+        face.Children().Append(img);
+    }
+    // A scrim rather than a full shade, so the picture above stays bright.
+    xm::LinearGradientBrush scrim;
+    scrim.StartPoint({0, 0});
+    scrim.EndPoint({0, 1});
+    for (auto [offset, alpha] : {std::pair{0.45, 0}, std::pair{1.0, 0x99}}) {
+        xm::GradientStop stop;
+        stop.Offset(offset);
+        stop.Color(wui::ColorHelper::FromArgb((uint8_t)alpha, 0, 0, 0));
+        scrim.GradientStops().Append(stop);
+    }
+    xc::Grid shade;
+    shade.Background(scrim);
+    face.Children().Append(shade);
+    face.RequestedTheme(ElementTheme::Dark);
     AddBranding(face, chrome, true, true);
+    auto stack = ContentStack(true);
+    stack.VerticalAlignment(VerticalAlignment::Bottom);
     xc::TextBlock name;
     name.Text(thumb.name);
-    StyleText(name, L"base");
-    name.TextWrapping(TextWrapping::WrapWholeWords);
+    StyleText(name, L"caption");
     name.TextTrimming(TextTrimming::CharacterEllipsis);
-    name.MaxLines(2);
+    name.MaxLines(1);
     stack.Children().Append(name);
     face.Children().Append(stack);
     return face;
