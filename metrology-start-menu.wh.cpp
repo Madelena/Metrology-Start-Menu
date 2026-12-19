@@ -136,6 +136,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <thread>
@@ -486,6 +487,7 @@ void ForgetApp(std::wstring const& id);
 void ChooseAppearance(int choice, int value);
 bool SyncGrid();
 void ShowDialog(std::shared_ptr<DialogSpec> const& spec);
+void DimReveal(bool animate);
 
 
 
@@ -2662,21 +2664,18 @@ void AddElevation(xc::Grid const& tile) {
 }
 
 
-// TILE BRUSH MAKER
-// Makes a tile's fill and hover brushes for the tile style and theme: the
-// accent with HoverBrush in Metro, the theme's surface color in Fluent.
-std::pair<xm::Brush, xm::Brush> TileBrushes() {
+// TILE FILL MAKER
+// Makes a tile's fill for the tile style and theme: the accent in Metro, the
+// theme's surface color in Fluent; hover lights it from above (AddReveal).
+xm::Brush TileFill() {
     if (g_layout.tileStyle.value == kFluent) {
         // Translucent, so the backdrop shows through as it does around tiles.
-        if (g_dark) {
-            return {Brush(0x1F, 0xFF, 0xFF, 0xFF), Brush(0x33, 0xFF, 0xFF, 0xFF)};
-        }
-        return {Brush(0xB3, 0xFF, 0xFF, 0xFF), Brush(0xFF, 0xFF, 0xFF, 0xFF)};
+        return g_dark ? Brush(0x1F, 0xFF, 0xFF, 0xFF) : Brush(0xB3, 0xFF, 0xFF, 0xFF);
     }
     auto accent = wui::ViewManagement::UISettings().GetColorValue(
         wui::ViewManagement::UIColorType::AccentDark1);
     accent.A = 0xE6;
-    return {xm::SolidColorBrush(accent), nullptr};
+    return xm::SolidColorBrush(accent);
 }
 
 
@@ -3058,6 +3057,9 @@ void EnableDrag(UIElement const& el) {
         }
         st->pressed = false;
         g_dragActive = true;
+        // Before XAML takes the drag visual from the tile, and dark until the
+        // drag ends, so no light shows on the drag visual or the drop targets.
+        DimReveal(false);
         g_dragStartTick = GetTickCount64();
         // A tile's grab offset comes from here, since the one its DragStarting
         // args report is suspect for a drag StartDragAsync began (#15).
@@ -3077,6 +3079,299 @@ void EnableDrag(UIElement const& el) {
     el.PointerReleased(release);
     el.PointerCaptureLost(release);
     el.PointerCanceled(release);
+}
+
+
+
+// =============================================================================
+// REVEAL
+// =============================================================================
+// Windows 10's Fluent Reveal on tiles: composition lights that follow the
+// pointer over the hovered tile and along the borders of the tiles near it.
+
+// How far the border light reaches from the pointer at the default 48px Small
+// tile, scaled with the tileSize setting; also the surface light's spot.
+constexpr float kRevealReach = 100;
+// The hovered tile's surface light at rest, as a share of its pressed level.
+constexpr float kRevealHover = 0.6f;
+
+// One tile's lights: its group, its rect on that group's canvas, its surface
+// light and the gradients that follow the pointer.
+struct TileReveal {
+    int group = 0;
+    wf::Rect rect{};
+    wc::SpriteVisual surface{nullptr};
+    wc::CompositionRadialGradientBrush surfaceLight{nullptr};
+    wc::CompositionRadialGradientBrush borderLight{nullptr};
+    bool reached = false;  // in reach at the last move; the next updates it
+};
+// One per tile, rebuilt with the tiles and cleared by ForgetReveal.
+std::vector<TileReveal> g_reveals;
+// Its "Level" scales every border light, so one animation fades them all.
+wc::CompositionPropertySet g_revealLevel{nullptr};
+// The tile whose surface is lit, -1 for none, whether it is pressed, and
+// whether the border lights are up.
+int g_revealHover = -1;
+bool g_revealPressed = false;
+bool g_revealLit = false;
+// Pointer moves seen on the tile area, which tell LeaveReveal's deferred
+// check that the pointer came back.
+uint32_t g_revealMoves = 0;
+
+
+// SCALAR FADER
+// Fades a composition scalar, a visual's Opacity or a property set's value,
+// to `to` over `ms`, or sets it at once for 0.
+void FadeScalar(wc::CompositionObject const& obj, wchar_t const* prop, float to,
+                int ms) {
+    obj.StopAnimation(prop);
+    if (ms > 0) {
+        auto fade = obj.Compositor().CreateScalarKeyFrameAnimation();
+        fade.InsertKeyFrame(1, to);
+        fade.Duration(std::chrono::milliseconds(ms));
+        obj.StartAnimation(prop, fade);
+    } else if (auto set = obj.try_as<wc::CompositionPropertySet>()) {
+        set.InsertScalar(prop, to);
+    } else {
+        obj.as<wc::Visual>().Opacity(to);
+    }
+}
+
+
+// REVEAL ADDER
+// Adds a tile's Reveal lights above everything on it, hit-test invisible:
+// its surface light, and its border light along the edge and corners the
+// Fluent elevation stroke (AddElevation) draws, 1px there, 2px in Metro.
+void AddReveal(xc::Grid const& tile, int gi, Tile const& t) {
+    namespace wfn = winrt::Windows::Foundation::Numerics;
+    try {
+        auto compositor =
+            Hosting::ElementCompositionPreview::GetElementVisual(tile).Compositor();
+        if (!g_revealLevel) {
+            g_revealLevel = compositor.CreatePropertySet();
+            g_revealLevel.InsertScalar(L"Level", 0);
+        }
+        bool fluent = g_layout.tileStyle.value == kFluent;
+        float w = (float)(kSpanCols[t.size] * g_grid.cell - g_grid.gap);
+        float h = (float)(kSpanRows[t.size] * g_grid.cell - g_grid.gap);
+        float reach = kRevealReach * (float)(g_grid.small / 48);
+        // White in the dark theme, black in the light one, as Windows 10 lit.
+        auto gradient = [&](uint8_t inner, uint8_t outer) {
+            uint8_t c = g_dark ? 0xFF : 0;
+            auto brush = compositor.CreateRadialGradientBrush();
+            brush.MappingMode(wc::CompositionMappingMode::Absolute);
+            brush.EllipseRadius({reach, reach});
+            brush.EllipseCenter({-2 * reach, -2 * reach});
+            brush.ColorStops().Append(compositor.CreateColorGradientStop(
+                0, wui::ColorHelper::FromArgb(inner, c, c, c)));
+            brush.ColorStops().Append(compositor.CreateColorGradientStop(
+                1, wui::ColorHelper::FromArgb(outer, c, c, c)));
+            return brush;
+        };
+        TileReveal r;
+        r.group = gi;
+        r.rect = {(float)(t.col * g_grid.cell + g_grid.gap / 2),
+                  (float)(t.row * g_grid.cell + g_grid.gap / 2), w, h};
+        // The outer stop lights the whole tile a little past the spot.
+        r.surfaceLight = g_dark ? gradient(0x40, 0x1A) : gradient(0x26, 0x0F);
+        r.surface = compositor.CreateSpriteVisual();
+        r.surface.Size({w, h});
+        r.surface.Brush(r.surfaceLight);
+        r.surface.Opacity(0);
+        if (fluent) {
+            RoundCorners(r.surface, kTileRadius, {w, h});
+        }
+
+        float stroke = fluent ? 1.0f : 2.0f;
+        auto edge = compositor.CreateRoundedRectangleGeometry();
+        // Centred on the stroke's middle, so it fills the tile's outer pixels
+        // exactly where a XAML Border's stroke lies.
+        edge.Offset({stroke / 2, stroke / 2});
+        edge.Size({w - stroke, h - stroke});
+        float radius = fluent ? kTileRadius - stroke / 2 : 0;
+        edge.CornerRadius({radius, radius});
+        r.borderLight = g_dark ? gradient(0x8C, 0) : gradient(0x59, 0);
+        auto shape = compositor.CreateSpriteShape(edge);
+        shape.StrokeBrush(r.borderLight);
+        shape.StrokeThickness(stroke);
+        auto border = compositor.CreateShapeVisual();
+        border.Size({w, h});
+        border.Shapes().Append(shape);
+        auto level = compositor.CreateExpressionAnimation(L"r.Level");
+        level.SetReferenceParameter(L"r", g_revealLevel);
+        border.StartAnimation(L"Opacity", level);
+
+        auto lights = compositor.CreateContainerVisual();
+        lights.Size(wfn::float2{w, h});
+        lights.Children().InsertAtTop(r.surface);
+        lights.Children().InsertAtTop(border);
+        xc::Grid layer;
+        layer.IsHitTestVisible(false);
+        Hosting::ElementCompositionPreview::SetElementChildVisual(layer, lights);
+        tile.Children().Append(layer);
+        g_reveals.push_back(std::move(r));
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[reveal] adding a tile's lights failed: %08X", e.code().value);
+    }
+}
+
+
+// REVEAL HOVER SETTER
+// Sets which tile's surface is lit, -1 for none, fading the old one out and
+// the new one in at the hover or pressed level.
+void SetRevealHover(int hover) {
+    if (hover == g_revealHover) {
+        return;
+    }
+    if (g_revealHover >= 0 && g_revealHover < (int)g_reveals.size()) {
+        FadeScalar(g_reveals[g_revealHover].surface, L"Opacity", 0, 250);
+    }
+    g_revealHover = hover;
+    if (hover >= 0) {
+        FadeScalar(g_reveals[hover].surface, L"Opacity",
+                   g_revealPressed ? 1 : kRevealHover, 100);
+    }
+}
+
+
+// REVEAL PRESSER
+// Presses or releases the lit tile's surface light, brighter while pressed as
+// the tile tilts (AddTilt).
+void PressReveal(bool pressed) {
+    if (pressed == g_revealPressed) {
+        return;
+    }
+    g_revealPressed = pressed;
+    if (g_revealHover >= 0 && g_revealHover < (int)g_reveals.size()) {
+        FadeScalar(g_reveals[g_revealHover].surface, L"Opacity",
+                   pressed ? 1 : kRevealHover, 100);
+    }
+}
+
+
+// REVEAL DIMMER
+// Dims every Reveal light until the pointer next moves over the tile area,
+// fading them unless `animate` is false.
+void DimReveal(bool animate) {
+    if (!g_revealLevel) {
+        return;
+    }
+    if (animate) {
+        SetRevealHover(-1);
+    } else {
+        // At once for a drag or a hide, as a fade may stall while Start hides.
+        if (g_revealHover >= 0 && g_revealHover < (int)g_reveals.size()) {
+            FadeScalar(g_reveals[g_revealHover].surface, L"Opacity", 0, 0);
+        }
+        g_revealHover = -1;
+    }
+    g_revealPressed = false;
+    g_revealLit = false;
+    FadeScalar(g_revealLevel, L"Level", 0, animate ? 300 : 0);
+}
+
+
+// REVEAL TRACKER
+// Tracks the pointer over the tile area: moves the lights of the tiles within
+// reach, and of those just left behind, lights the hovered tile's surface,
+// and brings the border lights up after DimReveal.
+void TrackReveal(xi::PointerRoutedEventArgs const& e) {
+    g_revealMoves++;
+    if (g_unloading || g_dragActive || g_reveals.empty() || !g_revealLevel) {
+        return;
+    }
+    float reach = kRevealReach * (float)(g_grid.small / 48);
+    std::vector<std::optional<wf::Point>> at(g_groupViews.size());
+    int hover = -1;
+    for (int i = 0; i < (int)g_reveals.size(); i++) {
+        auto& r = g_reveals[i];
+        if (r.group >= (int)at.size()) {
+            continue;
+        }
+        auto& p = at[r.group];
+        if (!p) {
+            // Asked of each canvas, not cached, so scrolling and the entrance
+            // animation's moving columns count.
+            auto canvas = g_groupViews[r.group].canvas.get();
+            if (!canvas) {
+                continue;
+            }
+            p = e.GetCurrentPoint(canvas).Position();
+        }
+        float right = r.rect.X + r.rect.Width, bottom = r.rect.Y + r.rect.Height;
+        float dx = std::max({r.rect.X - p->X, 0.0f, p->X - right});
+        float dy = std::max({r.rect.Y - p->Y, 0.0f, p->Y - bottom});
+        bool reached = dx * dx + dy * dy < reach * reach;
+        if (reached || r.reached) {
+            winrt::Windows::Foundation::Numerics::float2 center{p->X - r.rect.X,
+                                                                p->Y - r.rect.Y};
+            r.borderLight.EllipseCenter(center);
+            r.surfaceLight.EllipseCenter(center);
+        }
+        r.reached = reached;
+        if (p->X >= r.rect.X && p->X < right && p->Y >= r.rect.Y && p->Y < bottom) {
+            hover = i;
+        }
+    }
+    SetRevealHover(hover);
+    if (!g_revealLit) {
+        g_revealLit = true;
+        FadeScalar(g_revealLevel, L"Level", 1, 150);
+    }
+}
+
+
+// REVEAL LEAVER
+// Dims the lights once the pointer has left the tile area, which an exit
+// alone does not tell, as one bubbles up from every tile the pointer leaves.
+void LeaveReveal() {
+    if (g_unloading || !g_dispatcher) {
+        return;
+    }
+    uint32_t seen = g_revealMoves;
+    // Low, so a move within the tile area that raised the exit counts first.
+    g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [seen] {
+        if (!g_unloading && g_injected && g_revealMoves == seen) {
+            DimReveal(true);
+        }
+    });
+}
+
+
+// REVEAL WATCHER
+// Watches the pointer over the tile area for Reveal, including the events
+// tiles and the scroll viewer mark handled.
+void WatchReveal(UIElement const& area) {
+    using Handler = void (*)(xi::PointerRoutedEventArgs const&);
+    auto watch = [&](RoutedEvent const& event, Handler handler) {
+        auto relay = [handler](auto&&, xi::PointerRoutedEventArgs const& e) {
+            if (!g_unloading) handler(e);
+        };
+        area.AddHandler(event, winrt::box_value(xi::PointerEventHandler(relay)), true);
+    };
+    watch(UIElement::PointerMovedEvent(), TrackReveal);
+    watch(UIElement::PointerPressedEvent(),
+          [](xi::PointerRoutedEventArgs const&) { PressReveal(true); });
+    watch(UIElement::PointerReleasedEvent(),
+          [](xi::PointerRoutedEventArgs const&) { PressReveal(false); });
+    watch(UIElement::PointerCaptureLostEvent(),
+          [](xi::PointerRoutedEventArgs const&) { PressReveal(false); });
+    watch(UIElement::PointerCanceledEvent(),
+          [](xi::PointerRoutedEventArgs const&) { PressReveal(false); });
+    watch(UIElement::PointerExitedEvent(),
+          [](xi::PointerRoutedEventArgs const&) { LeaveReveal(); });
+}
+
+
+// REVEAL FORGETTER
+// Forgets every tile's lights, for RenderTiles and Remove, which replace or
+// drop the tiles they are on.
+void ForgetReveal() {
+    g_reveals.clear();
+    g_revealLevel = nullptr;
+    g_revealHover = -1;
+    g_revealPressed = false;
+    g_revealLit = false;
 }
 
 
@@ -3760,7 +4055,8 @@ int g_flipCount = 0;
 
 // TILE CALLBACK DETACHER
 // Detaches the callbacks tiles leave with XAML, stopping each flip's slide and
-// revoking its and the image-load handlers, then forgets flips and held tiles.
+// revoking its and the image-load handlers, then forgets flips, held tiles and
+// Reveal lights (ForgetReveal).
 //
 // A slide begun while Start is hidden finishes on its next opening, which
 // crashed Start whenever the mod version that began it had been unloaded since.
@@ -3786,6 +4082,7 @@ void DetachTileCallbacks() {
     g_flips.clear();
     g_imageRevokes.clear();
     g_held.clear();
+    ForgetReveal();
 }
 
 
@@ -5405,8 +5702,8 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
 
 // TILE BUILDER
 // Builds one tile at its cell on the group canvas: the tile style's fill,
-// corners and elevation (TileBrushes, AddElevation), icon, label, tap to
-// launch, drag to move, and the tile menu on right-click.
+// corners and elevation (TileFill, AddElevation), Reveal (AddReveal), icon,
+// label, tap to launch, drag to move, and the tile menu on right-click.
 xc::Grid BuildTile(int gi, int ti) {
     Tile const& tile = g_layout.groups[gi].tiles[ti];
 
@@ -5429,8 +5726,7 @@ xc::Grid BuildTile(int gi, int ti) {
         // Windows 10; a Fluent tile's text follows the theme like its fill.
         t.RequestedTheme(ElementTheme::Dark);
     }
-    auto [fill, hover] = TileBrushes();
-    AddHover(t, fill, hover);
+    t.Background(TileFill());
     AddTilt(t);
 
     bool isFeed = tile.id.starts_with(L"rss:");
@@ -5484,6 +5780,7 @@ xc::Grid BuildTile(int gi, int ti) {
     if (fluent) {
         AddElevation(t);
     }
+    AddReveal(t, gi, tile);
     xc::ToolTipService::SetToolTip(t, winrt::box_value(name));
 
     std::wstring id = tile.id;
@@ -6076,8 +6373,9 @@ void RefitColumns() {
 
 
 // TILE AREA BUILDER
-// Builds the scrolling tile area, whose right-click menu sets the number of
-// group columns, the theme, tile style and background, and adds feed tiles.
+// Builds the scrolling tile area, which tracks the pointer for Reveal and whose
+// right-click menu sets the number of group columns, the theme, tile style and
+// background, and adds feed tiles.
 UIElement BuildTileArea() {
     xc::ScrollViewer scroll;
     g_tileColumns = xc::StackPanel();
@@ -6131,6 +6429,7 @@ UIElement BuildTileArea() {
         fillMenu(sender.as<xc::MenuFlyout>());
     });
     scroll.ContextFlyout(menu);
+    WatchReveal(scroll);
     RenderTiles();
     return scroll;
 }
@@ -6564,7 +6863,7 @@ xc::Grid BuildIconPicker(DialogSpec const& spec) {
     xc::Grid preview;
     preview.Width(kPreviewIcon * 2);
     preview.Height(kPreviewIcon * 2);
-    preview.Background(TileBrushes().first);
+    preview.Background(TileFill());
     if (g_layout.tileStyle.value == kFluent) {
         preview.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
     } else {
@@ -7311,12 +7610,14 @@ winrt::event_token g_visibilityToken{};
 
 
 // HIDDEN MARKER
-// Marks Start as hidden by `signal`, so its next activation is an opening.
+// Marks Start as hidden by `signal`, so its next activation is an opening, and
+// dims the Reveal lights so it opens dark.
 void MarkHidden(wchar_t const* signal) {
     g_hiddenBy = signal;
     g_hiddenAt = GetTickCount64();
     g_sawHide = true;
     Log(L"[visibility] hidden, by %s", signal);
+    DimReveal(false);
 }
 
 
