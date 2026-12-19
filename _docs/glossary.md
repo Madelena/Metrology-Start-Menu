@@ -23,6 +23,8 @@ Terms marked *(planned, #n)* describe something that does not exist yet; the iss
 | **Entrance animation** | Each group column rises and fades in, staggered left to right. It plays when Start opens after being out of focus for more than 1s. |
 | **All apps slide** | The All apps list sliding out to the left as the hamburger button hides it, Start narrowing and the tile area moving left with it, or the reverse as it shows. About 280ms, decelerating; a click mid-slide reverses it from where it is. Start always opens with the list already in place. |
 | **Full screen mode** | Start covering the screen above the taskbar *(planned, #20)*. |
+| **Start position** | Where Start opens, on the screen whose taskbar opened it, set by the Start position setting:<br>- **Start button** (the default): Start's left edge meets the Start button's, wherever the taskbar alignment puts it, as in Windows 10, moved left only as far as Start must to stay on the screen<br>- **Windows default:** where Windows 11 puts its own Start<br>- **Fixed position:** left, center or right, and bottom, middle or top |
+| **Edge padding** | The space Start keeps from the screen's edges and the taskbar with Start button and Fixed position, a setting. 0 by default, flush as in Windows 10. |
 
 
 ## Left rail

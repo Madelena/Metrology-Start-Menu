@@ -24,6 +24,9 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   right-click menus in Start.
 - Group columns, the refresh, poll and flip intervals, recent toasts and the
   entrance animation are also on this mod's Settings tab.
+- Start opens at the Start button by default, as in Windows 10. The Settings
+  tab can leave it where Windows 11 puts its own Start, or fix it to a side
+  or corner of the screen, with padding from the edges.
 */
 // ==/WindhawkModReadme==
 
@@ -106,6 +109,32 @@ tile sizes, drag and drop, live tiles and RSS tiles.
     - acrylic: Acrylic
     - mica: Mica
     - flat: Flat color
+- startPosition: startButton
+  $name: Start position
+  $description: Where Start opens on the screen whose taskbar opened it. Start button puts Start's left edge at the Start button, wherever the taskbar alignment puts it, as Windows 10 did. Windows default leaves Start where Windows 11 puts its own. Fixed position uses the two settings below. Default is Start button.
+  $options:
+    - startButton: Start button
+    - windows: Windows default
+    - fixed: Fixed position
+- horizontalPosition: left
+  $name: Fixed position across
+  $description: Where Start sits across the screen when Start position is Fixed position. Default is Left.
+  $options:
+    - left: Left
+    - center: Center
+    - right: Right
+- verticalPosition: bottom
+  $name: Fixed position up and down
+  $description: Where Start sits up and down the screen when Start position is Fixed position. Default is Bottom.
+  $options:
+    - bottom: Bottom
+    - middle: Middle
+    - top: Top
+- edgePadding: 0
+  $name: Edge padding (px)
+  $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Default is 0, flush as in Windows 10.
+  #! $min: 0
+  #! $max: 200
 */
 // ==/WindhawkModSettings==
 
@@ -124,6 +153,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
+#include <uiautomation.h>
 #include <winhttp.h>
 
 #include <algorithm>
@@ -135,6 +165,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <cstdarg>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -170,6 +201,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <winrt/Windows.UI.ViewManagement.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
+#include <winrt/Windows.UI.Xaml.Data.h>
 #include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Input.h>
@@ -211,7 +243,7 @@ constexpr int kMaxColumns = 6;
 // The tile area's inset left of its first group column.
 constexpr double kTileAreaInset = 24;
 // Kept clear between Start and each side of the work area when fitting
-// group columns (CountShownColumns).
+// group columns with Windows' own placement (SideRoom).
 constexpr double kScreenMargin = 12;
 // The side of every app icon bitmap enumerated; an icon drawn larger is
 // fetched again at a bigger size (AppImage).
@@ -321,7 +353,16 @@ struct Settings {
     std::atomic<int> tileGap;
     std::atomic<int> columnGap;
     std::atomic<int> groupGap;
+    std::atomic<int> position;    // a StartPosition
+    std::atomic<int> across;      // a FixedAcross
+    std::atomic<int> upDown;      // a FixedUpDown
+    std::atomic<int> edgePadding; // DIPs
 };
+
+// Values of the Start position settings (ApplyPlacement).
+enum StartPosition { kPosStartButton, kPosWindows, kPosFixed };
+enum FixedAcross { kAcrossLeft, kAcrossCenter, kAcrossRight };
+enum FixedUpDown { kUpDownBottom, kUpDownMiddle, kUpDownTop };
 
 // One appearance choice: its Windhawk setting, also its layout.json key; the
 // names of its values in both, default first; their menu labels; and where
@@ -498,12 +539,16 @@ void FitStart();
 void ShowAllApps(bool show);
 void UpdateBadges();
 HWND FindStartWindow();
+void RunFromWindowThread(HWND hwnd, void (*proc)());
 std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
 void ChooseAppearance(int choice, int value);
 bool SyncGrid();
 void ShowDialog(std::shared_ptr<DialogSpec> const& spec);
 void DimReveal(bool animate);
+void ApplyPlacement();
+void RequestButtonRead();
+double SideRoom();
 
 
 
@@ -8402,8 +8447,8 @@ bool SyncGrid() {
 
 // SHOWN COLUMN COUNTER
 // Counts the group columns to show: g_layout.columns, cut to as many as fit
-// across the work area of the monitor Start is on, beside the rail and the All
-// apps list; logs each new cut.
+// across the work area of the monitor Start is on, beside the rail, the All
+// apps list and what SideRoom keeps clear; logs each new cut.
 int CountShownColumns() {
     int columns = std::clamp(g_layout.columns, 1, kMaxColumns);
     HWND wnd = FindStartWindow();
@@ -8425,7 +8470,7 @@ int CountShownColumns() {
     if (g_slideToken) {
         list = std::max({list, g_slideFrom, g_slideTo});
     }
-    double room = w * 96.0 / dpi - 2 * kScreenMargin - kRailWidth - list -
+    double room = w * 96.0 / dpi - SideRoom() - kRailWidth - list -
                   kTileAreaInset;
     int fit = std::clamp(
         (int)std::floor(room / (g_grid.groupWidth + g_grid.columnGap)), 1,
@@ -9815,14 +9860,17 @@ winrt::event_token g_visibilityToken{};
 
 
 // HIDDEN MARKER
-// Marks Start as hidden by `signal`, so its next activation is an opening, and
-// dims the Reveal lights so it opens dark.
+// Marks Start as hidden by `signal`, so its next activation is an opening,
+// dims the Reveal lights so it opens dark, and asks for the Start buttons.
 void MarkHidden(wchar_t const* signal) {
     g_hiddenBy = signal;
     g_hiddenAt = GetTickCount64();
     g_sawHide = true;
     Log(L"[visibility] hidden, by %s", signal);
     DimReveal(false);
+    // Taskbar buttons come and go while Start is hidden, moving a centered
+    // taskbar's Start button.
+    RequestButtonRead();
 }
 
 
@@ -9844,7 +9892,8 @@ void CALLBACK WatchCloak(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG,
 
 // OPENING WATCHER
 // Watches for Start being hidden, through the shell's cloak and the
-// CoreWindow's visibility; call on the UI thread when injecting.
+// CoreWindow's visibility, and places Start as it shows; call on the UI
+// thread when injecting.
 void WatchOpenings() {
     // System-wide, since the shell may cloak Start from its own process.
     if (!g_cloakHook) {
@@ -9857,7 +9906,11 @@ void WatchOpenings() {
             [](auto&&, wui::Core::VisibilityChangedEventArgs const& e) {
                 if (!e.Visible()) {
                     MarkHidden(L"visibility");
+                    return;
                 }
+                // The shell has moved the window to the opening monitor by now.
+                ApplyPlacement();
+                RequestButtonRead();
             });
     }
     // Not a hide signal, so it leaves the focus timing fallback on.
@@ -9925,6 +9978,581 @@ std::wstring DescribeForeground() {
     swprintf_s(text, L"%s in %s %u", cls,
                pid == GetCurrentProcessId() ? L"Start, pid" : L"pid", pid);
     return text;
+}
+
+
+
+// =============================================================================
+// PLACEMENT
+// =============================================================================
+// Places Start in its CoreWindow, which the shell sizes to the work area of the
+// monitor Start opens on, through Windows' FrameRoot; Remove hands it back.
+
+// One property of one of Windows' own elements that the mod overrides: its
+// name for the log, Windows' latest local value, which RestoreOverrides puts
+// back, and the mod's value, null while Windows' value holds.
+struct Override {
+    DependencyObject el{nullptr};
+    DependencyProperty prop{nullptr};
+    wchar_t const* name = L"";
+    wf::IInspectable windows{nullptr};
+    wf::IInspectable ours{nullptr};
+    int64_t token = 0;
+};
+std::vector<Override> g_overrides;
+// Set while the mod writes an overridden property, so OnOverrideChanged takes
+// only Windows' writes.
+bool g_inPlacement = false;
+// Set while a placement waits on the dispatcher (QueuePlacement).
+bool g_placementQueued = false;
+
+// Where FrameRoot puts Start in its window; `windows` leaves it to Windows.
+struct Placement {
+    bool windows = true;
+    HorizontalAlignment h = HorizontalAlignment::Left;
+    VerticalAlignment v = VerticalAlignment::Bottom;
+    Thickness margin{};
+};
+
+// Start's CoreWindow and its monitor: rects in physical pixels, the window's
+// size in DIPs, and the work area's insets inside the window in DIPs.
+struct StartGeometry {
+    HWND wnd = nullptr;
+    HMONITOR monitor = nullptr;
+    RECT window{}, work{};
+    double scale = 1;  // DIPs per physical pixel
+    double width = 0, height = 0;
+    Thickness inset{};
+};
+
+// Start button rects by monitor in physical pixels, from UI Automation
+// (RunButtonThread), and the event that asks for a new read.
+std::mutex g_buttonMutex;
+std::map<HMONITOR, RECT> g_buttonRects;
+HANDLE g_buttonWake = nullptr;
+std::thread g_buttonThread;
+// CLSID_CUIAutomation, spelled out as MinGW's uuid library may not define it.
+constexpr GUID kClsidCuiAutomation = {
+    0xff48dba4, 0x60ef, 0x4201, {0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e}};
+
+
+// VALUE COMPARER
+// Compares two boxed values of the types placement writes; false for any
+// other type unless both are the same object.
+bool SameValue(wf::IInspectable const& a, wf::IInspectable const& b) {
+    if (a == b) return true;
+    if (!a || !b) return false;
+    if (auto x = a.try_as<wf::IReference<double>>()) {
+        auto y = b.try_as<wf::IReference<double>>();
+        return y && (x.Value() == y.Value() ||
+                     (std::isnan(x.Value()) && std::isnan(y.Value())));
+    }
+    if (auto x = a.try_as<wf::IReference<Thickness>>()) {
+        auto y = b.try_as<wf::IReference<Thickness>>();
+        return y && x.Value() == y.Value();
+    }
+    if (auto x = a.try_as<wf::IReference<HorizontalAlignment>>()) {
+        auto y = b.try_as<wf::IReference<HorizontalAlignment>>();
+        return y && x.Value() == y.Value();
+    }
+    if (auto x = a.try_as<wf::IReference<VerticalAlignment>>()) {
+        auto y = b.try_as<wf::IReference<VerticalAlignment>>();
+        return y && x.Value() == y.Value();
+    }
+    if (auto x = a.try_as<wf::IReference<Visibility>>()) {
+        auto y = b.try_as<wf::IReference<Visibility>>();
+        return y && x.Value() == y.Value();
+    }
+    return false;
+}
+
+
+// OVERRIDE WRITER
+// Writes an override's value to its element: the mod's, else Windows' saved
+// one, cleared when Windows had none and bound again when it was a binding.
+void WriteOverride(Override const& o) {
+    bool was = g_inPlacement;
+    g_inPlacement = true;
+    try {
+        if (o.ours) {
+            o.el.SetValue(o.prop, o.ours);
+        } else if (!o.windows || o.windows == DependencyProperty::UnsetValue()) {
+            o.el.ClearValue(o.prop);
+        } else if (auto be = o.windows.try_as<Data::BindingExpression>()) {
+            if (auto fe = o.el.try_as<FrameworkElement>()) {
+                fe.SetBinding(o.prop, be.ParentBinding());
+            }
+        } else {
+            o.el.SetValue(o.prop, o.windows);
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[place] writing %s failed: %08X", o.name, e.code().value);
+    }
+    g_inPlacement = was;
+}
+
+
+// PLACEMENT QUEUER
+// Queues ApplyPlacement for after the current event, once however often it
+// is asked before then.
+void QueuePlacement() {
+    if (g_placementQueued || !g_dispatcher) {
+        return;
+    }
+    g_placementQueued = true;
+    g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
+        g_placementQueued = false;
+        if (!g_unloading && g_injected) {
+            ApplyPlacement();
+        }
+    });
+}
+
+
+// OVERRIDE CHANGE HANDLER
+// Handles Windows writing an overridden property, as it does when the taskbar
+// alignment, the monitor or the DPI changes: keeps the value to restore,
+// writes the mod's back, and queues a placement.
+void OnOverrideChanged(size_t index) {
+    if (g_inPlacement || g_unloading || index >= g_overrides.size()) {
+        return;
+    }
+    Override& o = g_overrides[index];
+    auto local = o.el.ReadLocalValue(o.prop);
+    // An animation changes the effective value under the mod's local one.
+    if (o.ours && SameValue(local, o.ours)) {
+        return;
+    }
+    o.windows = local;
+    Log(L"[place] Windows wrote %s", o.name);
+    if (o.ours) {
+        WriteOverride(o);
+    }
+    QueuePlacement();
+}
+
+
+// PROPERTY OVERRIDER
+// Overrides `prop` of Windows' element `el` with `value`, or hands it back to
+// Windows' value when null; the first override saves Windows' value and
+// watches for Windows writing it again (OnOverrideChanged).
+void OverrideProperty(DependencyObject const& el, DependencyProperty const& prop,
+                      wchar_t const* name, wf::IInspectable const& value) {
+    size_t i = 0;
+    while (i < g_overrides.size() &&
+           !(g_overrides[i].el == el && g_overrides[i].prop == prop)) {
+        i++;
+    }
+    if (i == g_overrides.size()) {
+        if (!value) {
+            return;
+        }
+        Override o;
+        o.el = el;
+        o.prop = prop;
+        o.name = name;
+        o.windows = el.ReadLocalValue(prop);
+        o.token = el.RegisterPropertyChangedCallback(
+            prop, [i](auto&&, auto&&) { OnOverrideChanged(i); });
+        g_overrides.push_back(std::move(o));
+    }
+    Override& o = g_overrides[i];
+    // Unchanged writes are skipped, as each one would lay Start out again.
+    if (value ? SameValue(o.ours, value) : !o.ours) {
+        return;
+    }
+    o.ours = value;
+    WriteOverride(o);
+}
+
+
+// OVERRIDE RESTORER
+// Restores Windows' latest value of every overridden property and stops
+// watching them, for Remove and for a Start that rebuilt its UI.
+void RestoreOverrides() {
+    for (auto& o : g_overrides) {
+        try {
+            o.el.UnregisterPropertyChangedCallback(o.prop, o.token);
+        } catch (...) {
+        }
+        o.ours = nullptr;
+        WriteOverride(o);
+    }
+    g_overrides.clear();
+}
+
+
+// START GEOMETRY READER
+// Reads where Start's window and its monitor's work area are into `geo`;
+// false while Start has no window.
+bool ReadStartGeometry(StartGeometry& geo) {
+    geo.wnd = FindStartWindow();
+    if (!geo.wnd || !GetWindowRect(geo.wnd, &geo.window)) {
+        return false;
+    }
+    geo.monitor = MonitorFromWindow(geo.wnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{sizeof(info)};
+    if (!GetMonitorInfoW(geo.monitor, &info)) {
+        return false;
+    }
+    geo.work = info.rcWork;
+    UINT dpi = GetDpiForWindow(geo.wnd);
+    geo.scale = 96.0 / (dpi ? dpi : GetDpiForSystem());
+    geo.width = (geo.window.right - geo.window.left) * geo.scale;
+    geo.height = (geo.window.bottom - geo.window.top) * geo.scale;
+    // Zero where the window stops at the work area, as the shell sizes it.
+    auto inset = [&](LONG d) { return std::max<LONG>(0, d) * geo.scale; };
+    geo.inset = {inset(geo.work.left - geo.window.left),
+                 inset(geo.work.top - geo.window.top),
+                 inset(geo.window.right - geo.work.right),
+                 inset(geo.window.bottom - geo.work.bottom)};
+    return true;
+}
+
+
+// START BUTTON LOCATOR
+// Locates the Start button on `monitor`'s taskbar in physical pixels: on the
+// primary taskbar from its hidden Start window, which follows the button as
+// taskbar buttons come and go, elsewhere from the last UI Automation read.
+std::optional<RECT> StartButtonRect(HMONITOR monitor) {
+    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (tray && MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST) == monitor) {
+        HWND start = FindWindowExW(tray, nullptr, L"Start", nullptr);
+        RECT rc;
+        if (start && GetWindowRect(start, &rc) && !IsRectEmpty(&rc)) {
+            return rc;
+        }
+    }
+    std::lock_guard lock(g_buttonMutex);
+    auto it = g_buttonRects.find(monitor);
+    if (it != g_buttonRects.end()) {
+        return it->second;
+    }
+    return std::nullopt;
+}
+
+
+// FRAME WIDTH READER
+// Reads how wide Start is now in DIPs.
+double FrameWidth() {
+    double w = g_root.Width();
+    return std::isnan(w) ? g_root.ActualWidth() : w;
+}
+
+
+// SIDE ROOM MEASURER
+// Measures what the work area's width loses to keeping Start off its edges
+// in DIPs: the edge padding twice, or Windows' own margin with its placement.
+double SideRoom() {
+    return g_settings.position == kPosWindows ? 2 * kScreenMargin
+                                               : 2.0 * g_settings.edgePadding;
+}
+
+
+// PLACEMENT CHOOSER
+// Chooses where FrameRoot puts Start in its window, from the Start position
+// settings and the Start button's rect; Windows' own placement when the
+// setting asks for it or the button cannot be found.
+// With Start button, Start's left edge meets the button's, as in Windows 10,
+// moved left as far as it must to stay on the screen.
+Placement ChoosePlacement() {
+    Placement p;
+    int mode = g_settings.position;
+    StartGeometry geo;
+    if (mode == kPosWindows || !ReadStartGeometry(geo)) {
+        return p;
+    }
+    double pad = g_settings.edgePadding;
+    Thickness m{geo.inset.Left + pad, geo.inset.Top + pad, geo.inset.Right + pad,
+                geo.inset.Bottom + pad};
+    if (mode == kPosFixed) {
+        p.windows = false;
+        int across = g_settings.across, upDown = g_settings.upDown;
+        p.h = across == kAcrossCenter  ? HorizontalAlignment::Center
+              : across == kAcrossRight ? HorizontalAlignment::Right
+                                       : HorizontalAlignment::Left;
+        p.v = upDown == kUpDownMiddle ? VerticalAlignment::Center
+              : upDown == kUpDownTop  ? VerticalAlignment::Top
+                                      : VerticalAlignment::Bottom;
+        p.margin = m;
+        return p;
+    }
+    auto button = StartButtonRect(geo.monitor);
+    if (!button) {
+        static HMONITOR logged = nullptr;
+        if (logged != geo.monitor) {
+            logged = geo.monitor;
+            Log(L"[place] no Start button found on this monitor, using Windows' "
+                L"placement");
+        }
+        return p;
+    }
+    p.windows = false;
+    p.margin = m;
+    LONG cx = (button->left + button->right) / 2;
+    LONG cy = (button->top + button->bottom) / 2;
+    // Clamps an offset into [lo, hi], preferring lo when Start is too big.
+    auto clamp = [](double v, double lo, double hi) {
+        return std::max(lo, std::min(v, hi));
+    };
+    if (cx < geo.work.left || cx >= geo.work.right) {
+        // A taskbar on a side edge: Start beside it, its top at the button's.
+        bool left = cx < geo.work.left;
+        p.h = left ? HorizontalAlignment::Left : HorizontalAlignment::Right;
+        p.v = VerticalAlignment::Top;
+        double y = (button->top - geo.window.top) * geo.scale;
+        double height = g_root.ActualHeight();
+        p.margin.Top = clamp(y, m.Top, geo.height - m.Bottom - height);
+        p.margin.Bottom = 0;
+    } else {
+        // An auto-hidden taskbar overlaps the work area, so the button's
+        // half of the monitor tells which edge it is on.
+        bool top = cy < geo.work.top ||
+                   (cy < geo.work.bottom && cy < (geo.work.top + geo.work.bottom) / 2);
+        p.h = HorizontalAlignment::Left;
+        p.v = top ? VerticalAlignment::Top : VerticalAlignment::Bottom;
+        double x = (button->left - geo.window.left) * geo.scale;
+        p.margin.Left = clamp(x, m.Left, geo.width - m.Right - FrameWidth());
+        p.margin.Right = 0;
+    }
+    return p;
+}
+
+
+// PLACEMENT APPLIER
+// Applies where Start sits in its window (ChoosePlacement) to Windows'
+// FrameRoot, and in every mode lifts FrameRoot's own size limits, so that
+// Start's size is the mod's; call on the UI thread.
+void ApplyPlacement() {
+    if (!g_injected || !g_frameRoot || !g_root || g_unloading) {
+        return;
+    }
+    auto frame = g_frameRoot;
+    double nan = std::numeric_limits<double>::quiet_NaN();
+    double inf = std::numeric_limits<double>::infinity();
+    auto set = [&](DependencyProperty const& prop, wchar_t const* name,
+                   wf::IInspectable const& value) {
+        OverrideProperty(frame, prop, name, value);
+    };
+    using FE = FrameworkElement;
+    set(FE::WidthProperty(), L"FrameRoot.Width", winrt::box_value(nan));
+    set(FE::HeightProperty(), L"FrameRoot.Height", winrt::box_value(nan));
+    set(FE::MinWidthProperty(), L"FrameRoot.MinWidth", winrt::box_value(0.0));
+    set(FE::MinHeightProperty(), L"FrameRoot.MinHeight", winrt::box_value(0.0));
+    set(FE::MaxWidthProperty(), L"FrameRoot.MaxWidth", winrt::box_value(inf));
+    set(FE::MaxHeightProperty(), L"FrameRoot.MaxHeight", winrt::box_value(inf));
+    Placement p = ChoosePlacement();
+    wf::IInspectable none{nullptr};
+    set(FE::HorizontalAlignmentProperty(), L"FrameRoot.HorizontalAlignment",
+        p.windows ? none : winrt::box_value(p.h));
+    set(FE::VerticalAlignmentProperty(), L"FrameRoot.VerticalAlignment",
+        p.windows ? none : winrt::box_value(p.v));
+    set(FE::MarginProperty(), L"FrameRoot.Margin",
+        p.windows ? none : winrt::box_value(p.margin));
+    set(xc::Grid::PaddingProperty(), L"FrameRoot.Padding",
+        p.windows ? none : winrt::box_value(Thickness{}));
+    // Start hangs from the side FrameRoot is anchored to, so a shorter Start
+    // than FrameRoot's other content stays at the anchor.
+    g_root.VerticalAlignment(p.windows || p.v == VerticalAlignment::Bottom
+                                 ? VerticalAlignment::Bottom
+                             : p.v == VerticalAlignment::Top ? VerticalAlignment::Top
+                                                             : VerticalAlignment::Center);
+    static std::wstring logged;
+    wchar_t line[160];
+    if (p.windows) {
+        swprintf_s(line, L"[place] Windows' placement");
+    } else {
+        swprintf_s(line, L"[place] align %d/%d, margin %.0f,%.0f,%.0f,%.0f", (int)p.h,
+                   (int)p.v, p.margin.Left, p.margin.Top, p.margin.Right,
+                   p.margin.Bottom);
+    }
+    if (logged != line) {
+        logged = line;
+        Log(L"%s", line);
+    }
+}
+
+
+// FRAME LOGGER
+// Logs FrameRoot's and AnimationRoot's children and the sizes, margins and
+// alignments Windows gave them, with Start's window and work area, which
+// shows how Windows places its frame.
+void LogFrame(xc::Panel const& frame) {
+    // Describes one element: class#name, visibility, sizes and placement.
+    auto describe = [](FrameworkElement const& fe) {
+        auto m = fe.Margin();
+        Thickness pad{};
+        if (auto grid = fe.try_as<xc::Grid>()) pad = grid.Padding();
+        wchar_t s[480];
+        swprintf_s(s,
+                   L"%s#%s %s, size %.0fx%.0f, min %.0fx%.0f, max %.0fx%.0f, "
+                   L"actual %.0fx%.0f, align %d/%d, margin %.0f,%.0f,%.0f,%.0f, "
+                   L"padding %.0f,%.0f,%.0f,%.0f",
+                   winrt::get_class_name(fe).c_str(), fe.Name().c_str(),
+                   fe.Visibility() == Visibility::Visible ? L"visible" : L"collapsed",
+                   fe.Width(), fe.Height(), fe.MinWidth(), fe.MinHeight(),
+                   fe.MaxWidth(), fe.MaxHeight(), fe.ActualWidth(),
+                   fe.ActualHeight(), (int)fe.HorizontalAlignment(),
+                   (int)fe.VerticalAlignment(), m.Left, m.Top, m.Right, m.Bottom,
+                   pad.Left, pad.Top, pad.Right, pad.Bottom);
+        return std::wstring(s);
+    };
+    try {
+        Log(L"[frame] %s", describe(frame).c_str());
+        for (auto const& child : frame.Children()) {
+            auto fe = child.try_as<FrameworkElement>();
+            if (!fe) continue;
+            Log(L"[frame]   %s", describe(fe).c_str());
+            auto panel = fe.try_as<xc::Panel>();
+            if (!panel || fe.Name() != L"AnimationRoot") continue;
+            for (auto const& inner : panel.Children()) {
+                if (auto ife = inner.try_as<FrameworkElement>()) {
+                    Log(L"[frame]     %s", describe(ife).c_str());
+                }
+            }
+        }
+        StartGeometry geo;
+        auto content = Window::Current().Content().try_as<FrameworkElement>();
+        if (ReadStartGeometry(geo) && content) {
+            Log(L"[frame] window %ld,%ld %ldx%ld, work area %ld,%ld %ldx%ld, "
+                L"%.0f%%, content %.0fx%.0f DIPs",
+                geo.window.left, geo.window.top, geo.window.right - geo.window.left,
+                geo.window.bottom - geo.window.top, geo.work.left, geo.work.top,
+                geo.work.right - geo.work.left, geo.work.bottom - geo.work.top,
+                100 / geo.scale, content.ActualWidth(), content.ActualHeight());
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[frame] logging failed: %08X", e.code().value);
+    }
+}
+
+
+
+// =============================================================================
+// START BUTTON
+// =============================================================================
+// Reads where each taskbar's Start button is through UI Automation, on a
+// thread of its own, for ChoosePlacement.
+
+
+// BUTTON READ REQUESTER
+// Requests a new read of the Start buttons (RunButtonThread).
+void RequestButtonRead() {
+    if (g_buttonWake) {
+        SetEvent(g_buttonWake);
+    }
+}
+
+
+// START BUTTON READER
+// Reads the Start button's rect on `taskbar` through UI Automation, nothing
+// when the button is missing or out of view, as on a hidden taskbar.
+std::optional<RECT> ReadStartButton(IUIAutomation* uia, HWND taskbar) {
+    winrt::com_ptr<IUIAutomationElement> bar, button;
+    if (FAILED(uia->ElementFromHandle(taskbar, bar.put())) || !bar) {
+        return std::nullopt;
+    }
+    VARIANT id{};
+    id.vt = VT_BSTR;
+    id.bstrVal = SysAllocString(L"StartButton");
+    winrt::com_ptr<IUIAutomationCondition> condition;
+    HRESULT hr = uia->CreatePropertyCondition(UIA_AutomationIdPropertyId, id,
+                                              condition.put());
+    VariantClear(&id);
+    RECT rc;
+    if (FAILED(hr) ||
+        FAILED(bar->FindFirst(TreeScope_Descendants, condition.get(), button.put())) ||
+        !button || FAILED(button->get_CurrentBoundingRectangle(&rc)) ||
+        IsRectEmpty(&rc)) {
+        return std::nullopt;
+    }
+    return rc;
+}
+
+
+// TASKBAR FINDER
+// Finds every taskbar window, the primary one and one per other monitor.
+std::vector<HWND> FindTaskbars() {
+    std::vector<HWND> bars;
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            WCHAR cls[32];
+            if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
+                (wcscmp(cls, L"Shell_TrayWnd") == 0 ||
+                 wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0)) {
+                ((std::vector<HWND>*)lp)->push_back(hwnd);
+            }
+            return TRUE;
+        },
+        (LPARAM)&bars);
+    return bars;
+}
+
+
+// THE BUTTON THREAD
+// Runs until the mod unloads: on each request, and once more a second later
+// for a taskbar still settling after an app launched, reads every taskbar's
+// Start button, and places Start again when one moved.
+// UI Automation calls into explorer and can take hundreds of ms, which is why
+// this is not done on Start's UI thread as Start opens.
+void RunButtonThread() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    winrt::com_ptr<IUIAutomation> uia;
+    HRESULT hr = CoCreateInstance(kClsidCuiAutomation, nullptr, CLSCTX_INPROC_SERVER,
+                                  __uuidof(IUIAutomation), uia.put_void());
+    if (FAILED(hr)) {
+        Log(L"[button] UI Automation unavailable: %08X", hr);
+    }
+    bool again = false;
+    while (!g_unloading) {
+        DWORD r = WaitForSingleObject(g_buttonWake, again ? 1000 : INFINITE);
+        if (g_unloading) {
+            break;
+        }
+        again = r == WAIT_OBJECT_0;
+        std::map<HMONITOR, RECT> rects;
+        for (HWND bar : FindTaskbars()) {
+            std::optional<RECT> rc;
+            try {
+                if (uia) rc = ReadStartButton(uia.get(), bar);
+            } catch (...) {
+            }
+            if (rc) rects[MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST)] = *rc;
+        }
+        bool changed = false;
+        {
+            std::lock_guard lock(g_buttonMutex);
+            changed = rects.size() != g_buttonRects.size() ||
+                      !std::equal(rects.begin(), rects.end(), g_buttonRects.begin(),
+                                  [](auto const& a, auto const& b) {
+                                      return a.first == b.first &&
+                                             EqualRect(&a.second, &b.second);
+                                  });
+            g_buttonRects = rects;
+        }
+        if (!changed) {
+            continue;
+        }
+        for (auto const& [monitor, rc] : rects) {
+            Log(L"[button] monitor %p: Start button at %ld,%ld %ldx%ld", monitor,
+                rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+        }
+        // Compared once per change, to show whether the hidden window that
+        // StartButtonRect prefers on the primary taskbar keeps up.
+        if (HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+            HWND start = FindWindowExW(tray, nullptr, L"Start", nullptr);
+            RECT rc{};
+            if (start && GetWindowRect(start, &rc)) {
+                Log(L"[button] primary taskbar's Start window at %ld,%ld %ldx%ld",
+                    rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+            }
+        }
+        if (HWND wnd = FindStartWindow(); wnd && !g_unloading) {
+            RunFromWindowThread(wnd, ApplyPlacement);
+        }
+    }
+    uia = nullptr;
+    CoUninitialize();
 }
 
 
@@ -10046,6 +10674,8 @@ void Inject() {
         }
 
         g_dispatcher = Window::Current().Dispatcher();
+        // Left on the tree of a Start that rebuilt its UI.
+        RestoreOverrides();
         g_hidden.clear();
         for (auto const& child : frame.Children()) {
             g_hidden.emplace_back(child, child.Visibility());
@@ -10068,6 +10698,11 @@ void Inject() {
             wf::Size size = e.NewSize();
             if (g_frameClip) g_frameClip.Size({size.Width, size.Height});
             if (g_backdropClip) g_backdropClip.Size({size.Width, size.Height});
+            // Start button placement keeps a wider Start on the screen, once
+            // any slide has settled.
+            if (!g_slideToken && g_settings.position == kPosStartButton) {
+                QueuePlacement();
+            }
         });
 
         for (double w : {kRailWidth, kListWidth}) {
@@ -10107,6 +10742,9 @@ void Inject() {
         g_frameRoot = frame;
         g_injected = true;
         g_uiThread = GetCurrentThreadId();
+        LogFrame(frame);
+        ApplyPlacement();
+        RequestButtonRead();
 
         g_flipTimer = DispatcherTimer();
         g_flipTimer.Interval(std::chrono::seconds(1));
@@ -10165,13 +10803,14 @@ void Inject() {
             });
 
         // Start's window resizes when it moves to a monitor of another size or
-        // DPI, which can change how many group columns fit.
+        // DPI, which moves Start and can change how many group columns fit.
         g_windowSizeToken = Window::Current().SizeChanged([](auto&&, auto&&) {
             if (g_unloading || !g_dispatcher) {
                 return;
             }
             g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
                 if (!g_unloading && g_injected) {
+                    ApplyPlacement();
                     RefitColumns();
                 }
             });
@@ -10191,7 +10830,8 @@ void Inject() {
 
 
 // THE REMOVER
-// Removes the mod's UI and restores Start's own children.
+// Removes the mod's UI and restores Start's own children and the properties
+// placement overrode.
 void Remove() {
     Log(L"[remove] on thread %u, UI %s", GetCurrentThreadId(),
         g_injected ? L"injected" : L"not injected");
@@ -10214,6 +10854,7 @@ void Remove() {
         }
     } catch (...) {
     }
+    RestoreOverrides();
     if (g_flipTimer) {
         g_flipTimer.Stop();
         g_flipTimer = nullptr;
@@ -10401,6 +11042,22 @@ void LoadSettings() {
     PCWSTR across = Wh_GetStringSetting(L"mediumTilesAcross");
     g_settings.groupCells = wcscmp(across, L"4") == 0 ? 8 : 6;
     Wh_FreeStringSetting(across);
+    // Indexes a string setting's value among `names`, the default first, so a
+    // missing or unknown value reads 0.
+    auto option = [](wchar_t const* name, std::initializer_list<wchar_t const*> names) {
+        PCWSTR value = Wh_GetStringSetting(name);
+        int index = 0;
+        for (int i = 0; i < (int)names.size(); i++) {
+            if (wcscmp(value, names.begin()[i]) == 0) index = i;
+        }
+        Wh_FreeStringSetting(value);
+        return index;
+    };
+    g_settings.position = option(L"startPosition", {L"startButton", L"windows", L"fixed"});
+    g_settings.across = option(L"horizontalPosition", {L"left", L"center", L"right"});
+    g_settings.upDown = option(L"verticalPosition", {L"bottom", L"middle", L"top"});
+    // 0 is both the default and what a missing value reads.
+    g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
     Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
         L"%ds, %d toasts, entrance %s, theme %s, tiles %s, background %s, %d "
         L"cells a group, %dpx tiles %dpx apart, columns %dpx apart, groups "
@@ -10415,14 +11072,17 @@ void LoadSettings() {
         g_settings.groupCells.load(), g_settings.tileSize.load(),
         g_settings.tileGap.load(), g_settings.columnGap.load(),
         g_settings.groupGap.load());
+    Log(L"[settings] position %d (across %d, up and down %d), edge padding %dpx",
+        g_settings.position.load(), g_settings.across.load(),
+        g_settings.upDown.load(), g_settings.edgePadding.load());
 }
 
 
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: re-themes for a new theme,
 // tile style or background, redraws the tiles for those, a new column count,
-// tile grid or toast count, and pulls each live tile's next flip within the
-// new interval.
+// tile grid or toast count, pulls each live tile's next flip within the new
+// interval, and places Start again (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
@@ -10445,6 +11105,10 @@ void ApplySettings() {
     for (auto const& flip : g_flips) {
         flip->next = (std::min)(flip->next, now + FlipDelay());
     }
+    // Cheap and idempotent, so applied whatever changed.
+    RequestButtonRead();
+    ApplyPlacement();
+    RefitColumns();
 }
 
 
@@ -10560,8 +11224,8 @@ void RunWorker() {
 
 // THE MOD INITIALIZER
 // Initializes the mod: pins its DLL, loads the settings, then starts the
-// worker (RunWorker), the jump thread (RunJumpThread) and the media session
-// watcher (WatchMedia).
+// worker (RunWorker), the button thread (RunButtonThread), the jump thread
+// (RunJumpThread) and the media session watcher (WatchMedia).
 BOOL Wh_ModInit() {
     // A pinned DLL that Windhawk loads again keeps its globals from the unload.
     g_unloading = false;
@@ -10586,7 +11250,11 @@ BOOL Wh_ModInit() {
         g_jumpCache.clear();
         g_thumbIds.clear();
     }
+    if (!g_buttonWake) {
+        g_buttonWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
     g_worker = std::thread(RunWorker);
+    g_buttonThread = std::thread(RunButtonThread);
     g_jumpThread = std::thread(RunJumpThread);
     g_mediaThread = std::thread(WatchMedia);
     return TRUE;
@@ -10594,14 +11262,15 @@ BOOL Wh_ModInit() {
 
 
 // THE MOD UNINITIALIZER
-// Uninitializes the mod: stops the worker and the media session watcher,
-// and restores Start.
+// Uninitializes the mod: stops the worker, the button thread and the media
+// session watcher, and restores Start.
 void Wh_ModUninit() {
     Log(L"[uninit] %s", WH_MOD_VERSION);
     g_unloading = true;
     if (g_workerWake) {
         SetEvent(g_workerWake);
     }
+    RequestButtonRead();
     {
         // Under the lock, so the jump thread cannot miss the wake-up.
         std::lock_guard lock(g_jumpMutex);
@@ -10609,6 +11278,9 @@ void Wh_ModUninit() {
     g_jumpCv.notify_all();
     if (g_worker.joinable()) {
         g_worker.join();
+    }
+    if (g_buttonThread.joinable()) {
+        g_buttonThread.join();
     }
     if (g_mediaThread.joinable()) {
         g_mediaThread.join();
