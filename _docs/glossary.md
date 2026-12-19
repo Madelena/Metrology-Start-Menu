@@ -10,12 +10,13 @@ Terms marked *(planned, #n)* describe something that does not exist yet; the iss
 | Term | Meaning |
 | --- | --- |
 | **Start** | The whole Start menu window the mod draws, inside Windows' `StartMenuExperienceHost.exe`. |
-| **Window frame** | Start's outer edge. Its corners are square in Metro style and rounded in Fluent style *(planned, #6)*. |
+| **Window frame** | Start's outer edge. Its corners are square in Metro style and rounded in Fluent style. |
 | **Window padding** | The space between the window frame and Start's content. |
-| **Backdrop** | The material behind everything: Acrylic today; Mica or a flat color *(planned, #6)*. |
+| **Backdrop** | The material behind everything, set by the Background setting or the tile area menu: **Acrylic** (the blurred desktop behind Start), **Mica** (the blurred wallpaper, Windows 11 only; acrylic where Windows lacks it) or **Flat color** (no blur). |
 | **Tint** | The color layer over the backdrop that follows the theme. |
-| **Theme** | Light or dark. Today it follows Windows' app mode; choosing Automatic, Light or Dark is *(planned, #21)*. |
-| **Style** | The overall look: **Metro** (accent-filled tiles, square corners) or **Fluent** (surface-filled tiles, rounded corners) *(planned, #6)*. |
+| **Theme** | Light or dark, set by the Theme setting or the tile area menu: **Automatic** follows Windows' app mode; **Light** and **Dark** stay put when Windows' mode changes, though accent changes still apply. |
+| **Tile style** | The overall look, set by the Tile style setting or the tile area menu: **Metro** (accent-filled tiles with white text, square corners) or **Fluent** (surface-filled tiles with text in the theme's color, rounded corners on tiles and the window frame). |
+| **Surface color** | A Fluent tile's fill: translucent white, faint in the dark theme and strong in the light one. Live faces show it too; a face with a background image keeps white text. |
 | **Entrance animation** | Each group column rises and fades in, staggered left to right. It plays when Start opens after being out of focus for more than 1s. |
 | **Full screen mode** | Start covering the screen above the taskbar *(planned, #20)*. |
 
@@ -84,7 +85,7 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Flip** | The slide from one face to the next, every 6 to 10s. |
 | **Peek** | A tile face that slides partly aside to reveal an image underneath. |
 | **Badge** | The count or glyph in a tile's corner, from the app's badge notification. |
-| **Hover highlight** | The change to a tile under the pointer. Today a grey overlay replaces the fill; a lighter fill with a Reveal glow is *(planned, #26)*. |
+| **Hover highlight** | The change to a tile under the pointer. Today a grey overlay replaces a Metro tile's fill, and a stronger surface color a Fluent tile's; a lighter fill with a Reveal glow is *(planned, #26)*. |
 | **Reveal** | Windows 10's Fluent glow that lights tile borders near the cursor *(planned, #26)*. |
 | **Tilt** | The 3D lean a tile gives under the pointer when pressed. |
 
@@ -97,7 +98,7 @@ All are right-click menus, also called context menus.
 | --- | --- | --- |
 | **Tile menu** | a tile | Resize, Turn live tile on/off, Unpin from Start |
 | **App menu** | an app row | Pin to Start |
-| **Tile area menu** | empty tile area | 1 to 4 columns, Add RSS feed tile |
+| **Tile area menu** | empty tile area | 1 to 4 columns, Theme, Tile style and Background submenus, Add RSS feed tile |
 | **Account menu** | Account button (left click) | Lock, Sign out |
 | **Power menu** | Power button (left click) | Sleep, Shut down, Restart |
 
@@ -124,7 +125,7 @@ All are right-click menus, also called context menus.
 
 | Term | Meaning |
 | --- | --- |
-| **Layout** | The groups, their tiles, the column count and whether the All apps list shows, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Layout** | The groups, their tiles, the column count, whether the All apps list shows, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
 | **Seeding** | Building a first layout when none exists. Today from a fixed list of apps; from Windows' Pinned list *(planned, #11)*. |
 | **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
 | **Mod log** | `%TEMP%\metrology-start-menu.log`. |

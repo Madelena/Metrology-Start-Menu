@@ -60,6 +60,26 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $options:
     - "on": "On"
     - "off": "Off"
+- theme: automatic
+  $name: Theme
+  $description: Light or dark. Automatic follows Windows' app mode. A choice made in the tile area menu holds until this value next changes.
+  $options:
+    - automatic: Automatic
+    - light: Light
+    - dark: Dark
+- tileStyle: metro
+  $name: Tile style
+  $description: Metro fills tiles with the accent color and keeps corners square. Fluent fills them with the theme's surface color and rounds the corners of tiles and the window frame. A choice made in the tile area menu holds until this value next changes.
+  $options:
+    - metro: Metro
+    - fluent: Fluent
+- background: acrylic
+  $name: Background
+  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. A choice made in the tile area menu holds until this value next changes.
+  $options:
+    - acrylic: Acrylic
+    - mica: Mica
+    - flat: Flat color
 */
 // ==/WindhawkModSettings==
 
@@ -131,6 +151,7 @@ namespace xi = winrt::Windows::UI::Xaml::Input;
 namespace dt = winrt::Windows::ApplicationModel::DataTransfer;
 namespace wx = winrt::Windows::Data::Xml::Dom;
 namespace xa = winrt::Windows::UI::Xaml::Media::Animation;
+namespace wc = winrt::Windows::UI::Composition;
 
 
 
@@ -178,10 +199,26 @@ struct Group {
     std::vector<Tile> tiles;
 };
 
+// Values of the appearance choices, each indexing its ChoiceSpec's names.
+enum ThemeChoice { kAutomatic, kLight, kDark };
+enum TileStyle { kMetro, kFluent };
+enum Backdrop { kAcrylic, kMica, kFlat };
+
+// An appearance value in effect, set by a tile area menu choice or by its
+// Windhawk setting, and the setting value last seen, -1 for never; see
+// ReconcileAppearance.
+struct Choice {
+    int value = 0;
+    int seen = -1;
+};
+
 struct Layout {
     int columns = 2;
     int columnsSetting = 0;  // columnCount last seen; see ReconcileColumns
     bool allApps = true;     // All apps list shown; see ShowAllApps
+    Choice theme;
+    Choice tileStyle;
+    Choice background;
     std::vector<Group> groups;
 };
 
@@ -194,6 +231,30 @@ struct Settings {
     std::atomic<int> flipSec;
     std::atomic<int> toasts;
     std::atomic<bool> entrance;
+    std::atomic<int> theme;
+    std::atomic<int> tileStyle;
+    std::atomic<int> background;
+};
+
+// One appearance choice: its Windhawk setting, also its layout.json key; the
+// names of its values in both, default first; their menu labels; and where
+// it lives in Layout and Settings.
+struct ChoiceSpec {
+    wchar_t const* key;
+    wchar_t const* menu;
+    std::array<wchar_t const*, 3> names;
+    std::array<wchar_t const*, 3> labels;
+    Choice Layout::*field;
+    std::atomic<int> Settings::*setting;
+};
+const ChoiceSpec kChoices[] = {
+    {L"theme", L"Theme", {L"automatic", L"light", L"dark"},
+     {L"Automatic", L"Light", L"Dark"}, &Layout::theme, &Settings::theme},
+    {L"tileStyle", L"Tile style", {L"metro", L"fluent", nullptr},
+     {L"Metro", L"Fluent", nullptr}, &Layout::tileStyle, &Settings::tileStyle},
+    {L"background", L"Background", {L"acrylic", L"mica", L"flat"},
+     {L"Acrylic", L"Mica", L"Flat color"}, &Layout::background,
+     &Settings::background},
 };
 
 // What is being dragged; the DataPackage carries text only to satisfy XAML,
@@ -240,9 +301,20 @@ std::vector<std::pair<UIElement, Visibility>> g_hidden;
 xc::Panel g_frameRoot{nullptr};
 wui::Core::CoreDispatcher g_dispatcher{nullptr};
 bool g_dark = true;
-// Tint drawn over the composition blur in RenderBackdrop; null when the
-// composition blur failed and the root fell back to XAML acrylic.
+// Tint drawn over the composition backdrop (BuildBackdrop); null when the
+// composition backdrop failed and the root fell back to XAML acrylic.
 xc::Grid g_tintLayer{nullptr};
+// The composition backdrop under g_tintLayer: its XAML host, its sprite, and
+// the Backdrop the sprite was last asked to show, -1 before the first, and
+// shows, which differs when Mica fell back to acrylic.
+xc::Grid g_blurHost{nullptr};
+wc::SpriteVisual g_backdropSprite{nullptr};
+int g_backdropAsked = -1;
+int g_backdropShown = kAcrylic;
+// Rounded clips of the window frame in Fluent style, on g_root's visual and
+// on g_backdropSprite, resized with g_root; null in Metro style.
+wc::CompositionRoundedRectangleGeometry g_frameClip{nullptr};
+wc::CompositionRoundedRectangleGeometry g_backdropClip{nullptr};
 wui::ViewManagement::UISettings g_uiSettings{nullptr};
 winrt::event_token g_colorToken{};
 winrt::event_token g_activatedToken{};
@@ -274,6 +346,7 @@ void UpdateBadges();
 HWND FindStartWindow();
 std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
+void ChooseAppearance(int choice, int value);
 
 
 
@@ -490,6 +563,15 @@ void SaveLayout() {
                        wj::JsonValue::CreateNumberValue(g_layout.columnsSetting));
     root.SetNamedValue(L"allApps",
                        wj::JsonValue::CreateBooleanValue(g_layout.allApps));
+    for (auto const& spec : kChoices) {
+        Choice const& c = g_layout.*spec.field;
+        root.SetNamedValue(spec.key,
+                           wj::JsonValue::CreateStringValue(spec.names[c.value]));
+        if (c.seen >= 0) {
+            root.SetNamedValue(std::wstring(spec.key) + L"Setting",
+                               wj::JsonValue::CreateStringValue(spec.names[c.seen]));
+        }
+    }
     wj::JsonArray jgroups;
     for (auto const& g : groups) {
         wj::JsonObject jg;
@@ -541,10 +623,41 @@ bool ReconcileColumns() {
 }
 
 
+// APPEARANCE RECONCILER
+// Reconciles g_layout's theme, tile style and background with their Windhawk
+// settings, each of which wins only when it changed since last seen; returns
+// true when any value or last-seen setting changed.
+// Unlike ReconcileColumns, a never-seen setting wins, since layouts saved
+// before these settings existed hold no menu choice to keep.
+bool ReconcileAppearance() {
+    bool changed = false;
+    for (auto const& spec : kChoices) {
+        Choice& c = g_layout.*spec.field;
+        int setting = g_settings.*spec.setting;
+        if (c.seen != setting) {
+            c.value = c.seen = setting;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+
+// CHOICE INDEXER
+// Indexes a value's name among `spec`'s names, returning `fallback` for an
+// unknown or empty name.
+int ChoiceIndex(ChoiceSpec const& spec, std::wstring_view name, int fallback) {
+    for (int i = 0; i < (int)spec.names.size(); i++) {
+        if (spec.names[i] && name == spec.names[i]) return i;
+    }
+    return fallback;
+}
+
+
 // LAYOUT LOADER
 // Loads the layout file into g_layout, reconciling its column count and
-// giving cells to tiles saved without them; false when there is none or it
-// does not parse.
+// appearance, and giving cells to tiles saved without them; false when there
+// is none or it does not parse.
 bool LoadLayout() {
     HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_READ, FILE_SHARE_READ,
                            nullptr, OPEN_EXISTING, 0, nullptr);
@@ -566,6 +679,14 @@ bool LoadLayout() {
         (int)root.GetNamedNumber(L"columns", 2), 1, 4);
     layout.columnsSetting = (int)root.GetNamedNumber(L"columnsSetting", 0);
     layout.allApps = root.GetNamedBoolean(L"allApps", true);
+    // Missing in layouts saved before these choices, so never seen, and
+    // ReconcileAppearance gives them the settings, defaults unless changed.
+    for (auto const& spec : kChoices) {
+        Choice& c = layout.*spec.field;
+        c.value = ChoiceIndex(spec, root.GetNamedString(spec.key, L""), 0);
+        c.seen = ChoiceIndex(
+            spec, root.GetNamedString(std::wstring(spec.key) + L"Setting", L""), -1);
+    }
     bool unplaced = false;
     for (auto const& gv : root.GetNamedArray(L"groups", wj::JsonArray())) {
         auto jg = gv.GetObject();
@@ -588,6 +709,7 @@ bool LoadLayout() {
     g_layout = std::move(layout);
     g_layoutLoaded = true;
     bool save = ReconcileColumns();
+    save |= ReconcileAppearance();
     if (unplaced) {
         Log(L"[layout] gave cells to tiles saved without them");
         save = true;
@@ -621,10 +743,14 @@ void SeedLayout() {
     for (size_t i = 0; g.tiles.size() < 6 && i < g_apps.size(); i++) {
         g.tiles.push_back({g_apps[i].id, 1, true});
     }
-    // Keeps a hamburger click made before the first layout existed.
-    bool allApps = g_layout.allApps;
-    g_layout = Layout{};
-    g_layout.allApps = allApps;
+    // Keeps a hamburger click and the appearance on screen, which came from
+    // Inject or a menu choice before the first layout existed.
+    Layout seeded;
+    seeded.allApps = g_layout.allApps;
+    seeded.theme = g_layout.theme;
+    seeded.tileStyle = g_layout.tileStyle;
+    seeded.background = g_layout.background;
+    g_layout = std::move(seeded);
     g_layout.columns = g_layout.columnsSetting = g_settings.columns;
     g_layout.groups.push_back(std::move(g));
     g_layoutLoaded = true;
@@ -1935,11 +2061,14 @@ xm::SolidColorBrush HoverBrush() {
 
 
 // HOVER HIGHLIGHTER
-// Highlights an element's background while the pointer is over it.
-void AddHover(xc::Panel const& el, xm::Brush const& normal) {
+// Highlights an element's background while the pointer is over it, with
+// `hover`, or HoverBrush when none is given.
+void AddHover(xc::Panel const& el, xm::Brush const& normal,
+              xm::Brush const& hover = nullptr) {
     el.Background(normal);
-    el.PointerEntered([](wf::IInspectable const& s, xi::PointerRoutedEventArgs const&) {
-        s.as<xc::Panel>().Background(HoverBrush());
+    el.PointerEntered([hover](wf::IInspectable const& s,
+                              xi::PointerRoutedEventArgs const&) {
+        s.as<xc::Panel>().Background(hover ? hover : HoverBrush());
     });
     el.PointerExited([normal](wf::IInspectable const& s,
                               xi::PointerRoutedEventArgs const&) {
@@ -1986,6 +2115,51 @@ void AddTilt(xc::Grid const& el) {
     el.PointerExited(reset);
     el.PointerCaptureLost(reset);
     el.PointerCanceled(reset);
+}
+
+
+// Corner radii in Fluent style, Windows 11's control and window values.
+constexpr float kTileRadius = 4;
+constexpr float kFrameRadius = 8;
+
+
+// CORNER ROUNDER
+// Rounds a composition visual's corners by clipping it to a `size` rounded
+// rectangle, returning the geometry to resize later; radius 0 removes the
+// clip and returns null.
+// On an element's visual it clips the children too, which CornerRadius,
+// rounding only the element's own background and border, does not.
+wc::CompositionRoundedRectangleGeometry RoundCorners(wc::Visual const& visual,
+                                                     float radius,
+                                                     wf::Size size) {
+    if (radius <= 0) {
+        visual.Clip(nullptr);
+        return nullptr;
+    }
+    auto compositor = visual.Compositor();
+    auto geometry = compositor.CreateRoundedRectangleGeometry();
+    geometry.CornerRadius({radius, radius});
+    geometry.Size({size.Width, size.Height});
+    visual.Clip(compositor.CreateGeometricClip(geometry));
+    return geometry;
+}
+
+
+// TILE BRUSH MAKER
+// Makes a tile's fill and hover brushes for the tile style and theme: the
+// accent with HoverBrush in Metro, the theme's surface color in Fluent.
+std::pair<xm::Brush, xm::Brush> TileBrushes() {
+    if (g_layout.tileStyle.value == kFluent) {
+        // Translucent, so the backdrop shows through as it does around tiles.
+        if (g_dark) {
+            return {Brush(0x1F, 0xFF, 0xFF, 0xFF), Brush(0x33, 0xFF, 0xFF, 0xFF)};
+        }
+        return {Brush(0xB3, 0xFF, 0xFF, 0xFF), Brush(0xFF, 0xFF, 0xFF, 0xFF)};
+    }
+    auto accent = wui::ViewManagement::UISettings().GetColorValue(
+        wui::ViewManagement::UIColorType::AccentDark1);
+    accent.A = 0xE6;
+    return {xm::SolidColorBrush(accent), nullptr};
 }
 
 
@@ -2881,6 +3055,21 @@ void ShowAllApps(bool show) {
 // UI side of live tiles: builds the faces a tile flips between, and the timer
 // that flips them with Windows 10's slide-up animation.
 
+// One tile's badge and the branding rows and unbranded content that must stay
+// clear of it, kept so a badge can change in place while the faces stay up.
+struct TileChrome : std::enable_shared_from_this<TileChrome> {
+    std::wstring id, name;
+    int size = 1;
+    bool live = false;
+    winrt::weak_ref<xc::Grid> root;
+    winrt::weak_ref<FrameworkElement> shown;  // the face on screen (MatchBadge)
+    FrameworkElement badge{nullptr};
+    std::wstring badgeValue;
+    double badgeWidth = 0;
+    std::vector<xc::Grid> rows;
+    std::vector<xc::StackPanel> unbranded;  // content of branding="none" faces
+};
+
 // One live tile's faces, shared with its tap handler so a feed tile opens the
 // headline on screen.
 struct FlipState {
@@ -2896,20 +3085,7 @@ struct FlipState {
     ULONGLONG flippedAt = 0;     // tick when sb began, to spot a frozen slide
     xa::Storyboard sb{nullptr};  // the last flip's slide, stopped by the next
     winrt::event_token slid{};   // sb's Completed handler
-};
-
-// One tile's badge and the branding rows and unbranded content that must stay
-// clear of it, kept so a badge can change in place while the faces stay up.
-struct TileChrome {
-    std::wstring id, name;
-    int size = 1;
-    bool live = false;
-    winrt::weak_ref<xc::Grid> root;
-    FrameworkElement badge{nullptr};
-    std::wstring badgeValue;
-    double badgeWidth = 0;
-    std::vector<xc::Grid> rows;
-    std::vector<xc::StackPanel> unbranded;  // content of branding="none" faces
+    std::weak_ptr<TileChrome> chrome;  // whose badge follows the faces
 };
 
 LiveSnapshot g_live;
@@ -3237,10 +3413,23 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
 }
 
 
+// BADGE MATCHER
+// Matches a tile's badge to the theme of the face on screen, so a Fluent
+// tile's badge turns white with the text over a darkened image.
+void MatchBadge(TileChrome& chrome) {
+    if (!chrome.badge) {
+        return;
+    }
+    auto face = chrome.shown.get();
+    chrome.badge.RequestedTheme(face ? face.RequestedTheme() : ElementTheme::Default);
+}
+
+
 // FACE FRAME MAKER
 // Makes an empty face of the tile's size, with an optional background image
-// darkened by `overlay` percent once it loads, and a branding row along the
-// bottom whose app logo `logoSrc` may overlay (AddBranding).
+// darkened by `overlay` percent under white text once it loads, and a
+// branding row along the bottom whose app logo `logoSrc` may overlay
+// (AddBranding).
 xc::Grid FaceFrame(std::wstring const& background, int overlay,
                    TileChrome& chrome, bool name, bool logo,
                    std::wstring const& logoSrc = {}, bool logoCircle = false) {
@@ -3254,10 +3443,17 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
         shade.Visibility(Visibility::Collapsed);
         face.Children().Append(shade);
         g_held.push_back(shade);
+        g_held.push_back(face);
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
             auto opened = bitmap.ImageOpened(
-                [weak = winrt::make_weak(shade)](auto&&, auto&&) {
+                [weak = winrt::make_weak(shade),
+                 weakFace = winrt::make_weak(face),
+                 weakChrome = chrome.weak_from_this()](auto&&, auto&&) {
                     if (auto s = weak.get()) s.Visibility(Visibility::Visible);
+                    // White text on the darkened image, also on a Fluent
+                    // tile in the light theme.
+                    if (auto f = weakFace.get()) f.RequestedTheme(ElementTheme::Dark);
+                    if (auto c = weakChrome.lock()) MatchBadge(*c);
                 });
             g_imageRevokes.push_back(
                 [bitmap, opened] { bitmap.ImageOpened(opened); });
@@ -3464,6 +3660,7 @@ void SetBadge(std::shared_ptr<TileChrome> const& chrome) {
             ReserveBadgeRoom(*c, e.NewSize().Width);
         }
     });
+    MatchBadge(*chrome);
     root.Children().Append(chrome->badge);
 }
 
@@ -3499,6 +3696,10 @@ void Flip(std::shared_ptr<FlipState> const& flip) {
     }
     auto old = flip->faces[prev];
     auto now = flip->faces[flip->current];
+    if (auto c = flip->chrome.lock()) {
+        c->shown = winrt::make_weak(now);
+        MatchBadge(*c);
+    }
 
     xa::Storyboard sb;
     auto slide = [&](FrameworkElement const& el, double from, double to) {
@@ -3633,6 +3834,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
     xm::RectangleGeometry clip;
     clip.Rect({0, 0, (float)w, (float)h});
     host.Clip(clip);
+    chrome->shown = winrt::make_weak(faces.empty() ? iconFace : faces[0]);
     if (faces.empty()) {
         host.Children().Append(iconFace);
     } else {
@@ -3649,6 +3851,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         flip->faces = std::move(faces);
         flip->links = std::move(links);
         flip->name = chrome->name;
+        flip->chrome = chrome;
         flip->height = h;
         flip->next = GetTickCount64() + 2000 + rand() % 6000;
         g_flips.push_back(flip);
@@ -4036,26 +4239,38 @@ Tile* TileAt(int gi, int ti, std::wstring const& id) {
 
 
 // TILE BUILDER
-// Builds one tile at its cell on the group canvas: accent fill, icon, label,
-// tap to launch, drag to move, and the tile menu on right-click.
+// Builds one tile at its cell on the group canvas: the tile style's fill and
+// corners (TileBrushes), icon, label, tap to launch, drag to move, and the
+// tile menu on right-click.
 xc::Grid BuildTile(int gi, int ti) {
     Tile const& tile = g_layout.groups[gi].tiles[ti];
-    auto accent = wui::ViewManagement::UISettings().GetColorValue(
-        wui::ViewManagement::UIColorType::AccentDark1);
 
     xc::Grid t;
     t.Margin(ThicknessHelper::FromUniformLength(2));
-    t.Width(kSpanCols[tile.size] * kCell - 4);
-    t.Height(kSpanRows[tile.size] * kCell - 4);
+    double w = kSpanCols[tile.size] * kCell - 4;
+    double h = kSpanRows[tile.size] * kCell - 4;
+    t.Width(w);
+    t.Height(h);
     xc::Canvas::SetLeft(t, tile.col * kCell);
     xc::Canvas::SetTop(t, tile.row * kCell);
     // Moved by PreviewDrop during a drag.
     t.RenderTransform(xm::TranslateTransform());
-    // Tiles keep white text on the accent fill in both themes, as in Windows 10.
-    t.RequestedTheme(ElementTheme::Dark);
-    accent.A = 0xE6;
-    xm::SolidColorBrush fill(accent);
-    AddHover(t, fill);
+    if (g_layout.tileStyle.value == kFluent) {
+        // Rounds the fill, while the clip rounds the faces and images on it.
+        t.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
+        try {
+            RoundCorners(Hosting::ElementCompositionPreview::GetElementVisual(t),
+                         kTileRadius, {(float)w, (float)h});
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[theme] rounding a tile failed: %08X", e.code().value);
+        }
+    } else {
+        // Tiles keep white text on the accent fill in both themes, as in
+        // Windows 10; a Fluent tile's text follows the theme like its fill.
+        t.RequestedTheme(ElementTheme::Dark);
+    }
+    auto [fill, hover] = TileBrushes();
+    AddHover(t, fill, hover);
     AddTilt(t);
 
     bool isFeed = tile.id.starts_with(L"rss:");
@@ -4408,6 +4623,9 @@ UIElement BuildGroup(int gi) {
     xc::Border slot;
     slot.BorderThickness(ThicknessHelper::FromUniformLength(2));
     slot.BorderBrush(g_dark ? Brush(0xB3, 0xFF, 0xFF, 0xFF) : Brush(0x99, 0, 0, 0));
+    if (g_layout.tileStyle.value == kFluent) {
+        slot.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
+    }
     slot.IsHitTestVisible(false);
     slot.Visibility(Visibility::Collapsed);
     xc::Canvas::SetZIndex(slot, 1);
@@ -4604,7 +4822,8 @@ xc::Grid BuildFeedBar() {
 
 // TILE AREA BUILDER
 // Builds the feed bar over the scrolling tile area, whose right-click menu
-// sets the number of group columns and adds feed tiles.
+// sets the number of group columns, the theme, tile style and background, and
+// adds feed tiles.
 UIElement BuildTileArea() {
     xc::Grid area;
     xc::RowDefinition barRow;
@@ -4627,21 +4846,44 @@ UIElement BuildTileArea() {
     xc::Grid::SetRow(scroll, 1);
     area.Children().Append(scroll);
 
+    // Refilled on opening, so each submenu checks the choice now in effect.
+    auto fillMenu = [](xc::MenuFlyout const& menu) {
+        menu.Items().Clear();
+        for (int n = 1; n <= 4; n++) {
+            menu.Items().Append(MenuItem(
+                (std::to_wstring(n) + (n == 1 ? L" column" : L" columns")).c_str(),
+                [n] {
+                    g_layout.columns = n;
+                    Commit();
+                }));
+        }
+        menu.Items().Append(xc::MenuFlyoutSeparator());
+        for (int ci = 0; ci < (int)std::size(kChoices); ci++) {
+            auto const& spec = kChoices[ci];
+            xc::MenuFlyoutSubItem sub;
+            sub.Text(spec.menu);
+            for (int v = 0; v < (int)spec.labels.size() && spec.labels[v]; v++) {
+                xc::ToggleMenuFlyoutItem item;
+                item.Text(spec.labels[v]);
+                item.IsChecked((g_layout.*spec.field).value == v);
+                item.Click([ci, v](auto&&, auto&&) { ChooseAppearance(ci, v); });
+                sub.Items().Append(item);
+            }
+            menu.Items().Append(sub);
+        }
+        menu.Items().Append(xc::MenuFlyoutSeparator());
+        menu.Items().Append(MenuItem(L"Add RSS feed tile...", [] {
+            if (!g_feedBar) return;
+            g_feedBar.Visibility(Visibility::Visible);
+            g_feedBar.Children().GetAt(0).as<xc::TextBox>().Focus(
+                FocusState::Programmatic);
+        }));
+    };
     xc::MenuFlyout menu;
-    for (int n = 1; n <= 4; n++) {
-        menu.Items().Append(MenuItem(
-            (std::to_wstring(n) + (n == 1 ? L" column" : L" columns")).c_str(),
-            [n] {
-                g_layout.columns = n;
-                Commit();
-            }));
-    }
-    menu.Items().Append(xc::MenuFlyoutSeparator());
-    menu.Items().Append(MenuItem(L"Add RSS feed tile...", [] {
-        if (!g_feedBar) return;
-        g_feedBar.Visibility(Visibility::Visible);
-        g_feedBar.Children().GetAt(0).as<xc::TextBox>().Focus(FocusState::Programmatic);
-    }));
+    fillMenu(menu);
+    menu.Opening([fillMenu](wf::IInspectable const& sender, auto&&) {
+        fillMenu(sender.as<xc::MenuFlyout>());
+    });
     scroll.ContextFlyout(menu);
     RenderTiles();
     return area;
@@ -4652,27 +4894,93 @@ UIElement BuildTileArea() {
 // =============================================================================
 // THEME AND MOTION
 // =============================================================================
-// Follows the Windows light or dark mode and accent colour, and plays the tile
-// entrance when Start opens.
+// Applies the theme, tile style and background, follows Windows' accent and,
+// in Automatic, its app mode, and plays the tile entrance when Start opens.
 
 
 // DARK MODE DETECTOR
-// Detects whether Windows apps use dark mode, from the app background colour.
+// Detects whether Start is dark: the theme choice, or in Automatic whether
+// Windows apps use dark mode, from the app background colour.
 bool IsDarkMode() {
+    if (g_layout.theme.value != kAutomatic) {
+        return g_layout.theme.value == kDark;
+    }
     auto bg = wui::ViewManagement::UISettings().GetColorValue(
         wui::ViewManagement::UIColorType::Background);
     return bg.R < 128;
 }
 
 
+// BACKDROP DROPPER
+// Drops the composition backdrop from g_root and nulls its globals, so
+// ApplyTheme falls back to XAML acrylic.
+void DropBackdrop() {
+    uint32_t index = 0;
+    for (xc::Grid layer : {g_tintLayer, g_blurHost}) {
+        if (layer && g_root && g_root.Children().IndexOf(layer, index)) {
+            g_root.Children().RemoveAt(index);
+        }
+    }
+    g_tintLayer = nullptr;
+    g_blurHost = nullptr;
+    g_backdropSprite = nullptr;
+    g_backdropClip = nullptr;
+    g_backdropAsked = -1;
+}
+
+
+// BACKDROP SWITCHER
+// Switches the backdrop sprite to show `kind`, returning the Backdrop it
+// shows: acrylic where Windows lacks Mica's blurred wallpaper brush.
+// On failure it drops the composition backdrop (DropBackdrop) and returns
+// what ApplyTheme's XAML fallback shows.
+int SwitchBackdrop(int kind) {
+    if (kind == g_backdropAsked) {
+        return g_backdropShown;
+    }
+    try {
+        auto compositor = g_backdropSprite.Compositor();
+        wc::CompositionBrush brush{nullptr};
+        int shown = kind;
+        if (kind == kMica) {
+            // Windows 11 only; older builds lack the interface.
+            if (auto wallpaper = compositor.try_as<
+                    wc::ICompositorWithBlurredWallpaperBackdropBrush>()) {
+                brush = wallpaper.TryCreateBlurredWallpaperBackdropBrush();
+            }
+            if (!brush) {
+                Log(L"[backdrop] Mica unavailable, using acrylic");
+                shown = kAcrylic;
+            }
+        }
+        if (shown == kAcrylic) {
+            brush = compositor.CreateHostBackdropBrush();
+        }
+        // Flat needs no brush, and a collapsed host costs DWM no blur.
+        g_backdropSprite.Brush(brush);
+        g_blurHost.Visibility(shown == kFlat ? Visibility::Collapsed
+                                             : Visibility::Visible);
+        g_backdropAsked = kind;
+        g_backdropShown = shown;
+        Log(L"[backdrop] showing %s", kChoices[2].names[shown]);
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[backdrop] switching to %s failed, using XAML acrylic: %08X",
+            kChoices[2].names[kind], e.code().value);
+        DropBackdrop();
+        g_backdropShown = kind == kFlat ? kFlat : kAcrylic;
+    }
+    return g_backdropShown;
+}
+
+
 // BACKDROP BUILDER
-// Builds the blurred background as a composition host-backdrop visual under a
-// tint layer, both spanning g_root's columns; leaves g_tintLayer null on
-// failure so ApplyTheme falls back to XAML acrylic.
+// Builds the backdrop as a composition visual under a tint layer, both
+// spanning g_root's columns, and fills it with the chosen Backdrop; leaves
+// g_tintLayer null on failure so ApplyTheme falls back to XAML acrylic.
 // XAML's AcrylicBrush turns solid whenever Start loses focus, which darkened
 // Start on every launch and drag; the composition brush has no such policy.
 void BuildBackdrop() {
-    g_tintLayer = nullptr;
+    DropBackdrop();
     try {
         int span = (int)g_root.ColumnDefinitions().Size();
         xc::Grid blurHost;
@@ -4680,7 +4988,6 @@ void BuildBackdrop() {
         auto compositor =
             Hosting::ElementCompositionPreview::GetElementVisual(blurHost).Compositor();
         auto sprite = compositor.CreateSpriteVisual();
-        sprite.Brush(compositor.CreateHostBackdropBrush());
         Hosting::ElementCompositionPreview::SetElementChildVisual(blurHost, sprite);
         blurHost.SizeChanged([sprite](auto&&, SizeChangedEventArgs const& e) {
             auto size = e.NewSize();
@@ -4689,29 +4996,78 @@ void BuildBackdrop() {
 
         xc::Grid tint;
         xc::Grid::SetColumnSpan(tint, span);
+        // Set before appending, so a failure from here on is dropped whole.
+        g_tintLayer = tint;
+        g_blurHost = blurHost;
+        g_backdropSprite = sprite;
         g_root.Children().Append(blurHost);
         g_root.Children().Append(tint);
-        g_tintLayer = tint;
+        // Makes the first brush here, as a failing one drops the backdrop.
+        SwitchBackdrop(g_layout.background.value);
     } catch (winrt::hresult_error const& e) {
-        Log(L"[backdrop] composition blur failed, using acrylic: %08X",
+        Log(L"[backdrop] composition backdrop failed, using acrylic: %08X",
             e.code().value);
+        DropBackdrop();
+    }
+}
+
+
+// FRAME ROUNDER
+// Rounds the window frame's corners in Fluent style and squares them in
+// Metro: g_root's background, the tint, and clips on g_root's and the
+// backdrop sprite's visuals, which also clip content at the corners.
+void RoundFrame() {
+    float radius = g_layout.tileStyle.value == kFluent ? kFrameRadius : 0;
+    auto corners = CornerRadiusHelper::FromUniformRadius(radius);
+    g_root.CornerRadius(corners);
+    if (g_tintLayer) {
+        g_tintLayer.CornerRadius(corners);
+    }
+    wf::Size size{(float)g_root.ActualWidth(), (float)g_root.ActualHeight()};
+    try {
+        // Metro never asks for the root's visual, so it renders as before.
+        if (radius > 0 || g_frameClip) {
+            g_frameClip = RoundCorners(
+                Hosting::ElementCompositionPreview::GetElementVisual(g_root),
+                radius, size);
+        }
+        if (g_backdropSprite) {
+            g_backdropClip = RoundCorners(g_backdropSprite, radius, size);
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[theme] rounding the frame failed: %08X", e.code().value);
     }
 }
 
 
 // THEME APPLIER
-// Applies the current mode to the root: XAML theme and acrylic tint.
+// Applies the theme, background and frame corners to the root: XAML theme,
+// backdrop and its tint, or XAML acrylic when the composition backdrop failed.
 void ApplyTheme() {
     g_dark = IsDarkMode();
     if (!g_root) {
         return;
     }
-    auto tint = g_dark ? wui::ColorHelper::FromArgb(0xFF, 0x1F, 0x1F, 0x1F)
-                       : wui::ColorHelper::FromArgb(0xFF, 0xE6, 0xE6, 0xE6);
+    int asked = g_layout.background.value;
+    int shown = g_tintLayer ? SwitchBackdrop(asked)
+                            : asked == kFlat ? kFlat : kAcrylic;
+    // Mica's base colours are Windows 11's, the others Windows 10's Start.
+    auto tint = shown == kMica
+                    ? (g_dark ? wui::ColorHelper::FromArgb(0xFF, 0x20, 0x20, 0x20)
+                              : wui::ColorHelper::FromArgb(0xFF, 0xF3, 0xF3, 0xF3))
+                    : (g_dark ? wui::ColorHelper::FromArgb(0xFF, 0x1F, 0x1F, 0x1F)
+                              : wui::ColorHelper::FromArgb(0xFF, 0xE6, 0xE6, 0xE6));
     g_root.RequestedTheme(g_dark ? ElementTheme::Dark : ElementTheme::Light);
     if (g_tintLayer) {
-        tint.A = g_dark ? 0xBF : 0x99;
+        // Flat keeps its tint opaque, as nothing shows through it.
+        if (shown == kMica) {
+            tint.A = g_dark ? 0xCC : 0x80;
+        } else if (shown == kAcrylic) {
+            tint.A = g_dark ? 0xBF : 0x99;
+        }
         g_tintLayer.Background(xm::SolidColorBrush(tint));
+    } else if (shown == kFlat) {
+        g_root.Background(xm::SolidColorBrush(tint));
     } else {
         xm::AcrylicBrush acrylic;
         acrylic.BackgroundSource(xm::AcrylicBackgroundSource::HostBackdrop);
@@ -4720,6 +5076,7 @@ void ApplyTheme() {
         acrylic.FallbackColor(tint);
         g_root.Background(acrylic);
     }
+    RoundFrame();
     if (g_jumpOverlay) {
         g_jumpOverlay.Background(g_dark ? Brush(0xF0, 0x1F, 0x1F, 0x1F)
                                         : Brush(0xF0, 0xE6, 0xE6, 0xE6));
@@ -4727,16 +5084,56 @@ void ApplyTheme() {
 }
 
 
+// TILE REDRAWER
+// Redraws the tiles once the current event finishes or, during a drag, once
+// the drag ends.
+void RedrawTiles() {
+    if (g_dragActive) {
+        g_renderPending = true;
+    } else {
+        ScheduleRender();
+    }
+}
+
+
+// APPEARANCE APPLIER
+// Applies a theme, tile style or background change at once, without
+// restarting Start: re-themes the root and redraws the tiles.
+void ApplyAppearance() {
+    Log(L"[theme] theme %s, tiles %s, background %s",
+        kChoices[0].names[g_layout.theme.value],
+        kChoices[1].names[g_layout.tileStyle.value],
+        kChoices[2].names[g_layout.background.value]);
+    ApplyTheme();
+    RedrawTiles();
+}
+
+
+// APPEARANCE CHOOSER
+// Chooses value `value` of kChoices[`choice`] from the tile area menu, saves
+// it, and applies it; it holds until its Windhawk setting next changes.
+void ChooseAppearance(int choice, int value) {
+    (g_layout.*kChoices[choice].field).value = value;
+    if (g_layoutLoaded) {
+        SaveLayout();
+    }
+    ApplyAppearance();
+}
+
+
 // THEME CHANGE HANDLER
-// Re-themes and redraws when the mode or accent changes; UISettings raises
-// this off the UI thread, so it hops onto Start's dispatcher.
+// Re-themes and redraws when Windows' mode or accent changes; UISettings
+// raises this off the UI thread, so it hops onto Start's dispatcher.
+// With Light or Dark chosen, IsDarkMode ignores the mode, so only the accent,
+// which Metro tiles read when drawn, changes anything.
 void OnColorValuesChanged() {
     if (auto d = g_dispatcher) {
         d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
             if (!g_unloading && g_injected) {
+                // App rows are drag sources holding no theme colour (HoverBrush
+                // reads g_dark per hover), so they are left alone.
                 ApplyTheme();
-                RenderAppList();
-                RenderTiles();
+                RedrawTiles();
             }
         });
     }
@@ -5004,12 +5401,22 @@ void Inject() {
             child.Visibility(Visibility::Collapsed);
         }
         LoadLayout();
+        // With no layout yet, the appearance comes from the settings alone.
+        if (!g_layoutLoaded) {
+            ReconcileAppearance();
+        }
 
         g_root = xc::Grid();
         g_root.Name(kRootName);
         g_root.Height(kStartHeight);
         g_root.HorizontalAlignment(HorizontalAlignment::Left);
         g_root.VerticalAlignment(VerticalAlignment::Bottom);
+        // The width follows the column count, so Fluent's frame clips follow.
+        g_root.SizeChanged([](auto&&, SizeChangedEventArgs const& e) {
+            wf::Size size = e.NewSize();
+            if (g_frameClip) g_frameClip.Size({size.Width, size.Height});
+            if (g_backdropClip) g_backdropClip.Size({size.Width, size.Height});
+        });
 
         for (double w : {kRailWidth, kListWidth}) {
             xc::ColumnDefinition cd;
@@ -5155,6 +5562,11 @@ void Remove() {
     g_tintLayer = nullptr;
     g_appColumn = nullptr;
     g_hamburger = nullptr;
+    g_blurHost = nullptr;
+    g_backdropSprite = nullptr;
+    g_backdropAsked = -1;
+    g_frameClip = nullptr;
+    g_backdropClip = nullptr;
     g_appList = nullptr;
     g_appScroll = nullptr;
     g_jumpOverlay = nullptr;
@@ -5261,33 +5673,44 @@ void LoadSettings() {
     PCWSTR entrance = Wh_GetStringSetting(L"entrance");
     g_settings.entrance = wcscmp(entrance, L"off") != 0;
     Wh_FreeStringSetting(entrance);
+    // A missing or unknown value reads as its first, default, name.
+    for (auto const& spec : kChoices) {
+        PCWSTR value = Wh_GetStringSetting(spec.key);
+        g_settings.*spec.setting = ChoiceIndex(spec, value, 0);
+        Wh_FreeStringSetting(value);
+    }
     Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
-        L"%ds, %d toasts, entrance %s",
+        L"%ds, %d toasts, entrance %s, theme %s, tiles %s, background %s",
         g_settings.columns.load(), g_settings.feedRefreshMin.load(),
         g_settings.pollSec.load(), g_settings.flipSec.load(),
         g_settings.toasts.load(),
-        g_settings.entrance ? L"on" : L"off");
+        g_settings.entrance ? L"on" : L"off",
+        kChoices[0].names[g_settings.theme.load()],
+        kChoices[1].names[g_settings.tileStyle.load()],
+        kChoices[2].names[g_settings.background.load()]);
 }
 
 
 // SETTINGS APPLIER
-// Applies reloaded settings on Start's UI thread: redraws the tiles for a new
-// column count and pulls each live tile's next flip within the new interval.
+// Applies reloaded settings on Start's UI thread: re-themes for a new theme,
+// tile style or background, redraws the tiles for those, a new column count
+// or toast count, and pulls each live tile's next flip within the new interval.
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
         return;
     }
     // Must stay idempotent: two live RunFromWindowThread hooks both run this.
-    if (g_layoutLoaded && ReconcileColumns()) {
-        Commit();
-    } else if (g_settings.toasts != g_toastsRendered) {
+    bool look = ReconcileAppearance();
+    bool columns = g_layoutLoaded && ReconcileColumns();
+    if ((look || columns) && g_layoutLoaded) {
+        SaveLayout();
+    }
+    if (look) {
+        ApplyAppearance();
+    } else if (columns || g_settings.toasts != g_toastsRendered) {
         // Faces are built only when the tiles render.
-        if (g_dragActive) {
-            g_renderPending = true;
-        } else {
-            ScheduleRender();
-        }
+        RedrawTiles();
     }
     ULONGLONG now = GetTickCount64();
     for (auto const& flip : g_flips) {
