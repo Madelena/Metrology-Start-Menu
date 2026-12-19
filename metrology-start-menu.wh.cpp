@@ -999,9 +999,9 @@ bool ReconcileColumns() {
 
 
 // APPEARANCE RECONCILER
-// Reconciles g_layout's theme, tile style and background with their Windhawk
-// settings, each of which wins only when it changed since last seen; returns
-// true when any value or last-seen setting changed.
+// Reconciles g_layout's theme, tile style, background and full screen mode
+// with their Windhawk settings, each of which wins only when it changed since
+// last seen; returns true when any value or last-seen setting changed.
 // Unlike ReconcileColumns, a never-seen setting wins, since layouts saved
 // before these settings existed hold no menu choice to keep.
 bool ReconcileAppearance() {
@@ -11914,9 +11914,9 @@ void LoadSettings() {
 
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: re-themes for a new theme,
-// tile style or background, redraws the tiles for those, a new column count,
-// tile grid or toast count, pulls each live tile's next flip within the new
-// interval, and places Start again (ApplyPlacement).
+// tile style, background or full screen mode, redraws the tiles for those, a
+// new column count, tile grid or toast count, pulls each live tile's next flip
+// within the new interval, and places Start again (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
