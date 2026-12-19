@@ -4470,8 +4470,9 @@ int TileSources(Tile const& tile) {
 
 
 // RECENT TOAST FINDER
-// Finds up to recentToasts newest toasts, newest first, under an app's own id
-// and its package family's non-app ids, such as Phone Link's per-feature ids.
+// Finds up to recentToasts newest toasts, newest first, under an app's own id,
+// its package family's non-app ids, such as Phone Link's per-feature ids, and,
+// for a web app, the ids a browser files its site's toasts under.
 std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
     std::vector<LiveToast const*> found;
     auto take = [&](AppLive const& live) {
