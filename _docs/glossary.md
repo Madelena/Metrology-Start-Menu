@@ -63,7 +63,8 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Drop slot** | The outlined empty square that marks where a dragged tile or app row would land, while the dragged tile stays home, dimmed. |
 | **Spare rows** | Two empty cell rows that open below a group after a 1s hover there during a tile drag, so a tile can land below the group's last row. |
 | **Insert bar** | The line that marks where a dragged group would land: in the gap above a group, or below a column's last group. |
-| **Cell** | The grid unit inside a group: 52px, holding a 48px Small tile. A group is 6 cells wide; 8 cells is *(planned, #19)*. |
+| **Cell** | The grid unit inside a group: a Small tile plus the gap between tiles, 52px by default (a 48px tile and a 4px gap). A group is 6 or 8 cells wide, 3 or 4 Medium tiles across. All of these are Windhawk settings. |
+| **Gap strip** | The empty strip below each group, as tall as the gap between groups setting (24px by default). During a drag it is part of the group's drop target, and its dwell opens the spare rows. |
 | **Feed bar** | The inline bar where an RSS or Atom URL is typed to add an RSS tile. |
 
 
@@ -116,6 +117,7 @@ All are right-click menus, also called context menus.
 | **Drag** | Press on a tile, an app row or a drag handle and move 12px or more; a shorter move counts as a click. |
 | **Drop** | Release a drag:<br>- on a tile, to put the dragged tile there<br>- on the new group zone, to start a group<br>- on another group, or the gap above it, to move a group in front of it<br>- below a column's last group, to move a group to the end of that column |
 | **Reorder** | Change the order of tiles in a group, or of groups in a group column, by dragging. |
+| **Reflow** | What changing tiles per group (6 or 8 cells) does to every group: its tiles pack into the new width in reading order, Small tiles that share a 2x2 block moving together. |
 | **Rename group** | Edit a group name in place. |
 | **Show or hide All apps** | Toggle the All apps list with the hamburger button. The choice is saved in the layout. |
 | **Commit** | Save the layout and redraw the tile area. During a drag, the redraw waits until the drag ends. |
@@ -125,7 +127,7 @@ All are right-click menus, also called context menus.
 
 | Term | Meaning |
 | --- | --- |
-| **Layout** | The groups, their tiles, the column count, whether the All apps list shows, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Layout** | The groups, their tiles, the column count, the cells across a group, whether the All apps list shows, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
 | **Seeding** | Building a first layout when none exists. Today from a fixed list of apps; from Windows' Pinned list *(planned, #11)*. |
 | **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
 | **Mod log** | `%TEMP%\metrology-start-menu.log`. |
