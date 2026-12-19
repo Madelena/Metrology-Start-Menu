@@ -22,6 +22,8 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   place.
 - Tile sizes, live tiles, group columns and RSS tiles are changed from the
   right-click menus in Start.
+- Group columns, the refresh, poll and flip intervals, recent toasts and the
+  entrance animation are also on this mod's Settings tab.
 */
 // ==/WindhawkModReadme==
 
@@ -29,7 +31,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 /*
 - columnCount: 2
   $name: Group columns
-  $description: Number of group columns in the tile area, 1 to 4. A choice made in the tile area menu holds until this value next changes.
+  $description: Number of group columns in the tile area, 1 to 4. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start.
   #! $min: 1
   #! $max: 4
 - feedRefreshMinutes: 15
@@ -2855,9 +2857,9 @@ void FitStart() {
 }
 
 
-// ALL APPS TOGGLER
-// Shows or hides the All apps list and saves the choice in the layout; the
-// hamburger button calls it, and so will Windows' Start settings (#7).
+// ALL APPS SHOWER
+// Shows or hides the All apps list as `show` says and saves the choice in the
+// layout; the hamburger button calls it, and so will Start settings (#7).
 void ShowAllApps(bool show) {
     if (g_layout.allApps == show) {
         return;
