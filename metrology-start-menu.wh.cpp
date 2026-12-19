@@ -2191,7 +2191,11 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
         snap->feeds[url] = std::move(feed);
     }
 
-    std::string signature = winrt::to_string(LiveFingerprint(*snap, true));
+    // Parse times publish too, for FeedStatus, but stay out of LiveFingerprint
+    // so ApplyPendingLive takes them as a badge-only change, with no redraw.
+    std::wstring sig = LiveFingerprint(*snap, true);
+    for (auto const& [url, f] : snap->feeds) sig += std::to_wstring(f.parsed) + L";";
+    std::string signature = winrt::to_string(sig);
     last = *snap;
     if (signature == lastSignature) {
         return;
