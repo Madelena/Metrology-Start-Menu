@@ -10496,7 +10496,7 @@ wf::Size FullScreenSize() {
 // Fits Start's height to the layout's, clamped to `max` or what the monitor
 // holds (MaxStartHeight), without saving the clamp, so one height serves
 // every monitor, or in full screen mode its size to FullScreenSize; sets
-// g_height, g_root and the All apps list's clip.
+// g_height, g_root, the All apps list's clip and the mobile device panel.
 void FitHeight(double max = 0) {
     if (!g_root) {
         return;
@@ -10521,15 +10521,15 @@ void FitHeight(double max = 0) {
     if (g_appClip) {
         g_appClip.Rect({0, 0, (float)g_listWidth, (float)height});
     }
+    // The panel is as tall as Start, mid-resize too.
+    PlaceCompanion();
 }
 
 
 // PLACEMENT CHOOSER
 // Chooses where FrameRoot puts Start in its window, from full screen mode,
-// the Start position settings and the Start button's rect; Windows' own
-// placement when the setting asks for it or the button cannot be found.
-// With Start button, Start's left edge meets the button's, as in Windows 10,
-// moved left as far as it must to stay on the screen.
+// the Start position settings, the Start button's rect and a resize under way,
+// or Windows' own placement when asked for or the button cannot be found.
 Placement ChoosePlacement() {
     Placement p;
     int mode = g_settings.position;
@@ -11002,6 +11002,9 @@ constexpr double kCompanionWidth = 356;
 xc::Grid g_animationRoot{nullptr};
 FrameworkElement g_companion{nullptr};
 xc::Primitives::ToggleButton g_companionToggle{nullptr};
+// The panel's drop shadow, whose visibility follows the panel's
+// (SyncCompanionShadow); null when Start has none.
+FrameworkElement g_companionShadow{nullptr};
 // The Visibility callbacks on the panel and the toggle, and the panel's
 // SizeChanged handler.
 int64_t g_companionToken = 0;
@@ -11132,46 +11135,104 @@ void ToggleCompanion() {
 }
 
 
-// COMPANION FINDER
-// Finds the panel and its toggle in AnimationRoot `root` and hides every
-// other child of it into g_hidden, so only the panel and its shadow show;
-// false, hiding nothing, when the panel is missing.
-bool FindCompanion(xc::Grid const& root) {
-    FrameworkElement panel{nullptr};
-    for (auto const& child : root.Children()) {
+// NAMED CHILD FINDER
+// Finds the child of `panel` named `name`, or null.
+FrameworkElement FindNamedChild(xc::Panel const& panel, wchar_t const* name) {
+    for (auto const& child : panel.Children()) {
         auto fe = child.try_as<FrameworkElement>();
-        if (fe && fe.Name() == L"RightCompanionContainerGrid") panel = fe;
+        if (fe && fe.Name() == name) return fe;
     }
-    if (!panel) {
-        Log(L"[companion] no RightCompanionContainerGrid, hiding AnimationRoot");
-        return false;
-    }
-    // Breadth first, before MainMenu collapses, bounded as Start's tree is big.
-    xc::Primitives::ToggleButton toggle{nullptr};
+    return nullptr;
+}
+
+
+// COMPANION TOGGLE FINDER
+// Finds the ShowHideCompanion toggle under `root` breadth first, bounded as
+// Start's tree is big, or null while its template is not applied.
+xc::Primitives::ToggleButton FindCompanionToggle(DependencyObject const& root) {
     std::vector<DependencyObject> queue{root};
-    for (size_t i = 0; i < queue.size() && i < 4000 && !toggle; i++) {
+    for (size_t i = 0; i < queue.size() && i < 4000; i++) {
         auto fe = queue[i].try_as<FrameworkElement>();
         if (fe && fe.Name() == L"ShowHideCompanion") {
-            toggle = fe.try_as<xc::Primitives::ToggleButton>();
+            if (auto toggle = fe.try_as<xc::Primitives::ToggleButton>()) return toggle;
         }
         int n = xm::VisualTreeHelper::GetChildrenCount(queue[i]);
         for (int c = 0; c < n; c++) {
             queue.push_back(xm::VisualTreeHelper::GetChild(queue[i], c));
         }
     }
-    for (auto const& child : root.Children()) {
+    return nullptr;
+}
+
+
+// COMPANION SIBLING HIDER
+// Hides into g_hidden every child of AnimationRoot but the panel and its
+// shadow that it does not hold yet, so a child Windows adds later stays hidden.
+void HideCompanionSiblings() {
+    for (auto const& child : g_animationRoot.Children()) {
         auto fe = child.try_as<FrameworkElement>();
         std::wstring name = fe ? std::wstring(fe.Name()) : L"";
         if (name == L"RightCompanionContainerGrid" ||
-            name == L"RightCompanionDropShadow") {
+            name == L"RightCompanionDropShadow" ||
+            std::any_of(g_hidden.begin(), g_hidden.end(),
+                        [&](auto const& h) { return h.first == child; })) {
             continue;
+        }
+        // Only a child added after FindCompanion, as LogFrame lists the rest.
+        if (g_companion) {
+            Log(L"[companion] hiding %s#%s", winrt::get_class_name(child).c_str(),
+                name.c_str());
         }
         g_hidden.emplace_back(child, child.Visibility());
         child.Visibility(Visibility::Collapsed);
     }
+}
+
+
+// COMPANION TOGGLE WATCHER
+// Watches g_companionToggle's visibility, which the mobile device button
+// follows (UpdateCompanionButton).
+void WatchCompanionToggle() {
+    if (!g_companionToggle || g_toggleToken) {
+        return;
+    }
+    g_toggleToken = g_companionToggle.RegisterPropertyChangedCallback(
+        UIElement::VisibilityProperty(), [](auto&&, auto&&) {
+            if (!g_unloading) UpdateCompanionButton();
+        });
+}
+
+
+// COMPANION SHADOW SYNCER
+// Syncs the panel's drop shadow with the panel: collapsed while the panel is
+// hidden, else left to Windows, so it never shows alone.
+void SyncCompanionShadow() {
+    if (!g_companionShadow || !g_companion) {
+        return;
+    }
+    bool shown = g_companion.Visibility() == Visibility::Visible;
+    OverrideProperty(g_companionShadow, UIElement::VisibilityProperty(),
+                     L"RightCompanionDropShadow.Visibility",
+                     shown ? nullptr : winrt::box_value(Visibility::Collapsed));
+}
+
+
+// COMPANION FINDER
+// Finds the panel and its toggle in AnimationRoot `root` and hides every
+// other child of it into g_hidden, so only the panel and its shadow show;
+// false, hiding nothing, when the panel is missing.
+bool FindCompanion(xc::Grid const& root) {
+    auto panel = FindNamedChild(root, L"RightCompanionContainerGrid");
+    if (!panel) {
+        Log(L"[companion] no RightCompanionContainerGrid, hiding AnimationRoot");
+        return false;
+    }
+    // Before MainMenu collapses with the other children.
+    g_companionToggle = FindCompanionToggle(root);
     g_animationRoot = root;
+    HideCompanionSiblings();
     g_companion = panel;
-    g_companionToggle = toggle;
+    g_companionShadow = FindNamedChild(root, L"RightCompanionDropShadow");
     int column = xc::Grid::GetColumn(panel);
     auto columns = root.ColumnDefinitions();
     // A collapsed MainMenu still leaves a fixed column's width before the panel.
@@ -11188,24 +11249,70 @@ bool FindCompanion(xc::Grid const& root) {
             Log(L"[companion] panel %s", g_companion.Visibility() == Visibility::Visible
                                              ? L"shown"
                                              : L"hidden");
+            SyncCompanionShadow();
             UpdateCompanionButton();
             QueueCompanionRefit();
         });
     g_companionSizeToken = panel.SizeChanged([](auto&&, auto&&) {
         if (!g_unloading) QueueCompanionRefit();
     });
-    if (toggle) {
-        g_toggleToken = toggle.RegisterPropertyChangedCallback(
-            UIElement::VisibilityProperty(), [](auto&&, auto&&) {
-                if (!g_unloading) UpdateCompanionButton();
-            });
-    }
-    Log(L"[companion] panel %s in column %d of %u, %.0fx%.0f; toggle %s",
+    WatchCompanionToggle();
+    SyncCompanionShadow();
+    auto toggle = g_companionToggle;
+    Log(L"[companion] panel %s in column %d of %u, %.0fx%.0f; shadow %s; toggle %s",
         panel.Visibility() == Visibility::Visible ? L"visible" : L"collapsed", column,
         columns.Size(), panel.ActualWidth(), panel.ActualHeight(),
+        g_companionShadow ? L"found" : L"not found",
         toggle ? (toggle.Visibility() == Visibility::Visible ? L"visible" : L"collapsed")
                : L"not found");
     return true;
+}
+
+
+// COMPANION REFRESHER
+// Finishes on each opening what FindCompanion could not at Inject: takes up a
+// panel or toggle that has appeared since, and hides AnimationRoot children
+// that Windows added.
+void RefreshCompanion() {
+    if (!g_frameRoot || g_unloading) {
+        return;
+    }
+    try {
+        if (g_companion) {
+            if (!g_companionToggle) {
+                g_companionToggle = FindCompanionToggle(g_animationRoot);
+                if (g_companionToggle) {
+                    Log(L"[companion] toggle found on a later opening");
+                    WatchCompanionToggle();
+                    UpdateCompanionButton();
+                }
+            }
+            HideCompanionSiblings();
+            return;
+        }
+        for (auto const& child : g_frameRoot.Children()) {
+            auto grid = child.try_as<xc::Grid>();
+            if (!grid || grid.Name() != L"AnimationRoot" ||
+                !FindNamedChild(grid, L"RightCompanionContainerGrid")) {
+                continue;
+            }
+            // Inject hid AnimationRoot whole for want of the panel.
+            for (auto it = g_hidden.begin(); it != g_hidden.end(); ++it) {
+                if (it->first == child) {
+                    child.Visibility(it->second);
+                    g_hidden.erase(it);
+                    break;
+                }
+            }
+            Log(L"[companion] panel found on a later opening");
+            FindCompanion(grid);
+            UpdateCompanionButton();
+            ApplyPlacement();
+            break;
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[companion] refreshing failed: %08X", e.code().value);
+    }
 }
 
 
@@ -11232,6 +11339,7 @@ void ForgetCompanion() {
     g_animationRoot = nullptr;
     g_companion = nullptr;
     g_companionToggle = nullptr;
+    g_companionShadow = nullptr;
 }
 
 
@@ -11612,6 +11720,8 @@ void Inject() {
                     RequestAppsRefresh(kAskOpen);
                     PrefetchJumpLists();
                     SettleFlips();
+                    // Before the refit, which fits columns beside a new panel.
+                    RefreshCompanion();
                     // Full screen opens on its tiles, as in Windows 10.
                     g_fullApps = false;
                     EndSlide();
