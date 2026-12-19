@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.7.0
+// @version         0.7.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -153,7 +153,9 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Effects.h>
 #include <winrt/Windows.Management.Deployment.h>
+#include <winrt/Windows.Storage.Pickers.h>
 #include <winrt/Windows.Storage.Streams.h>
+#include <winrt/Windows.Storage.h>
 #include <winrt/Windows.System.h>
 #include <winrt/Windows.UI.Core.h>
 #include <winrt/Windows.UI.Input.h>
@@ -399,12 +401,39 @@ xc::StackPanel g_appList{nullptr};
 xc::ScrollViewer g_appScroll{nullptr};
 xc::Grid g_jumpOverlay{nullptr};
 xc::StackPanel g_tileColumns{nullptr};
-// The edit bar above the tiles, its text box and action button, built once by
-// BuildEditBar, and what the action does with the text (ShowEditBar).
-xc::Grid g_editBar{nullptr};
-xc::TextBox g_editBox{nullptr};
-xc::Button g_editAction{nullptr};
-std::function<void(std::wstring const&)> g_editSubmit;
+// What a dialog asks for and does with the answer (ShowDialog). It holds no
+// XAML, as a file picker's thread may release it.
+struct DialogSpec {
+    std::wstring title;
+    std::wstring placeholder;
+    std::wstring text;    // shown on opening; RedrawDialog keeps what was typed
+    std::wstring action;  // the primary button's label
+    // Applies the typed text, returning an error to show, or "" to close.
+    std::function<std::wstring(std::wstring const&)> submit;
+    std::wstring resetLabel;     // the Reset button's label, with `reset`
+    std::function<void()> reset;  // null for no Reset button
+    std::wstring iconTile;  // Change icon's tile id, for its preview and Browse
+    bool closed = false;    // submitted, reset or cancelled
+    bool picking = false;   // a file picker is open for it
+};
+
+// The dialog layer over all of Start, built once by BuildDialogHost, and the
+// dialog it shows, null when none. The parts below are the card's, rebuilt by
+// ShowDialog and null while no dialog shows; the handlers reach them through
+// these globals, as capturing them would keep the card alive in a cycle.
+xc::Grid g_dialog{nullptr};
+std::shared_ptr<DialogSpec> g_dialogSpec;
+xc::TextBox g_dialogBox{nullptr};
+xc::TextBlock g_dialogError{nullptr};
+xc::Button g_dialogBrowse{nullptr};
+// Change icon's preview: the tile's own icon, the typed image over it once it
+// loads, that image's bitmap, and the URI it was asked for.
+FrameworkElement g_previewIcon{nullptr};
+xc::Image g_previewImage{nullptr};
+xm::Imaging::BitmapImage g_previewBitmap{nullptr};
+std::wstring g_previewUri;
+// Waits for typing to pause before the preview loads what was typed.
+DispatcherTimer g_previewTimer{nullptr};
 std::map<wchar_t, FrameworkElement> g_letterHeaders;
 std::wstring g_filter;
 // Ticks of the last hide signal and of the last close CloseStart or its late
@@ -425,9 +454,7 @@ std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
 void ChooseAppearance(int choice, int value);
 bool SyncGrid();
-void ShowEditBar(wchar_t const* placeholder, std::wstring const& text,
-                 wchar_t const* action,
-                 std::function<void(std::wstring const&)> submit);
+void ShowDialog(std::shared_ptr<DialogSpec> const& spec);
 
 
 
@@ -2937,12 +2964,12 @@ UIElement BuildRail() {
         MenuItem(L"Restart", [] { RunCommand(L"shutdown.exe", L"/r /t 0"); }));
 
     auto add = [&](UIElement const& e) { rail.Children().Append(e); };
-    add(RailButton(L"", L"Account", nullptr, user));
-    add(RailButton(L"", L"Documents", [] { Launch(L"shell:Personal"); }));
-    add(RailButton(L"", L"Pictures",
+    add(RailButton(L"î»", L"Account", nullptr, user));
+    add(RailButton(L"î¢¥", L"Documents", [] { Launch(L"shell:Personal"); }));
+    add(RailButton(L"î®Ÿ", L"Pictures",
                    [] { Launch(L"shell:My Pictures"); }));
-    add(RailButton(L"", L"Settings", [] { Launch(L"ms-settings:"); }));
-    add(RailButton(L"", L"Power", nullptr, power));
+    add(RailButton(L"îœ“", L"Settings", [] { Launch(L"ms-settings:"); }));
+    add(RailButton(L"îŸ¨", L"Power", nullptr, power));
     return frame;
 }
 
@@ -4081,12 +4108,12 @@ FrameworkElement MakeBadge(std::wstring const& value, int size) {
         return nullptr;
     }
     static const std::map<std::wstring, wchar_t const*> kGlyphs = {
-        {L"newMessage", L""}, {L"alert", L""},
-        {L"attention", L""},  {L"activity", L""},
-        {L"alarm", L""},      {L"available", L""},
-        {L"away", L""},       {L"busy", L""},
-        {L"error", L""},      {L"paused", L""},
-        {L"playing", L""},    {L"unavailable", L""},
+        {L"newMessage", L"îœ•"}, {L"alert", L"îžº"},
+        {L"attention", L"îžº"},  {L"activity", L"î§™"},
+        {L"alarm", L"îž‡"},      {L"available", L"îœ¾"},
+        {L"away", L"î £"},       {L"busy", L"îžº"},
+        {L"error", L"îžƒ"},      {L"paused", L"î©"},
+        {L"playing", L"î¨"},    {L"unavailable", L"îœ‘"},
     };
     FrameworkElement badge{nullptr};
     if (iswdigit(value[0])) {
@@ -4098,7 +4125,7 @@ FrameworkElement MakeBadge(std::wstring const& value, int size) {
         badge = t;
     } else {
         auto it = kGlyphs.find(value);
-        badge = Glyph(it == kGlyphs.end() ? L"" : it->second, size == 0 ? 10 : 12);
+        badge = Glyph(it == kGlyphs.end() ? L"î¤•" : it->second, size == 0 ? 10 : 12);
     }
     badge.IsHitTestVisible(false);
     if (size == 0) {
@@ -4746,8 +4773,8 @@ Tile* TileAt(int gi, int ti, std::wstring const& id) {
 void EditTile(int gi, int ti, std::wstring const& id,
               std::function<void(Tile&)> const& edit) {
     Tile* t = TileAt(gi, ti, id);
-    // The edit bar submits later than the menu click, after a drag or unpin
-    // may have moved the tile.
+    // A dialog submits later than the menu click, after a drag or unpin may
+    // have moved the tile.
     for (size_t g = 0; !t && g < g_layout.groups.size(); g++) {
         for (auto& tile : g_layout.groups[g].tiles) {
             if (tile.id == id) {
@@ -4837,6 +4864,20 @@ std::wstring IconUri(std::wstring const& text) {
 }
 
 
+// ICON PATH MAKER
+// Makes a custom icon's URI readable for editing: a file URI back into its
+// path, anything else unchanged.
+std::wstring IconPath(std::wstring const& uri) {
+    wchar_t path[4096];
+    DWORD n = ARRAYSIZE(path);
+    if (uri.starts_with(L"file:") &&
+        SUCCEEDED(PathCreateFromUrlW(uri.c_str(), path, &n, 0))) {
+        return path;
+    }
+    return uri;
+}
+
+
 // REPEAT FEED DROPPER
 // Drops a tile's added feeds that repeat its own feed or an earlier one, as
 // an edit can make them.
@@ -4854,42 +4895,68 @@ void DropRepeatFeeds(Tile& t) {
 
 // CUSTOMIZE MENU BUILDER
 // Builds the tile menu's Customize submenu: rename the tile or change its
-// icon in the edit bar, where blank text resets, and reset either once set.
+// icon in a dialog, where blank text resets, and reset either once set.
 xc::MenuFlyoutSubItem BuildCustomizeMenu(int gi, int ti, Tile const& tile) {
     std::wstring id = tile.id;
     xc::MenuFlyoutSubItem sub;
     sub.Text(L"Customize");
     sub.Icon(Glyph(L"\uE771"));
-    sub.Items().Append(MenuItem(L"Rename...", [gi, ti, id, name = TileName(tile)] {
-        ShowEditBar(L"Tile name", name, L"Rename",
-                    [gi, ti, id](std::wstring const& text) {
+    auto resetName = [gi, ti, id] {
+        EditTile(gi, ti, id, [](Tile& t) { t.label.clear(); });
+    };
+    auto resetIcon = [gi, ti, id] {
+        EditTile(gi, ti, id, [](Tile& t) { t.image.clear(); });
+    };
+    sub.Items().Append(MenuItem(L"Rename...", [gi, ti, id, resetName,
+                                              name = TileName(tile),
+                                              own = TileName(tile, false),
+                                              custom = !tile.label.empty()] {
+        auto spec = std::make_shared<DialogSpec>();
+        spec->title = L"Rename tile";
+        spec->placeholder = own;
+        spec->text = name;
+        spec->action = L"Rename";
+        spec->submit = [gi, ti, id](std::wstring const& text) {
             std::wstring label = Trim(text);
             EditTile(gi, ti, id, [&](Tile& t) {
                 // Its own name is kept as none, so it follows the app's.
                 t.label = label == TileName(t, false) ? L"" : label;
             });
-        });
+            return std::wstring();
+        };
+        if (custom) {
+            spec->resetLabel = L"Reset name";
+            spec->reset = resetName;
+        }
+        ShowDialog(spec);
     }, L"\uE8AC"));
     if (!tile.label.empty()) {
-        sub.Items().Append(MenuItem(L"Reset name", [gi, ti, id] {
-            EditTile(gi, ti, id, [](Tile& t) { t.label.clear(); });
-        }, L"\uE7A7"));
+        sub.Items().Append(MenuItem(L"Reset name", resetName, L"\uE7A7"));
     }
-    sub.Items().Append(MenuItem(L"Change icon...", [gi, ti, id, image = tile.image] {
-        ShowEditBar(L"Image file path or http(s) URL", image, L"Set icon",
-                    [gi, ti, id](std::wstring const& text) {
+    sub.Items().Append(MenuItem(L"Change icon...", [gi, ti, id, resetIcon,
+                                                   image = tile.image] {
+        auto spec = std::make_shared<DialogSpec>();
+        spec->title = L"Change icon";
+        spec->placeholder = L"Image file path or http(s) URL";
+        spec->text = IconPath(image);
+        spec->action = L"Set icon";
+        spec->iconTile = id;
+        spec->submit = [gi, ti, id](std::wstring const& text) {
             std::wstring uri = IconUri(text);
             if (uri.empty() && !Trim(text).empty()) {
-                Log(L"[tile] not an image path or URL: %s", text.c_str());
-                return;
+                return std::wstring(L"Not an image file path or http(s) URL.");
             }
             EditTile(gi, ti, id, [&](Tile& t) { t.image = uri; });
-        });
+            return std::wstring();
+        };
+        if (!image.empty()) {
+            spec->resetLabel = L"Reset icon";
+            spec->reset = resetIcon;
+        }
+        ShowDialog(spec);
     }, L"\uEB9F"));
     if (!tile.image.empty()) {
-        sub.Items().Append(MenuItem(L"Reset icon", [gi, ti, id] {
-            EditTile(gi, ti, id, [](Tile& t) { t.image.clear(); });
-        }, L"\uE7A7"));
+        sub.Items().Append(MenuItem(L"Reset icon", resetIcon, L"\uE7A7"));
     }
     return sub;
 }
@@ -4951,6 +5018,29 @@ std::wstring FeedStatus(std::wstring const& url) {
 }
 
 
+// FEED DIALOG SHOWER
+// Shows a dialog asking for a feed URL under `title`, that hands the
+// normalized URL to `apply` (FeedUrl) and refuses blank text.
+void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
+                    wchar_t const* action,
+                    std::function<void(std::wstring const&)> apply) {
+    auto spec = std::make_shared<DialogSpec>();
+    spec->title = title;
+    spec->placeholder = L"RSS or Atom feed URL";
+    spec->text = url;
+    spec->action = action;
+    spec->submit = [apply](std::wstring const& text) {
+        std::wstring changed = FeedUrl(text);
+        if (changed.empty()) {
+            return std::wstring(L"Type the address of an RSS or Atom feed.");
+        }
+        apply(changed);
+        return std::wstring();
+    };
+    ShowDialog(spec);
+}
+
+
 // LIVE SOURCE MENU BUILDER
 // Builds the Live tile sources submenu, disabled while live tile is off: a
 // check per source the tile offers with its status from g_live, a submenu per
@@ -5007,10 +5097,8 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
         });
         feed.Items().Append(show);
         feed.Items().Append(MenuItem(L"Edit feed...", [gi, ti, id, url, own] {
-            ShowEditBar(L"RSS or Atom feed URL", url, L"Save",
-                        [gi, ti, id, url, own](std::wstring const& text) {
-                std::wstring changed = FeedUrl(text);
-                if (changed.empty()) return;
+            ShowFeedDialog(L"Edit feed", url, L"Save",
+                           [gi, ti, id, url, own](std::wstring const& changed) {
                 EditTile(gi, ti, id, [&](Tile& t) {
                     if (own) t.id = L"rss:" + changed;
                     for (auto& f : t.feeds) {
@@ -5038,10 +5126,8 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
         addFeed(f.url, f.on, false);
     }
     sub.Items().Append(MenuItem(L"Add RSS feed...", [gi, ti, id] {
-        ShowEditBar(L"RSS or Atom feed URL", L"", L"Add feed",
-                    [gi, ti, id](std::wstring const& text) {
-            std::wstring url = FeedUrl(text);
-            if (url.empty()) return;
+        ShowFeedDialog(L"Add RSS feed", L"", L"Add feed",
+                       [gi, ti, id](std::wstring const& url) {
             EditTile(gi, ti, id, [&](Tile& t) {
                 // A feed the tile has already is switched on instead.
                 auto it = std::find_if(t.feeds.begin(), t.feeds.end(),
@@ -5320,7 +5406,7 @@ UIElement BuildGroup(int gi) {
     header.Children().Append(name);
 
     xc::Grid grip;
-    grip.Children().Append(Glyph(L"", 14));
+    grip.Children().Append(Glyph(L"î¯", 14));
     xc::ToolTipService::SetToolTip(grip, winrt::box_value(L"Drag to move group"));
     xc::Grid::SetColumn(grip, 1);
     AddHover(grip, Brush(0, 0, 0, 0));
@@ -5636,103 +5722,10 @@ void RenderTiles() {
 }
 
 
-// EDIT BAR SHOWER
-// Shows the edit bar with `placeholder`, `text` selected, and an action
-// button labelled `action` that hands the typed text to `submit`.
-void ShowEditBar(wchar_t const* placeholder, std::wstring const& text,
-                 wchar_t const* action,
-                 std::function<void(std::wstring const&)> submit) {
-    if (!g_editBar || !g_editBox || !g_editAction) {
-        return;
-    }
-    g_editSubmit = std::move(submit);
-    g_editBox.PlaceholderText(placeholder);
-    g_editBox.Text(text);
-    g_editBox.SelectAll();
-    g_editAction.Content(winrt::box_value(action));
-    g_editBar.Visibility(Visibility::Visible);
-    g_editBox.Focus(FocusState::Programmatic);
-    // Again once the menu that called this has closed and handed focus back
-    // to the tile it opened on.
-    if (g_dispatcher) {
-        g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
-            if (!g_unloading && g_editBox) {
-                g_editBox.Focus(FocusState::Programmatic);
-            }
-        });
-    }
-}
-
-
-// EDIT BAR BUILDER
-// Builds the hidden bar above the tiles where ShowEditBar asks for a feed
-// URL, a tile name or an icon; inline rather than a Flyout, since popups get
-// clipped at Start's frame edge.
-xc::Grid BuildEditBar() {
-    xc::Grid bar;
-    bar.Visibility(Visibility::Collapsed);
-    bar.Margin(ThicknessHelper::FromLengths(24, 12, 24, 0));
-    for (auto w : {GridLengthHelper::FromValueAndType(1, GridUnitType::Star),
-                   GridLengthHelper::Auto(), GridLengthHelper::Auto()}) {
-        xc::ColumnDefinition cd;
-        cd.Width(w);
-        bar.ColumnDefinitions().Append(cd);
-    }
-    xc::TextBox box;
-    bar.Children().Append(box);
-    xc::Button actionButton;
-    g_editBar = bar;
-    g_editBox = box;
-    g_editAction = actionButton;
-
-    // The handlers reach the bar through the globals, as capturing the box in
-    // its own handler would keep it alive in a cycle.
-    auto close = [] {
-        g_editSubmit = nullptr;
-        if (g_editBar) g_editBar.Visibility(Visibility::Collapsed);
-    };
-    auto submit = [close] {
-        if (!g_editBox) return;
-        std::wstring text(g_editBox.Text());
-        auto run = std::move(g_editSubmit);
-        g_editBox.Text(L"");
-        close();
-        if (run && !g_unloading) run(text);
-    };
-    box.KeyDown([submit, close](auto&&, xi::KeyRoutedEventArgs const& e) {
-        using winrt::Windows::System::VirtualKey;
-        if (e.Key() == VirtualKey::Enter) submit();
-        if (e.Key() == VirtualKey::Escape) close();
-    });
-
-    actionButton.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
-    actionButton.Click([submit](auto&&, auto&&) { submit(); });
-    xc::Grid::SetColumn(actionButton, 1);
-    bar.Children().Append(actionButton);
-
-    xc::Button cancel;
-    cancel.Content(winrt::box_value(L"Cancel"));
-    cancel.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
-    cancel.Click([close](auto&&, auto&&) { close(); });
-    xc::Grid::SetColumn(cancel, 2);
-    bar.Children().Append(cancel);
-    return bar;
-}
-
-
 // TILE AREA BUILDER
-// Builds the edit bar over the scrolling tile area, whose right-click menu
-// sets the number of group columns, the theme, tile style and background, and
-// adds feed tiles.
+// Builds the scrolling tile area, whose right-click menu sets the number of
+// group columns, the theme, tile style and background, and adds feed tiles.
 UIElement BuildTileArea() {
-    xc::Grid area;
-    xc::RowDefinition barRow;
-    barRow.Height(GridLengthHelper::Auto());
-    area.RowDefinitions().Append(barRow);
-    area.RowDefinitions().Append(xc::RowDefinition());
-    auto bar = BuildEditBar();
-    area.Children().Append(bar);
-
     xc::ScrollViewer scroll;
     g_tileColumns = xc::StackPanel();
     g_tileColumns.Orientation(xc::Orientation::Horizontal);
@@ -5743,8 +5736,6 @@ UIElement BuildTileArea() {
     // Stretched to the viewport, so a new group zone's host reaches the bottom
     // of the tile area even when every column is short.
     scroll.VerticalContentAlignment(VerticalAlignment::Stretch);
-    xc::Grid::SetRow(scroll, 1);
-    area.Children().Append(scroll);
 
     // Refilled on opening, so each submenu checks the choice now in effect.
     auto fillMenu = [](xc::MenuFlyout const& menu) {
@@ -5773,10 +5764,8 @@ UIElement BuildTileArea() {
         }
         menu.Items().Append(xc::MenuFlyoutSeparator());
         menu.Items().Append(MenuItem(L"Add RSS feed tile...", [] {
-            ShowEditBar(L"RSS or Atom feed URL", L"", L"Add tile",
-                        [](std::wstring const& text) {
-                std::wstring url = FeedUrl(text);
-                if (url.empty()) return;
+            ShowFeedDialog(L"Add RSS feed tile", L"", L"Add tile",
+                           [](std::wstring const& url) {
                 if (g_layout.groups.empty()) g_layout.groups.push_back({L"", 0, {}});
                 AppendTile(g_layout.groups[0].tiles, {L"rss:" + url, 2, true});
                 Commit();
@@ -5790,7 +5779,664 @@ UIElement BuildTileArea() {
     });
     scroll.ContextFlyout(menu);
     RenderTiles();
-    return area;
+    return scroll;
+}
+
+
+
+// =============================================================================
+// DIALOG
+// =============================================================================
+// The card over a dimmed Start where text is typed, drawn in the tree since
+// popups are clipped at Start's frame edge; Change icon's adds Browse.
+
+// Image types Browse offers: those BitmapImage decodes, as tiles draw with it.
+constexpr wchar_t const* kIconTypes[] = {L".png", L".jpg", L".jpeg",
+                                         L".gif", L".bmp", L".ico"};
+// Side of the icon in Change icon's preview, a Medium tile's icon.
+constexpr double kPreviewIcon = 40;
+// A FileOpenPicker that answers sooner than this never showed (BrowseForIcon).
+constexpr ULONGLONG kPickerShownMs = 500;
+
+
+// DIALOG ERROR SHOWER
+// Shows `text` under the dialog's text box, or hides that line when empty.
+void ShowDialogError(std::wstring const& text) {
+    if (g_dialogError) {
+        g_dialogError.Text(text);
+        g_dialogError.Visibility(text.empty() ? Visibility::Collapsed
+                                              : Visibility::Visible);
+    }
+}
+
+
+// DIALOG CARD FORGETTER
+// Forgets the parts of the card on screen, before it is replaced or closed.
+void ForgetDialogCard() {
+    if (g_previewTimer) {
+        g_previewTimer.Stop();
+    }
+    g_dialogBox = nullptr;
+    g_dialogError = nullptr;
+    g_dialogBrowse = nullptr;
+    g_previewIcon = nullptr;
+    g_previewImage = nullptr;
+    g_previewBitmap = nullptr;
+    g_previewUri.clear();
+}
+
+
+// DIALOG CLOSER
+// Closes the dialog, logging `how`, and marks its spec closed, so a file
+// picker still open for it drops its answer.
+void CloseDialog(wchar_t const* how) {
+    if (auto spec = g_dialogSpec) {
+        spec->closed = true;
+        Log(L"[dialog] %s %s", spec->title.c_str(), how);
+    }
+    g_dialogSpec = nullptr;
+    ForgetDialogCard();
+    if (!g_dialog) {
+        return;
+    }
+    g_dialog.Visibility(Visibility::Collapsed);
+    // Cleared later, as one of the card's own handlers may be running.
+    if (g_dispatcher) {
+        g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
+            if (!g_unloading && !g_dialogSpec && g_dialog) {
+                g_dialog.Children().Clear();
+            }
+        });
+    }
+}
+
+
+// DIALOG SUBMITTER
+// Submits the typed text to the dialog's spec, then closes the dialog, or
+// keeps it open with the error the spec returns.
+void SubmitDialog() {
+    auto spec = g_dialogSpec;
+    if (!spec || !spec->submit || !g_dialogBox || g_unloading) {
+        return;
+    }
+    std::wstring error = spec->submit(std::wstring(g_dialogBox.Text()));
+    if (error.empty()) {
+        CloseDialog(L"submitted");
+        return;
+    }
+    Log(L"[dialog] %s refused: %s", spec->title.c_str(), error.c_str());
+    ShowDialogError(error);
+    g_dialogBox.Focus(FocusState::Programmatic);
+}
+
+
+// DIALOG RESETTER
+// Resets what the dialog edits, through its spec, and closes it.
+void ResetDialog() {
+    auto spec = g_dialogSpec;
+    if (spec && spec->reset && !g_unloading) {
+        spec->reset();
+        CloseDialog(L"reset");
+    }
+}
+
+
+// ICON PREVIEWER
+// Previews the image the typed text names over the tile's own icon once it
+// loads, and says when the text names no image or the image fails to load;
+// `force` reloads an unchanged text.
+void PreviewIcon(bool force = false) {
+    if (!g_previewImage || !g_previewIcon || !g_dialogBox) {
+        return;
+    }
+    std::wstring text = Trim(std::wstring(g_dialogBox.Text()));
+    std::wstring uri = IconUri(text);
+    if (uri == g_previewUri && !force) {
+        return;
+    }
+    g_previewUri = uri;
+    g_previewBitmap = nullptr;
+    g_previewImage.Source(nullptr);
+    g_previewImage.Opacity(0);
+    g_previewIcon.Opacity(1);
+    ShowDialogError(uri.empty() && !text.empty()
+                        ? L"Not an image file path or http(s) URL."
+                        : L"");
+    if (uri.empty()) {
+        return;
+    }
+    try {
+        xm::Imaging::BitmapImage bitmap;
+        bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+        bitmap.DecodePixelWidth((int)kPreviewIcon);
+        // A bitmap replaced since, by more typing, must not touch the preview.
+        bitmap.ImageOpened([](wf::IInspectable const& sender, auto&&) {
+            if (!g_unloading && g_previewImage &&
+                sender == wf::IInspectable(g_previewBitmap)) {
+                g_previewImage.Opacity(1);
+                g_previewIcon.Opacity(0);
+            }
+        });
+        bitmap.ImageFailed([](wf::IInspectable const& sender,
+                              ExceptionRoutedEventArgs const& e) {
+            if (!g_unloading && g_previewImage &&
+                sender == wf::IInspectable(g_previewBitmap)) {
+                Log(L"[dialog] preview of %s failed: %s", g_previewUri.c_str(),
+                    e.ErrorMessage().c_str());
+                ShowDialogError(L"This image could not be loaded.");
+            }
+        });
+        g_previewBitmap = bitmap;
+        bitmap.UriSource(wf::Uri(uri));
+        g_previewImage.Source(bitmap);
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[dialog] preview of %s failed: %08X", uri.c_str(), e.code().value);
+        ShowDialogError(L"This image could not be loaded.");
+    }
+}
+
+
+// PREVIEW QUEUER
+// Queues PreviewIcon for when typing pauses, so a URL is not fetched at
+// every keystroke.
+void QueuePreview() {
+    if (!g_previewTimer) {
+        g_previewTimer = DispatcherTimer();
+        g_previewTimer.Interval(std::chrono::milliseconds(400));
+        g_previewTimer.Tick([](auto&&, auto&&) {
+            if (g_previewTimer) g_previewTimer.Stop();
+            if (!g_unloading) PreviewIcon();
+        });
+    }
+    g_previewTimer.Stop();
+    g_previewTimer.Start();
+}
+
+
+// ICON PICK APPLIER
+// Applies a file `path` that `picker` chose for `spec`, empty when cancelled:
+// into the text box while the dialog shows on a visible Start, else, as Start
+// hid while the picker had the focus, straight to the tile.
+void ApplyIconPick(std::shared_ptr<DialogSpec> const& spec,
+                   std::wstring const& path, wchar_t const* picker) {
+    spec->picking = false;
+    bool showing = g_dialogSpec == spec && g_dialogBox;
+    if (showing && g_dialogBrowse) {
+        g_dialogBrowse.IsEnabled(true);
+    }
+    wchar_t const* cloak = ReadCloak();
+    bool visible =
+        Window::Current().Visible() && wcscmp(cloak, L"cloaked") != 0;
+    Log(L"[dialog] %s answered %s; dialog %s, Start %s, cloak %s", picker,
+        path.empty() ? L"cancel" : path.c_str(),
+        spec->closed ? L"closed" : showing ? L"showing" : L"not drawn",
+        visible ? L"visible" : L"hidden", cloak);
+    if (path.empty() || spec->closed || g_unloading) {
+        return;
+    }
+    if (showing && visible) {
+        g_dialogBox.Text(path);
+        g_dialogBox.Focus(FocusState::Programmatic);
+        g_dialogBox.Select((int32_t)path.size(), 0);
+        PreviewIcon();
+        return;
+    }
+    std::wstring error = spec->submit(path);
+    Log(L"[dialog] applied the picked icon straight to the tile%s%s",
+        error.empty() ? L"" : L", refused: ", error.c_str());
+    if (!error.empty()) {
+        if (showing) {
+            g_dialogBox.Text(path);
+            ShowDialogError(error);
+        }
+    } else if (g_dialogSpec == spec) {
+        CloseDialog(L"applied");
+    } else {
+        spec->closed = true;
+    }
+}
+
+
+// FILE DIALOG BROWSER
+// Browses for an icon for `spec` with the Win32 file dialog, owned by Start's
+// window, on a thread of its own so Start's UI thread never waits on it.
+void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec) {
+    auto dispatcher = g_dispatcher;
+    if (spec->closed || !dispatcher) {
+        spec->picking = false;
+        return;
+    }
+    HWND owner = FindStartWindow();
+    Log(L"[dialog] opening the file dialog, owner %p", owner);
+    std::thread([spec, owner, dispatcher]() mutable {
+        // An exception escaping a std::thread would end Start.
+        try {
+            HRESULT init = CoInitializeEx(
+                nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            // Uninitializes last, after every WinRT call and release below.
+            struct ComScope {
+                bool on;
+                ~ComScope() {
+                    if (on) CoUninitialize();
+                }
+            } com{SUCCEEDED(init)};
+            // Moved to a local so it is released inside the apartment.
+            auto disp = std::move(dispatcher);
+            std::wstring path;
+            HRESULT hr;
+            {
+                winrt::com_ptr<IFileOpenDialog> dialog;
+                hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr,
+                                      CLSCTX_INPROC_SERVER,
+                                      IID_PPV_ARGS(dialog.put()));
+                if (SUCCEEDED(hr)) {
+                    std::wstring pattern;
+                    for (auto type : kIconTypes) {
+                        pattern += (pattern.empty() ? L"*" : L";*") +
+                                   std::wstring(type);
+                    }
+                    COMDLG_FILTERSPEC types[] = {{L"Images", pattern.c_str()}};
+                    dialog->SetFileTypes(1, types);
+                    dialog->SetTitle(L"Choose an icon");
+                    DWORD options = 0;
+                    dialog->GetOptions(&options);
+                    dialog->SetOptions(options | FOS_FORCEFILESYSTEM |
+                                       FOS_FILEMUSTEXIST);
+                    winrt::com_ptr<IShellItem> pictures;
+                    if (SUCCEEDED(SHGetKnownFolderItem(
+                            FOLDERID_Pictures, KF_FLAG_DEFAULT, nullptr,
+                            IID_PPV_ARGS(pictures.put())))) {
+                        dialog->SetDefaultFolder(pictures.get());
+                    }
+                    hr = dialog->Show(owner);
+                    winrt::com_ptr<IShellItem> item;
+                    PWSTR p = nullptr;
+                    if (SUCCEEDED(hr) && SUCCEEDED(dialog->GetResult(item.put())) &&
+                        SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
+                        path = p;
+                        CoTaskMemFree(p);
+                    }
+                }
+            }
+            if (g_unloading) {
+                return;
+            }
+            if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
+                Log(L"[dialog] file dialog failed: %08X", hr);
+            }
+            disp.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
+                                [spec, path] {
+                if (!g_unloading) {
+                    ApplyIconPick(spec, path, L"file dialog");
+                }
+            });
+        } catch (...) {
+            if (!g_unloading) {
+                Log(L"[dialog] file dialog thread threw");
+            }
+        }
+    }).detach();
+}
+
+
+// THE ICON BROWSER
+// Browses for an image file for `spec`'s tile without blocking Start's UI
+// thread: with Windows' FileOpenPicker, else the Win32 file dialog when the
+// picker fails or answers too soon to have shown (BrowseWithFileDialog).
+void BrowseForIcon(std::shared_ptr<DialogSpec> const& spec) {
+    if (!spec || spec->picking || spec->closed || g_unloading || !g_dispatcher) {
+        return;
+    }
+    spec->picking = true;
+    if (g_dialogBrowse) {
+        g_dialogBrowse.IsEnabled(false);
+    }
+    namespace wp = winrt::Windows::Storage::Pickers;
+    ULONGLONG started = GetTickCount64();
+    auto dispatcher = g_dispatcher;
+    try {
+        wp::FileOpenPicker picker;
+        picker.ViewMode(wp::PickerViewMode::Thumbnail);
+        picker.SuggestedStartLocation(wp::PickerLocationId::PicturesLibrary);
+        for (auto type : kIconTypes) {
+            picker.FileTypeFilter().Append(type);
+        }
+        // Desktop callers must name an owner window; CoreWindow apps need not.
+        winrt::com_ptr<IInitializeWithWindow> init;
+        HRESULT hr = winrt::get_unknown(picker)->QueryInterface(
+            IID_PPV_ARGS(init.put()));
+        if (SUCCEEDED(hr)) {
+            hr = init->Initialize(FindStartWindow());
+        }
+        Log(L"[dialog] opening the file picker, owner window %08X", hr);
+        picker.PickSingleFileAsync().Completed(
+            [spec, started, dispatcher](
+                wf::IAsyncOperation<winrt::Windows::Storage::StorageFile> const& op,
+                wf::AsyncStatus status) {
+            // Raised on a thread pool thread, where nothing may escape.
+            try {
+                std::wstring path;
+                int32_t error = 0;
+                if (status == wf::AsyncStatus::Completed) {
+                    if (auto file = op.GetResults()) path = file.Path();
+                } else if (status == wf::AsyncStatus::Error) {
+                    error = op.ErrorCode().value;
+                }
+                ULONGLONG ms = GetTickCount64() - started;
+                if (g_unloading) {
+                    return;
+                }
+                dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
+                                    [spec, path, error, ms] {
+                    if (g_unloading) {
+                        return;
+                    }
+                    if (error || (path.empty() && ms < kPickerShownMs)) {
+                        Log(L"[dialog] file picker answered in %llums, error "
+                            L"%08X; trying the file dialog", ms, error);
+                        BrowseWithFileDialog(spec);
+                        return;
+                    }
+                    ApplyIconPick(spec, path, L"file picker");
+                });
+            } catch (...) {
+                if (!g_unloading) {
+                    Log(L"[dialog] file picker answer threw");
+                }
+            }
+        });
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[dialog] file picker failed: %08X %s; trying the file dialog",
+            e.code().value, e.message().c_str());
+        BrowseWithFileDialog(spec);
+    }
+}
+
+
+// DIALOG BUTTON MAKER
+// Makes a dialog button labelled `label` that runs `onClick`, with the tile
+// style's corners, and filled with the accent when `primary`.
+xc::Button DialogButton(std::wstring const& label, bool primary,
+                        std::function<void()> onClick) {
+    xc::Button button;
+    button.Content(winrt::box_value(label));
+    button.MinWidth(96);
+    button.CornerRadius(CornerRadiusHelper::FromUniformRadius(
+        g_layout.tileStyle.value == kFluent ? kTileRadius : 0));
+    if (primary) {
+        using wui::ViewManagement::UIColorType;
+        auto accent = wui::ViewManagement::UISettings().GetColorValue(
+            g_dark ? UIColorType::AccentLight2 : UIColorType::AccentDark1);
+        auto hover = accent;
+        hover.A = 0xE6;
+        auto pressed = accent;
+        pressed.A = 0xCC;
+        auto text = g_dark ? wui::Colors::Black() : wui::Colors::White();
+        // Lightweight styling: the template's pointer-over and pressed states
+        // read these keys, where a local Background covers only the normal one.
+        auto resources = button.Resources();
+        for (auto [key, color] : std::initializer_list<
+                 std::pair<wchar_t const*, wui::Color>>{
+                 {L"ButtonBackground", accent},
+                 {L"ButtonBackgroundPointerOver", hover},
+                 {L"ButtonBackgroundPressed", pressed},
+                 {L"ButtonBorderBrush", accent},
+                 {L"ButtonBorderBrushPointerOver", hover},
+                 {L"ButtonBorderBrushPressed", pressed},
+                 {L"ButtonForeground", text},
+                 {L"ButtonForegroundPointerOver", text},
+                 {L"ButtonForegroundPressed", text}}) {
+            resources.Insert(winrt::box_value(key), xm::SolidColorBrush(color));
+        }
+        button.Background(xm::SolidColorBrush(accent));
+        button.BorderBrush(xm::SolidColorBrush(accent));
+        button.Foreground(xm::SolidColorBrush(text));
+    }
+    button.Click([onClick](auto&&, auto&&) { onClick(); });
+    return button;
+}
+
+
+// ICON PICKER BUILDER
+// Builds Change icon's row above the text box: a preview of the tile's icon
+// on the tile's fill, and Browse.
+xc::Grid BuildIconPicker(DialogSpec const& spec) {
+    xc::Grid row;
+    row.Margin(ThicknessHelper::FromLengths(0, 0, 0, 16));
+    xc::ColumnDefinition previewCol;
+    previewCol.Width(GridLengthHelper::Auto());
+    row.ColumnDefinitions().Append(previewCol);
+    row.ColumnDefinitions().Append(xc::ColumnDefinition());
+
+    xc::Grid preview;
+    preview.Width(kPreviewIcon * 2);
+    preview.Height(kPreviewIcon * 2);
+    preview.Background(TileBrushes().first);
+    if (g_layout.tileStyle.value == kFluent) {
+        preview.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
+    } else {
+        // White on the accent, as on a Metro tile (BuildTile).
+        preview.RequestedTheme(ElementTheme::Dark);
+    }
+    TileChrome chrome;
+    chrome.id = spec.iconTile;
+    g_previewIcon = TileIcon(chrome, kPreviewIcon, kPreviewIcon * 0.8);
+    xc::Image image;
+    image.Width(kPreviewIcon);
+    image.Height(kPreviewIcon);
+    image.Stretch(xm::Stretch::Uniform);
+    // Transparent rather than collapsed, so that the bitmap still loads.
+    image.Opacity(0);
+    g_previewImage = image;
+    for (FrameworkElement el : {g_previewIcon, FrameworkElement(image)}) {
+        el.HorizontalAlignment(HorizontalAlignment::Center);
+        el.VerticalAlignment(VerticalAlignment::Center);
+        preview.Children().Append(el);
+    }
+    row.Children().Append(preview);
+
+    xc::StackPanel side;
+    side.VerticalAlignment(VerticalAlignment::Center);
+    side.Margin(ThicknessHelper::FromLengths(16, 0, 0, 0));
+    g_dialogBrowse = DialogButton(L"Browse...", false, [] {
+        auto spec = g_dialogSpec;
+        BrowseForIcon(spec);
+    });
+    g_dialogBrowse.IsEnabled(!spec.picking);
+    side.Children().Append(g_dialogBrowse);
+    xc::TextBlock hint;
+    hint.Text(L"PNG, JPG, GIF, BMP or ICO. Leave the box blank for the app's "
+              L"own icon.");
+    hint.FontSize(12);
+    hint.Opacity(0.7);
+    hint.TextWrapping(TextWrapping::Wrap);
+    hint.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
+    side.Children().Append(hint);
+    xc::Grid::SetColumn(side, 1);
+    row.Children().Append(side);
+    return row;
+}
+
+
+// DIALOG CARD BUILDER
+// Builds the card for `spec`: its title, Change icon's preview and Browse,
+// the text box, an error line, then Reset, the primary button and Cancel.
+xc::Border BuildDialogCard(DialogSpec const& spec) {
+    bool fluent = g_layout.tileStyle.value == kFluent;
+    xc::Border card;
+    card.MaxWidth(400);
+    card.VerticalAlignment(VerticalAlignment::Center);
+    card.Margin(ThicknessHelper::FromUniformLength(24));
+    card.Padding(ThicknessHelper::FromUniformLength(24));
+    card.Background(g_dark ? Brush(0xFF, 0x2B, 0x2B, 0x2B)
+                           : Brush(0xFF, 0xF9, 0xF9, 0xF9));
+    card.BorderBrush(g_dark ? Brush(0x33, 0xFF, 0xFF, 0xFF)
+                            : Brush(0x33, 0, 0, 0));
+    card.BorderThickness(ThicknessHelper::FromUniformLength(1));
+    card.CornerRadius(
+        CornerRadiusHelper::FromUniformRadius(fluent ? kFrameRadius : 0));
+    // Tab stays in the card, since the dim layer stops only pointers.
+    card.TabFocusNavigation(xi::KeyboardNavigationMode::Cycle);
+    // Kept from the dim layer, where a tap cancels.
+    card.Tapped([](auto&&, xi::TappedRoutedEventArgs const& e) {
+        e.Handled(true);
+    });
+
+    xc::StackPanel stack;
+    card.Child(stack);
+    xc::TextBlock title;
+    title.Text(spec.title);
+    title.FontSize(20);
+    title.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+    title.TextWrapping(TextWrapping::Wrap);
+    title.Margin(ThicknessHelper::FromLengths(0, 0, 0, 16));
+    stack.Children().Append(title);
+    bool icon = !spec.iconTile.empty();
+    if (icon) {
+        stack.Children().Append(BuildIconPicker(spec));
+    }
+
+    xc::TextBox box;
+    box.PlaceholderText(spec.placeholder);
+    box.Text(spec.text);
+    box.CornerRadius(
+        CornerRadiusHelper::FromUniformRadius(fluent ? kTileRadius : 0));
+    box.KeyDown([](auto&&, xi::KeyRoutedEventArgs const& e) {
+        if (e.Key() == winrt::Windows::System::VirtualKey::Enter) {
+            e.Handled(true);
+            SubmitDialog();
+        }
+    });
+    box.TextChanged([icon](auto&&, auto&&) {
+        if (icon) {
+            QueuePreview();
+        } else {
+            ShowDialogError(L"");
+        }
+    });
+    g_dialogBox = box;
+    stack.Children().Append(box);
+    xc::TextBlock error;
+    error.FontSize(12);
+    error.TextWrapping(TextWrapping::Wrap);
+    error.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
+    // Windows 11's critical text colors.
+    error.Foreground(g_dark ? Brush(0xFF, 0xFF, 0x99, 0xA4)
+                            : Brush(0xFF, 0xC4, 0x2B, 0x1C));
+    error.Visibility(Visibility::Collapsed);
+    g_dialogError = error;
+    stack.Children().Append(error);
+
+    xc::Grid buttons;
+    buttons.Margin(ThicknessHelper::FromLengths(0, 24, 0, 0));
+    for (auto w : {GridLengthHelper::Auto(),
+                   GridLengthHelper::FromValueAndType(1, GridUnitType::Star),
+                   GridLengthHelper::Auto(), GridLengthHelper::Auto()}) {
+        xc::ColumnDefinition cd;
+        cd.Width(w);
+        buttons.ColumnDefinitions().Append(cd);
+    }
+    if (spec.reset) {
+        auto reset = DialogButton(spec.resetLabel, false, [] { ResetDialog(); });
+        reset.Margin(ThicknessHelper::FromLengths(0, 0, 8, 0));
+        buttons.Children().Append(reset);
+    }
+    auto primary = DialogButton(spec.action, true, [] { SubmitDialog(); });
+    xc::Grid::SetColumn(primary, 2);
+    buttons.Children().Append(primary);
+    auto cancel = DialogButton(L"Cancel", false, [] { CloseDialog(L"cancelled"); });
+    cancel.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
+    xc::Grid::SetColumn(cancel, 3);
+    buttons.Children().Append(cancel);
+    stack.Children().Append(buttons);
+    return card;
+}
+
+
+// DIALOG DRAWER
+// Draws g_dialogSpec's card on the dialog layer, in the current theme and
+// tile style, its text box showing the spec's text.
+void DrawDialog() {
+    if (!g_dialog || !g_dialogSpec) {
+        return;
+    }
+    ForgetDialogCard();
+    g_dialog.Children().Clear();
+    g_dialog.Children().Append(BuildDialogCard(*g_dialogSpec));
+    g_dialog.Visibility(Visibility::Visible);
+    PreviewIcon(true);
+}
+
+
+// DIALOG FOCUSER
+// Focuses the dialog's text box, its text selected when `selectAll`, again
+// once the menu that opened the dialog has closed and handed focus back.
+void FocusDialog(bool selectAll = true) {
+    if (!g_dialogBox) {
+        return;
+    }
+    if (selectAll) {
+        g_dialogBox.SelectAll();
+    }
+    g_dialogBox.Focus(FocusState::Programmatic);
+    if (g_dispatcher) {
+        g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
+            if (!g_unloading && g_dialogBox) {
+                g_dialogBox.Focus(FocusState::Programmatic);
+            }
+        });
+    }
+}
+
+
+// THE DIALOG SHOWER
+// Shows the dialog `spec` describes over all of Start, closing any other,
+// with its text selected in the focused text box.
+void ShowDialog(std::shared_ptr<DialogSpec> const& spec) {
+    if (!g_dialog || !spec || g_unloading) {
+        return;
+    }
+    if (g_dialogSpec && g_dialogSpec != spec) {
+        g_dialogSpec->closed = true;
+    }
+    g_dialogSpec = spec;
+    DrawDialog();
+    Log(L"[dialog] %s opened", spec->title.c_str());
+    FocusDialog();
+}
+
+
+// DIALOG REDRAWER
+// Redraws an open dialog in a new theme or tile style, keeping what was typed.
+void RedrawDialog() {
+    if (!g_dialogSpec || !g_dialogBox) {
+        return;
+    }
+    g_dialogSpec->text = g_dialogBox.Text();
+    DrawDialog();
+    if (g_dialogBox) {
+        g_dialogBox.Focus(FocusState::Programmatic);
+    }
+}
+
+
+// DIALOG HOST BUILDER
+// Builds the hidden layer under every dialog, which dims all of Start, keeps
+// pointers from what is under it, and cancels on a tap outside the card or
+// on Escape.
+xc::Grid BuildDialogHost() {
+    xc::Grid host;
+    host.Visibility(Visibility::Collapsed);
+    // Windows 11's smoke fill, in both themes.
+    host.Background(Brush(0x4D, 0, 0, 0));
+    host.Tapped([](auto&&, auto&&) { CloseDialog(L"dismissed"); });
+    host.KeyDown([](auto&&, xi::KeyRoutedEventArgs const& e) {
+        if (e.Key() == winrt::Windows::System::VirtualKey::Escape) {
+            e.Handled(true);
+            CloseDialog(L"cancelled");
+        }
+    });
+    return host;
 }
 
 
@@ -6142,7 +6788,8 @@ void RoundFrame() {
 
 // THEME APPLIER
 // Applies the theme, background and frame corners to the root: XAML theme,
-// backdrop and its tint, or XAML acrylic when the composition backdrop failed.
+// backdrop and its tint, or XAML acrylic when the composition backdrop
+// failed; redraws an open dialog to match.
 void ApplyTheme() {
     g_dark = IsDarkMode();
     if (!g_root) {
@@ -6181,6 +6828,7 @@ void ApplyTheme() {
         g_jumpOverlay.Background(g_dark ? Brush(0xF0, 0x1F, 0x1F, 0x1F)
                                         : Brush(0xF0, 0xE6, 0xE6, 0xE6));
     }
+    RedrawDialog();
 }
 
 
@@ -6525,6 +7173,14 @@ void Inject() {
             g_root.ColumnDefinitions().Append(cd);
         }
         g_root.ColumnDefinitions().Append(xc::ColumnDefinition());
+        // Before ApplyTheme, which would redraw a card left in a UI that
+        // Start dropped when it rebuilt, but after saving what was typed in it.
+        if (g_dialogSpec && g_dialogBox) {
+            g_dialogSpec->text = g_dialogBox.Text();
+        }
+        ForgetDialogCard();
+        g_dialog = BuildDialogHost();
+        xc::Grid::SetColumnSpan(g_dialog, 3);
 
         BuildBackdrop();
         ApplyTheme();
@@ -6535,8 +7191,16 @@ void Inject() {
         auto tiles = BuildTileArea();
         xc::Grid::SetColumn(tiles.as<FrameworkElement>(), 2);
         g_root.Children().Append(tiles);
+        g_root.Children().Append(g_dialog);
+        // A dialog outlives Start rebuilding its UI, as it outlives a hide.
+        if (g_dialogSpec) {
+            DrawDialog();
+            Log(L"[dialog] %s drawn again", g_dialogSpec->title.c_str());
+        }
 
         frame.Children().Append(g_root);
+        // Escape and Tab cycling work only while focus is in the card.
+        FocusDialog(false);
         g_frameRoot = frame;
         g_injected = true;
         g_uiThread = GetCurrentThreadId();
@@ -6641,6 +7305,14 @@ void Remove() {
         g_closeTimer.Stop();
         g_closeTimer = nullptr;
     }
+    // Closed, so a file picker still open drops its answer.
+    if (g_dialogSpec) {
+        g_dialogSpec->closed = true;
+        g_dialogSpec = nullptr;
+    }
+    ForgetDialogCard();
+    g_previewTimer = nullptr;
+    g_dialog = nullptr;
     try {
         if (g_uiSettings) g_uiSettings.ColorValuesChanged(g_colorToken);
         if (g_uiSettings) g_uiSettings.AdvancedEffectsEnabledChanged(g_effectsToken);
@@ -6669,10 +7341,6 @@ void Remove() {
     g_icons.clear();
     g_tileShadows[0] = g_tileShadows[1] = nullptr;
     g_root = nullptr;
-    g_editBar = nullptr;
-    g_editBox = nullptr;
-    g_editAction = nullptr;
-    g_editSubmit = nullptr;
     g_dragSource = nullptr;
     g_tintLayer = nullptr;
     g_appColumn = nullptr;
