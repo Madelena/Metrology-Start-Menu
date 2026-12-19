@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.7.2
+// @version         0.7.3
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -2508,16 +2508,19 @@ void AddTilt(xc::Grid const& el) {
 // Corner radii in Fluent style, Windows 11's control and window values.
 constexpr float kTileRadius = 4;
 constexpr float kFrameRadius = 8;
-// A Fluent tile's drop shadow (TileShadow), in px: its blur's standard
-// deviation, its drop, how far its bitmap reaches past the tile (3 deviations
-// plus the drop), and the bitmap's unstretched corner, which must hold the
-// rounded corner's blur.
-constexpr float kShadowSigma = 2;
-constexpr float kShadowDrop = 1.5f;
-constexpr int kShadowReach = 8;
-constexpr int kShadowCorner = kShadowReach + (int)kTileRadius + 6;
-// The shadow bitmap per theme, light then dark, made once (TileShadow).
-xm::Imaging::WriteableBitmap g_tileShadows[2] = {nullptr, nullptr};
+// A soft drop shadow (ShadowBitmap), in px: its blur's standard deviation,
+// its drop, the corner radius of what casts it, its opacity in the light and
+// dark themes, and its slot in g_shadows.
+struct ShadowSpec {
+    float sigma, drop, radius, light, dark;
+    int slot;
+};
+constexpr ShadowSpec kTileShadow{2, 1.5f, kTileRadius, 0.16f, 0.4f, 0};
+// The dialog card's, deeper as Windows 11 lifts a dialog above its page.
+constexpr ShadowSpec kDialogShadow{10, 6, kFrameRadius, 0.26f, 0.55f, 1};
+constexpr ShadowSpec kSquareDialogShadow{10, 6, 0, 0.26f, 0.55f, 2};
+// Each spec's shadow bitmap, light then dark, made once (ShadowBitmap).
+xm::Imaging::WriteableBitmap g_shadows[3][2] = {{nullptr, nullptr}, {nullptr, nullptr}, {nullptr, nullptr}};
 
 
 // CORNER ROUNDER
@@ -2542,17 +2545,34 @@ wc::CompositionRoundedRectangleGeometry RoundCorners(wc::Visual const& visual,
 }
 
 
-// TILE SHADOW MAKER
-// Makes the nine-grid bitmap of a Fluent tile's soft drop shadow, to stretch
-// kShadowReach px past the tile on every side; it is empty over the tile
-// itself, so the translucent fill never darkens.
-xm::Imaging::WriteableBitmap TileShadow() {
-    auto& cached = g_tileShadows[g_dark ? 1 : 0];
+// SHADOW REACH MEASURER
+// Measures how far a shadow's bitmap reaches past what casts it: 3 deviations
+// plus the drop.
+int ShadowReach(ShadowSpec const& spec) {
+    return (int)std::ceil(3 * spec.sigma + spec.drop);
+}
+
+
+// SHADOW CORNER MEASURER
+// Measures a shadow bitmap's unstretched nine-grid corner, which must hold the
+// rounded corner's blur.
+int ShadowCorner(ShadowSpec const& spec) {
+    return ShadowReach(spec) + (int)spec.radius + 6;
+}
+
+
+// SHADOW BITMAP MAKER
+// Makes the nine-grid bitmap of a soft drop shadow, to stretch ShadowReach px
+// past what casts it on every side; it is empty over the caster itself, so a
+// translucent fill never darkens.
+xm::Imaging::WriteableBitmap ShadowBitmap(ShadowSpec const& spec) {
+    auto& cached = g_shadows[spec.slot][g_dark ? 1 : 0];
     if (cached) {
         return cached;
     }
-    constexpr int n = kShadowCorner * 2 + 1;
-    constexpr float lo = kShadowReach, hi = n - kShadowReach, r = kTileRadius;
+    int reach = ShadowReach(spec);
+    int n = ShadowCorner(spec) * 2 + 1;
+    float lo = reach, hi = n - reach, r = spec.radius;
     // Coverage of the rounded tile by pixel (x, y) moved up by `drop`, from
     // 4x4 samples, so the corners and the fractional drop are antialiased.
     auto cover = [&](int x, int y, float drop) {
@@ -2566,14 +2586,15 @@ xm::Imaging::WriteableBitmap TileShadow() {
         }
         return hits / 16.0f;
     };
-    constexpr int k = 6;
-    float weights[k * 2 + 1], sum = 0;
+    int k = (int)std::ceil(3 * spec.sigma);
+    std::vector<float> weights(k * 2 + 1);
+    float sum = 0;
     for (int i = -k; i <= k; i++) {
-        sum += weights[i + k] = expf(-i * i / (2 * kShadowSigma * kShadowSigma));
+        sum += weights[i + k] = expf(-i * i / (2 * spec.sigma * spec.sigma));
     }
     std::vector<float> dropped(n * n), across(n * n, 0), down(n * n, 0);
     for (int i = 0; i < n * n; i++) {
-        dropped[i] = cover(i % n, i / n, kShadowDrop);
+        dropped[i] = cover(i % n, i / n, spec.drop);
     }
     // A separable Gaussian blur: across the rows, then down the columns.
     for (int y = 0; y < n; y++) {
@@ -2595,7 +2616,7 @@ xm::Imaging::WriteableBitmap TileShadow() {
         }
     }
     // Dark themes need a deeper shadow to read against a dark backdrop.
-    float opacity = g_dark ? 0.4f : 0.16f;
+    float opacity = g_dark ? spec.dark : spec.light;
     xm::Imaging::WriteableBitmap bmp(n, n);
     uint8_t* bgra = bmp.PixelBuffer().data();
     for (int i = 0; i < n * n; i++) {
@@ -2610,19 +2631,27 @@ xm::Imaging::WriteableBitmap TileShadow() {
 }
 
 
+// SHADOW ADDER
+// Adds `spec`'s drop shadow beneath everything in `host`, reaching past its
+// edges, so `host`'s own visual must stay unclipped.
+void AddShadow(xc::Grid const& host, ShadowSpec const& spec) {
+    xc::Image shadow;
+    shadow.Source(ShadowBitmap(spec));
+    shadow.Stretch(xm::Stretch::Fill);
+    shadow.NineGrid(ThicknessHelper::FromUniformLength(ShadowCorner(spec)));
+    shadow.Margin(ThicknessHelper::FromUniformLength(-ShadowReach(spec)));
+    shadow.IsHitTestVisible(false);
+    host.Children().InsertAt(0, shadow);
+}
+
+
 // TILE ELEVATION ADDER
 // Adds a Fluent tile's elevation, as Windows 11 draws a card: a soft drop
 // shadow beneath its faces and a faint 1px stroke above them.
-// The shadow reaches past the tile, so the tile's own visual must stay
-// unclipped; AttachLiveFaces rounds the faces instead.
+// AttachLiveFaces rounds the faces instead of the tile, which the shadow
+// reaches past.
 void AddElevation(xc::Grid const& tile) {
-    xc::Image shadow;
-    shadow.Source(TileShadow());
-    shadow.Stretch(xm::Stretch::Fill);
-    shadow.NineGrid(ThicknessHelper::FromUniformLength(kShadowCorner));
-    shadow.Margin(ThicknessHelper::FromUniformLength(-kShadowReach));
-    shadow.IsHitTestVisible(false);
-    tile.Children().InsertAt(0, shadow);
+    AddShadow(tile, kTileShadow);
     xc::Border stroke;
     stroke.BorderThickness(ThicknessHelper::FromUniformLength(1));
     stroke.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
@@ -5425,18 +5454,20 @@ xc::Grid BuildTile(int gi, int ti) {
     // The strip AddBranding keeps for the name, which a Small tile never shows.
     double nameRoom = tile.showName && tile.size != 0 ? kBrandRoom : 0;
     FrameworkElement icon{nullptr};
+    // Fit tile's area: the face inside a margin, above the name while it shows.
+    double m = (tile.size == 0 ? 4 : 8) * scale;
+    double boxW = w - 2 * m;
+    double boxH = h - m - std::max(m, nameRoom);
+    double fitSide = std::min(boxW, boxH);
     if (tile.iconSize == kIconFit) {
-        double m = (tile.size == 0 ? 4 : 8) * scale;
-        double boxW = w - 2 * m;
-        double boxH = h - m - std::max(m, nameRoom);
-        double side = std::min(boxW, boxH);
-        icon = TileIcon(*chrome, side, side * 0.8, boxW, boxH);
+        icon = TileIcon(*chrome, fitSide, fitSide * 0.8, boxW, boxH);
         icon.Margin(ThicknessHelper::FromLengths(m, m, m, std::max(m, nameRoom)));
     } else {
         // Sized for a 48px Small tile, scaled with the tileSize setting, and
         // shrunk where a small tileSize leaves less room above the name.
-        double side = (tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40) * scale *
-                      (tile.iconSize == kIconLarge ? 1.5 : 1);
+        double side = (tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40) * scale;
+        // Large is halfway to Fit tile, so it grows with Wide and Large tiles.
+        if (tile.iconSize == kIconLarge) side = (side + std::max(side, fitSide)) / 2;
         side = std::min(side, h - nameRoom);
         icon = TileIcon(*chrome, side, side * 0.8);
         // Centered on the tile, but lifted clear of the name strip if needed,
@@ -6684,7 +6715,17 @@ void DrawDialog() {
     }
     ForgetDialogCard();
     g_dialog.Children().Clear();
-    g_dialog.Children().Append(BuildDialogCard(*g_dialogSpec));
+    // The card in a Grid that carries its shadow, laid out as the card was.
+    auto card = BuildDialogCard(*g_dialogSpec);
+    xc::Grid lifted;
+    lifted.MaxWidth(card.MaxWidth());
+    lifted.VerticalAlignment(card.VerticalAlignment());
+    lifted.Margin(card.Margin());
+    card.Margin(ThicknessHelper::FromUniformLength(0));
+    lifted.Children().Append(card);
+    AddShadow(lifted, g_layout.tileStyle.value == kFluent ? kDialogShadow
+                                                          : kSquareDialogShadow);
+    g_dialog.Children().Append(lifted);
     g_dialog.Visibility(Visibility::Visible);
     PreviewIcon(true);
 }
@@ -7680,7 +7721,7 @@ void Remove() {
     g_bigIcons.clear();
     g_bigIconsAsked.clear();
     g_bigIconQueue.clear();
-    g_tileShadows[0] = g_tileShadows[1] = nullptr;
+    for (auto& theme : g_shadows) theme[0] = theme[1] = nullptr;
     g_root = nullptr;
     g_dragSource = nullptr;
     g_tintLayer = nullptr;
