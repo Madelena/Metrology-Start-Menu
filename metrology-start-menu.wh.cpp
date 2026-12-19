@@ -209,6 +209,8 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <winrt/Windows.UI.Input.h>
 #include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.ViewManagement.h>
+#include <winrt/Windows.UI.Xaml.Automation.Peers.h>
+#include <winrt/Windows.UI.Xaml.Automation.Provider.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
 #include <winrt/Windows.UI.Xaml.Data.h>
@@ -522,6 +524,9 @@ xc::Button g_hamburger{nullptr};
 xc::StackPanel g_railViews{nullptr};
 // The tile area's ScrollViewer, hidden behind full screen's All apps view.
 xc::ScrollViewer g_tileScroll{nullptr};
+// The rail button that shows or hides the mobile device panel
+// (UpdateCompanionButton).
+xc::Button g_companionButton{nullptr};
 xc::StackPanel g_appList{nullptr};
 xc::ScrollViewer g_appScroll{nullptr};
 xc::Grid g_jumpOverlay{nullptr};
@@ -590,6 +595,10 @@ double SideRoom();
 void UpdateGrips();
 void ShowFullView(bool apps);
 wf::Size FullScreenSize();
+void PlaceCompanion();
+double CompanionRoom();
+void ToggleCompanion();
+void UpdateCompanionButton();
 
 
 // FULL SCREEN CHECKER
@@ -5336,6 +5345,10 @@ UIElement BuildRail() {
         MenuItem(L"Restart", [] { RunCommand(L"shutdown.exe", L"/r /t 0"); }));
 
     auto add = [&](UIElement const& e) { rail.Children().Append(e); };
+    // Windows' own toggle sits in the MainMenu the mod hides.
+    g_companionButton = RailButton(L"\uE8EA", L"", [] { ToggleCompanion(); });
+    add(g_companionButton);
+    UpdateCompanionButton();
     add(RailButton(L"", L"Account", nullptr, user));
     add(RailButton(L"", L"Documents", [] { Launch(L"shell:Personal"); }));
     add(RailButton(L"", L"Pictures",
@@ -5969,8 +5982,9 @@ bool ListShown() {
 
 // LIST WIDTH SETTER
 // Sets the All apps list column to `width` and Start's width to match, the
-// list's content moving left by what the column lacks; the root's SizeChanged
-// resizes the backdrop and frame clips in the same layout pass.
+// list's content moving left by what the column lacks, and the mobile device
+// panel beside it; the root's SizeChanged resizes the backdrop and frame
+// clips in the same layout pass.
 void SetListWidth(double width) {
     g_listWidth = width;
     // Pixels rather than Auto, so the column cannot grow back to fit anything.
@@ -5982,10 +5996,12 @@ void SetListWidth(double width) {
     if (IsFullScreen()) {
         g_root.Width(g_fullWidth > 0 ? g_fullWidth
                                      : std::numeric_limits<double>::quiet_NaN());
-        return;
+    } else {
+        g_root.Width(kRailWidth + width + kTileAreaInset +
+                     g_shownColumns * (g_grid.groupWidth + g_grid.columnGap));
     }
-    g_root.Width(kRailWidth + width + kTileAreaInset +
-                 g_shownColumns * (g_grid.groupWidth + g_grid.columnGap));
+    // In the same frame, so the mobile device panel keeps pace with a slide.
+    PlaceCompanion();
 }
 
 
@@ -8582,9 +8598,9 @@ bool SyncGrid() {
 
 // COLUMN FIT COUNTER
 // Counts the group columns that fit, 1 to kMaxColumns, across the work area of
-// the monitor Start is on, beside the rail, the All apps list and what
-// SideRoom keeps clear, or in full screen mode beside the rail alone; fills
-// `where` with that work area, for the log.
+// the monitor Start is on, beside the rail, the All apps list, the mobile
+// device panel and what SideRoom keeps clear, or in full screen mode beside
+// the rail alone; fills `where` with that work area, for the log.
 int FitColumns(std::wstring* where = nullptr) {
     double step = g_grid.groupWidth + g_grid.columnGap;
     if (IsFullScreen()) {
@@ -8613,7 +8629,7 @@ int FitColumns(std::wstring* where = nullptr) {
         list = std::max({list, g_slideFrom, g_slideTo});
     }
     double room = w * 96.0 / dpi - SideRoom() - kRailWidth - list -
-                  kTileAreaInset;
+                  kTileAreaInset - CompanionRoom();
     if (where) {
         wchar_t s[64];
         swprintf_s(s, L"work area %dx%d @ %d%%", w, h, MulDiv(dpi, 100, 96));
@@ -9938,6 +9954,7 @@ void ApplyScreenMode() {
     if (g_railViews) {
         g_railViews.Visibility(full ? Visibility::Visible : Visibility::Collapsed);
     }
+    UpdateCompanionButton();
     ShowJumpOverlay(false);
     ApplyPlacement();
     FitStart();
@@ -10259,6 +10276,10 @@ bool SameValue(wf::IInspectable const& a, wf::IInspectable const& b) {
         auto y = b.try_as<wf::IReference<Visibility>>();
         return y && x.Value() == y.Value();
     }
+    if (auto x = a.try_as<wf::IReference<GridLength>>()) {
+        auto y = b.try_as<wf::IReference<GridLength>>();
+        return y && x.Value() == y.Value();
+    }
     return false;
 }
 
@@ -10429,10 +10450,10 @@ std::optional<RECT> StartButtonRect(HMONITOR monitor) {
 
 
 // FRAME WIDTH READER
-// Reads how wide Start is now in DIPs.
+// Reads how wide Start is now in DIPs, with the mobile device panel beside it.
 double FrameWidth() {
     double w = g_root.Width();
-    return std::isnan(w) ? g_root.ActualWidth() : w;
+    return (std::isnan(w) ? g_root.ActualWidth() : w) + CompanionRoom();
 }
 
 
@@ -10628,6 +10649,7 @@ void ApplyPlacement() {
     g_anchorH = h == HorizontalAlignment::Stretch ? HorizontalAlignment::Left : h;
     g_anchorV = v == VerticalAlignment::Stretch ? VerticalAlignment::Bottom : v;
     UpdateGrips();
+    PlaceCompanion();
     static std::wstring logged;
     wchar_t line[160];
     if (p.windows) {
@@ -10965,6 +10987,256 @@ void UpdateGrips() {
 
 
 // =============================================================================
+// MOBILE DEVICE PANEL
+// =============================================================================
+// Keeps Windows' own mobile device panel visible to the right of Start by
+// leaving it alone in Windows' AnimationRoot, placed beside g_root.
+
+// The gap between Start and the panel, Windows 11's, and the panel's width
+// before its first layout, as Windows sets it.
+constexpr double kCompanionGap = 12;
+constexpr double kCompanionWidth = 356;
+// Windows' AnimationRoot, kept visible with only the panel in it; the panel,
+// Grid#RightCompanionContainerGrid, whose visibility Windows drives; and the
+// ShowHideCompanion toggle in the hidden MainMenu. Null when Start has none.
+xc::Grid g_animationRoot{nullptr};
+FrameworkElement g_companion{nullptr};
+xc::Primitives::ToggleButton g_companionToggle{nullptr};
+// The Visibility callbacks on the panel and the toggle, and the panel's
+// SizeChanged handler.
+int64_t g_companionToken = 0;
+int64_t g_toggleToken = 0;
+winrt::event_token g_companionSizeToken{};
+// Set while a refit for the panel waits on the dispatcher.
+bool g_companionQueued = false;
+
+
+// COMPANION ROOM MEASURER
+// Measures the room the panel takes beside Start in DIPs, gap included, or 0
+// while it is hidden or in full screen mode.
+double CompanionRoom() {
+    if (!g_companion || IsFullScreen() ||
+        g_companion.Visibility() != Visibility::Visible) {
+        return 0;
+    }
+    double w = g_companion.ActualWidth();
+    if (w <= 0) {
+        w = std::isnan(g_companion.Width()) ? kCompanionWidth : g_companion.Width();
+    }
+    return kCompanionGap + w;
+}
+
+
+// COMPANION PLACER
+// Places AnimationRoot so the panel stands beside Start, as tall as it and
+// hanging from the same side, or collapses it in full screen mode; call on
+// the UI thread whenever Start's width, height or anchor changes.
+void PlaceCompanion() {
+    if (!g_animationRoot || !g_root || g_unloading) {
+        return;
+    }
+    auto el = g_animationRoot;
+    // Overrides one of AnimationRoot's properties (OverrideProperty).
+    auto set = [&](DependencyProperty const& prop, wchar_t const* name,
+                   wf::IInspectable const& value) {
+        OverrideProperty(el, prop, name, value);
+    };
+    using FE = FrameworkElement;
+    bool full = IsFullScreen();
+    set(UIElement::VisibilityProperty(), L"AnimationRoot.Visibility",
+        full ? winrt::box_value(Visibility::Collapsed) : nullptr);
+    if (full) {
+        return;
+    }
+    double inf = std::numeric_limits<double>::infinity();
+    double width = g_root.Width();
+    if (std::isnan(width)) width = g_root.ActualWidth();
+    set(FE::WidthProperty(), L"AnimationRoot.Width",
+        winrt::box_value(std::numeric_limits<double>::quiet_NaN()));
+    set(FE::MinWidthProperty(), L"AnimationRoot.MinWidth", winrt::box_value(0.0));
+    set(FE::MaxWidthProperty(), L"AnimationRoot.MaxWidth", winrt::box_value(inf));
+    set(FE::HeightProperty(), L"AnimationRoot.Height", winrt::box_value(g_height));
+    set(FE::MinHeightProperty(), L"AnimationRoot.MinHeight", winrt::box_value(0.0));
+    set(FE::MaxHeightProperty(), L"AnimationRoot.MaxHeight", winrt::box_value(inf));
+    set(FE::HorizontalAlignmentProperty(), L"AnimationRoot.HorizontalAlignment",
+        winrt::box_value(HorizontalAlignment::Left));
+    set(FE::VerticalAlignmentProperty(), L"AnimationRoot.VerticalAlignment",
+        winrt::box_value(g_root.VerticalAlignment()));
+    set(xc::Grid::PaddingProperty(), L"AnimationRoot.Padding",
+        winrt::box_value(Thickness{}));
+    set(FE::MarginProperty(), L"AnimationRoot.Margin",
+        winrt::box_value(Thickness{width + kCompanionGap, 0, 0, 0}));
+}
+
+
+// COMPANION REFIT QUEUER
+// Queues a refit for the panel showing, hiding or resizing: places Start
+// again, as its frame got wider or narrower, and refits the group columns.
+void QueueCompanionRefit() {
+    if (g_companionQueued || !g_dispatcher) {
+        return;
+    }
+    g_companionQueued = true;
+    g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
+        g_companionQueued = false;
+        if (g_unloading || !g_injected) {
+            return;
+        }
+        ApplyPlacement();
+        RefitColumns();
+    });
+}
+
+
+// COMPANION BUTTON UPDATER
+// Shows the rail's mobile device button while Windows shows its own toggle
+// and Start is not full screen, with a tooltip naming what a click does.
+void UpdateCompanionButton() {
+    if (!g_companionButton) {
+        return;
+    }
+    bool shown = g_companionToggle && !IsFullScreen() &&
+                 g_companionToggle.Visibility() == Visibility::Visible;
+    g_companionButton.Visibility(shown ? Visibility::Visible : Visibility::Collapsed);
+    if (shown) {
+        auto checked = g_companionToggle.IsChecked();
+        bool open = checked && checked.Value();
+        xc::ToolTipService::SetToolTip(
+            g_companionButton,
+            winrt::box_value(open ? L"Hide mobile device" : L"Show mobile device"));
+    }
+}
+
+
+// COMPANION TOGGLER
+// Shows or hides the panel by toggling Windows' own ShowHideCompanion, as
+// Narrator would, so Start keeps and saves the choice itself.
+void ToggleCompanion() {
+    if (!g_companionToggle) {
+        return;
+    }
+    auto checked = g_companionToggle.IsChecked();
+    bool was = checked && checked.Value();
+    try {
+        Automation::Peers::ToggleButtonAutomationPeer(g_companionToggle).Toggle();
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[companion] toggling through automation failed, %08X; setting it",
+            e.code().value);
+        g_companionToggle.IsChecked(!was);
+    }
+    checked = g_companionToggle.IsChecked();
+    Log(L"[companion] toggle %d -> %d, panel %s", was, checked && checked.Value(),
+        g_companion && g_companion.Visibility() == Visibility::Visible ? L"visible"
+                                                                        : L"collapsed");
+    UpdateCompanionButton();
+}
+
+
+// COMPANION FINDER
+// Finds the panel and its toggle in AnimationRoot `root` and hides every
+// other child of it into g_hidden, so only the panel and its shadow show;
+// false, hiding nothing, when the panel is missing.
+bool FindCompanion(xc::Grid const& root) {
+    FrameworkElement panel{nullptr};
+    for (auto const& child : root.Children()) {
+        auto fe = child.try_as<FrameworkElement>();
+        if (fe && fe.Name() == L"RightCompanionContainerGrid") panel = fe;
+    }
+    if (!panel) {
+        Log(L"[companion] no RightCompanionContainerGrid, hiding AnimationRoot");
+        return false;
+    }
+    // Breadth first, before MainMenu collapses, bounded as Start's tree is big.
+    xc::Primitives::ToggleButton toggle{nullptr};
+    std::vector<DependencyObject> queue{root};
+    for (size_t i = 0; i < queue.size() && i < 4000 && !toggle; i++) {
+        auto fe = queue[i].try_as<FrameworkElement>();
+        if (fe && fe.Name() == L"ShowHideCompanion") {
+            toggle = fe.try_as<xc::Primitives::ToggleButton>();
+        }
+        int n = xm::VisualTreeHelper::GetChildrenCount(queue[i]);
+        for (int c = 0; c < n; c++) {
+            queue.push_back(xm::VisualTreeHelper::GetChild(queue[i], c));
+        }
+    }
+    for (auto const& child : root.Children()) {
+        auto fe = child.try_as<FrameworkElement>();
+        std::wstring name = fe ? std::wstring(fe.Name()) : L"";
+        if (name == L"RightCompanionContainerGrid" ||
+            name == L"RightCompanionDropShadow") {
+            continue;
+        }
+        g_hidden.emplace_back(child, child.Visibility());
+        child.Visibility(Visibility::Collapsed);
+    }
+    g_animationRoot = root;
+    g_companion = panel;
+    g_companionToggle = toggle;
+    int column = xc::Grid::GetColumn(panel);
+    auto columns = root.ColumnDefinitions();
+    // A collapsed MainMenu still leaves a fixed column's width before the panel.
+    for (int c = 0; c < column && c < (int)columns.Size(); c++) {
+        OverrideProperty(columns.GetAt(c), xc::ColumnDefinition::WidthProperty(),
+                         L"AnimationRoot column width",
+                         winrt::box_value(GridLengthHelper::FromPixels(0)));
+        OverrideProperty(columns.GetAt(c), xc::ColumnDefinition::MinWidthProperty(),
+                         L"AnimationRoot column min width", winrt::box_value(0.0));
+    }
+    g_companionToken = panel.RegisterPropertyChangedCallback(
+        UIElement::VisibilityProperty(), [](auto&&, auto&&) {
+            if (g_unloading || !g_companion) return;
+            Log(L"[companion] panel %s", g_companion.Visibility() == Visibility::Visible
+                                             ? L"shown"
+                                             : L"hidden");
+            UpdateCompanionButton();
+            QueueCompanionRefit();
+        });
+    g_companionSizeToken = panel.SizeChanged([](auto&&, auto&&) {
+        if (!g_unloading) QueueCompanionRefit();
+    });
+    if (toggle) {
+        g_toggleToken = toggle.RegisterPropertyChangedCallback(
+            UIElement::VisibilityProperty(), [](auto&&, auto&&) {
+                if (!g_unloading) UpdateCompanionButton();
+            });
+    }
+    Log(L"[companion] panel %s in column %d of %u, %.0fx%.0f; toggle %s",
+        panel.Visibility() == Visibility::Visible ? L"visible" : L"collapsed", column,
+        columns.Size(), panel.ActualWidth(), panel.ActualHeight(),
+        toggle ? (toggle.Visibility() == Visibility::Visible ? L"visible" : L"collapsed")
+               : L"not found");
+    return true;
+}
+
+
+// COMPANION FORGETTER
+// Stops watching the panel and its toggle and forgets them, for Remove and a
+// Start that rebuilt its UI; RestoreOverrides puts AnimationRoot back.
+void ForgetCompanion() {
+    try {
+        if (g_companion && g_companionToken) {
+            g_companion.UnregisterPropertyChangedCallback(UIElement::VisibilityProperty(),
+                                                          g_companionToken);
+        }
+        if (g_companion && g_companionSizeToken) {
+            g_companion.SizeChanged(g_companionSizeToken);
+        }
+        if (g_companionToggle && g_toggleToken) {
+            g_companionToggle.UnregisterPropertyChangedCallback(
+                UIElement::VisibilityProperty(), g_toggleToken);
+        }
+    } catch (...) {
+    }
+    g_companionToken = g_toggleToken = 0;
+    g_companionSizeToken = {};
+    g_animationRoot = nullptr;
+    g_companion = nullptr;
+    g_companionToggle = nullptr;
+}
+
+
+
+// =============================================================================
 // START BUTTON
 // =============================================================================
 // Reads where each taskbar's Start button is through UI Automation, on a
@@ -11212,8 +11484,14 @@ void Inject() {
         g_dispatcher = Window::Current().Dispatcher();
         // Left on the tree of a Start that rebuilt its UI.
         RestoreOverrides();
+        ForgetCompanion();
         g_hidden.clear();
         for (auto const& child : frame.Children()) {
+            // AnimationRoot stays, showing only the mobile device panel.
+            auto grid = child.try_as<xc::Grid>();
+            if (grid && grid.Name() == L"AnimationRoot" && FindCompanion(grid)) {
+                continue;
+            }
             g_hidden.emplace_back(child, child.Visibility());
             child.Visibility(Visibility::Collapsed);
         }
@@ -11400,6 +11678,7 @@ void Remove() {
     } catch (...) {
     }
     RestoreOverrides();
+    ForgetCompanion();
     // The cursor is the CoreWindow's, which outlives the mod's UI.
     g_resize = {};
     SetGripCursor(-1);
@@ -11469,6 +11748,7 @@ void Remove() {
     g_hamburger = nullptr;
     g_railViews = nullptr;
     g_tileScroll = nullptr;
+    g_companionButton = nullptr;
     g_blurHost = nullptr;
     g_backdropSprite = nullptr;
     g_backdropAsked = -1;

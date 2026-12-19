@@ -126,6 +126,7 @@ update breaks something.
   | --- | --- |
   | "deduced return type" on `begin` | include `winrt/Windows.Foundation.Collections.h` |
   | "deduced return type" on `Position` | include `winrt/Windows.UI.Input.h` |
+  | "deduced return type" on `Toggle` | include `winrt/Windows.UI.Xaml.Automation.Provider.h` |
   | undefined `FOLDERID_*` | link `-luuid` |
 
 ## Known gaps

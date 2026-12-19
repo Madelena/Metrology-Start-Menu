@@ -39,6 +39,7 @@ The narrow column of buttons on Start's far left.
 | **Folder buttons** | Documents and Pictures today. Later the folders chosen in Windows' Start settings *(planned, #7)*. |
 | **Settings button** | Opens Windows Settings. |
 | **Power button** | Opens the power menu: Sleep, Shut down, Restart. |
+| **Mobile device button** | Above the Account button, shown only while Windows offers its own mobile device toggle, which the mod hides with the rest of Windows' Start. It shows or hides the mobile device panel through that toggle, so Windows keeps the choice. |
 | **Hamburger button** | Top of the rail. It shows and hides the All apps list, or in full screen mode switches between the tiles and the All apps view. Its tooltip says which a click will do. |
 | **Pinned tiles and All apps buttons** | Under the hamburger button in full screen mode only, as in Windows 10: they show the tiles or the All apps view. |
 
@@ -162,6 +163,6 @@ Windows' Start content, which the mod hides. Use these names when referring to W
 | --- | --- |
 | **Pinned section** | Windows 11's grid of pinned apps. Kept in sync with the first group *(planned, #11)*. |
 | **Recommended section** | Windows 11's recent files and apps. The mod does not show it. |
-| **Mobile device panel** | The Phone Link panel at Start's side, controlled by "Show mobile device in Start". Kept on the right *(planned, #8)*. |
+| **Mobile device panel** | The Phone Link panel at Start's side, controlled by "Show mobile device in Start". The mod keeps Windows' own panel to the right of Start, as tall as Start, showing only when Windows would show it, and hides it in full screen mode; group columns fit beside it. An experiment (#8). |
 | **Windows search** | The search panel Windows 11 shows when you type in Start. Sized and placed to match Start *(planned, #27)*. |
 | **Start settings** | Settings > Personalization > Start, which the mod should follow *(planned, #7)*. |
