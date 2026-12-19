@@ -27,6 +27,8 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - Start opens at the Start button by default, as in Windows 10. The Settings
   tab can leave it where Windows 11 puts its own Start, or fix it to a side
   or corner of the screen, with padding from the edges.
+- Drag Start's top or side edge to resize it, as in Windows 10. The height
+  is free; the width stops at whole group columns.
 */
 // ==/WindhawkModReadme==
 
@@ -237,7 +239,13 @@ constexpr wchar_t kRootName[] = L"Win10StartTilesRoot";
 constexpr wchar_t kIconFont[] = L"Segoe Fluent Icons,Segoe MDL2 Assets";
 constexpr double kRailWidth = 48;
 constexpr double kListWidth = 280;
+// Start's height until its top or bottom edge is dragged (Layout::height),
+// and the least it can be dragged to, which still holds every rail button.
 constexpr double kStartHeight = 680;
+constexpr double kMinStartHeight = 400;
+// The thickness of the resize grips along Start's free edges (THE GRIP
+// BUILDER); corners take twice it.
+constexpr double kGripSize = 6;
 // The most group columns the layout can ask for (columnCount).
 constexpr int kMaxColumns = 6;
 // The tile area's inset left of its first group column.
@@ -330,6 +338,7 @@ struct Layout {
     int columns = 2;
     int columnsSetting = 0;  // columnCount last seen; see ReconcileColumns
     bool allApps = true;     // All apps list shown; see ShowAllApps
+    double height = 0;       // DIPs dragged to, 0 for kStartHeight; see FitHeight
     Choice theme;
     Choice tileStyle;
     Choice background;
@@ -478,6 +487,8 @@ winrt::event_token g_effectsToken{};
 winrt::event_token g_activatedToken{};
 winrt::event_token g_windowSizeToken{};
 xc::Grid g_root{nullptr};
+// Start's height on screen: the layout's, clamped to the monitor (FitHeight).
+double g_height = kStartHeight;
 // The search box and list together, collapsed when the list is hidden.
 FrameworkElement g_appColumn{nullptr};
 // Clip of the Canvas holding g_appColumn, trimmed to the list's grid column
@@ -549,6 +560,7 @@ void DimReveal(bool animate);
 void ApplyPlacement();
 void RequestButtonRead();
 double SideRoom();
+void UpdateGrips();
 
 
 
@@ -835,6 +847,10 @@ void SaveLayout() {
                        wj::JsonValue::CreateNumberValue(g_layout.columnsSetting));
     root.SetNamedValue(L"allApps",
                        wj::JsonValue::CreateBooleanValue(g_layout.allApps));
+    // Written only once dragged, so an unresized Start saves as it always has.
+    if (g_layout.height > 0) {
+        root.SetNamedValue(L"height", wj::JsonValue::CreateNumberValue(g_layout.height));
+    }
     for (auto const& spec : kChoices) {
         Choice const& c = g_layout.*spec.field;
         root.SetNamedValue(spec.key,
@@ -997,6 +1013,7 @@ bool LoadLayout() {
         (int)root.GetNamedNumber(L"columns", 2), 1, kMaxColumns);
     layout.columnsSetting = (int)root.GetNamedNumber(L"columnsSetting", 0);
     layout.allApps = root.GetNamedBoolean(L"allApps", true);
+    layout.height = std::clamp(root.GetNamedNumber(L"height", 0), 0.0, 10000.0);
     // Missing in layouts saved before these choices, so never seen, and
     // ReconcileAppearance gives them the settings, defaults unless changed.
     for (auto const& spec : kChoices) {
@@ -1092,10 +1109,11 @@ void SeedLayout() {
     for (size_t i = 0; g.tiles.size() < 6 && i < g_apps.size(); i++) {
         g.tiles.push_back({g_apps[i].id, 1, true});
     }
-    // Keeps a hamburger click and the appearance on screen, which came from
-    // Inject or a menu choice before the first layout existed.
+    // Keeps a hamburger click, a resize and the appearance on screen, which
+    // came from Inject or a menu choice before the first layout existed.
     Layout seeded;
     seeded.allApps = g_layout.allApps;
+    seeded.height = g_layout.height;
     seeded.theme = g_layout.theme;
     seeded.tileStyle = g_layout.tileStyle;
     seeded.background = g_layout.background;
@@ -2142,9 +2160,9 @@ struct JumpObjects {
 
 // The tallest a menu row can be; MenuFlyouts are clipped at Start's frame.
 constexpr double kMenuRowPx = 40;
-// Jump List rows in a menu, category headers included: what the frame holds
-// less the tile menu's own 5 items, the separator and the flyout's padding.
-constexpr size_t kJumpRows = (size_t)(kStartHeight / kMenuRowPx) - 7;
+// Jump List rows a read keeps, category headers included, for the tallest
+// Start; a menu shows only what Start's height holds (JumpRows).
+constexpr size_t kJumpRowsMax = 40;
 // Recent files faces per tile.
 constexpr size_t kThumbMax = 5;
 // How long a read serves the menus before they ask again, and how long a menu
@@ -2348,10 +2366,10 @@ winrt::com_ptr<IObjectArray> ReadPinnedList(std::wstring const& appId) {
     winrt::com_ptr<IAutoDestList10> v10;
     if (SUCCEEDED(unk->QueryInterface(kIidAutoDestList, v7.put_void())) &&
         SUCCEEDED(v7->Initialize(appId.c_str(), nullptr, nullptr))) {
-        v7->GetList(0, kJumpRows, IID_PPV_ARGS(pinned.put()));
+        v7->GetList(0, kJumpRowsMax, IID_PPV_ARGS(pinned.put()));
     } else if (SUCCEEDED(unk->QueryInterface(kIidAutoDestList10, v10.put_void())) &&
                SUCCEEDED(v10->Initialize(appId.c_str(), nullptr, nullptr))) {
-        v10->GetList(0, kJumpRows, 1, IID_PPV_ARGS(pinned.put()));
+        v10->GetList(0, kJumpRowsMax, 1, IID_PPV_ARGS(pinned.put()));
     }
     list.copy_from(pinned.get());
     return list;
@@ -2376,27 +2394,40 @@ winrt::com_ptr<IDestList> OpenCustomList(std::wstring const& appId) {
 }
 
 
-// JUMP LIST TRIMMER
-// Trims a Jump List to kJumpRows menu rows, headers included, from the ends of
-// Recent first, then Frequent, custom categories, Pinned and Tasks.
-void TrimJumpList(JumpData& data, JumpObjects& objs) {
+// JUMP ROW COUNTER
+// Counts the entries of each category that fit in `budget` menu rows, headers
+// included, cutting from the ends of Recent first, then Frequent, custom
+// categories, Pinned and Tasks; a category cut to 0 shows no header.
+std::vector<size_t> CountJumpRows(JumpData const& data, size_t budget) {
+    std::vector<size_t> counts;
     // Each category, never empty here, also takes a row for its header.
     size_t rows = 0;
-    for (auto const& c : data.categories) rows += 1 + c.entries.size();
+    for (auto const& c : data.categories) {
+        counts.push_back(c.entries.size());
+        rows += 1 + c.entries.size();
+    }
     for (int kind : {kJumpRecent, kJumpFrequent, kJumpCustom, kJumpPinned, kJumpTasks}) {
-        for (size_t c = data.categories.size(); c-- > 0 && rows > kJumpRows;) {
-            auto& entries = data.categories[c].entries;
-            while (data.categories[c].kind == kind && rows > kJumpRows &&
-                   !entries.empty()) {
-                entries.pop_back();
-                objs.lists[c].pop_back();
+        for (size_t c = counts.size(); c-- > 0 && rows > budget;) {
+            while (data.categories[c].kind == kind && rows > budget && counts[c]) {
+                counts[c]--;
                 // A category's last entry takes its header with it.
-                rows -= entries.empty() ? 2 : 1;
+                rows -= counts[c] ? 1 : 2;
             }
         }
     }
+    return counts;
+}
+
+
+// JUMP LIST TRIMMER
+// Trims a Jump List to kJumpRowsMax menu rows (CountJumpRows), dropping the
+// categories left empty.
+void TrimJumpList(JumpData& data, JumpObjects& objs) {
+    auto counts = CountJumpRows(data, kJumpRowsMax);
     for (size_t c = data.categories.size(); c-- > 0;) {
-        if (data.categories[c].entries.empty()) {
+        data.categories[c].entries.resize(counts[c]);
+        objs.lists[c].resize(counts[c]);
+        if (!counts[c]) {
             data.categories.erase(data.categories.begin() + c);
             objs.lists.erase(objs.lists.begin() + c);
         }
@@ -5494,28 +5525,45 @@ void OpenJumpEntry(std::wstring const& id, int gen, size_t category, size_t entr
 }
 
 
+// JUMP ROW BUDGETER
+// Budgets the Jump List rows a menu shows, headers included: what Start's
+// height holds less the tile menu's own 5 items, the separator and the
+// flyout's padding, as menus are clipped at Start's frame.
+size_t JumpRows() {
+    return (size_t)std::max(3.0, std::floor(g_height / kMenuRowPx) - 7);
+}
+
+
 // JUMP ITEM ADDER
-// Adds an app's Jump List to `menu`: each category's name as a header that
-// takes no clicks, its entries, then a separator; nothing when it has none.
+// Adds an app's Jump List to `menu`, cut to JumpRows: each category's name as
+// a header that takes no clicks, its entries, then a separator; nothing when
+// it has none.
 void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id) {
     if (id.starts_with(L"rss:") || g_unloading) {
         return;
     }
     JumpData data = GetJumpList(id);
+    auto counts = CountJumpRows(data, JumpRows());
+    bool any = false;
     for (size_t c = 0; c < data.categories.size(); c++) {
         auto const& cat = data.categories[c];
+        if (!counts[c]) {
+            continue;
+        }
+        any = true;
         xc::MenuFlyoutItem header;
         header.Text(cat.name);
         header.IsEnabled(false);
         menu.Items().Append(header);
-        for (size_t e = 0; e < cat.entries.size(); e++) {
+        // Entries keep their indexes in the read, which OpenJumpEntry opens.
+        for (size_t e = 0; e < counts[c]; e++) {
             int gen = data.gen;
             menu.Items().Append(MenuItem(cat.entries[e].name.c_str(), [id, gen, c, e] {
                 OpenJumpEntry(id, gen, c, e);
             }, cat.entries[e].file ? L"\uE8A5" : nullptr));
         }
     }
-    if (!data.categories.empty()) {
+    if (any) {
         menu.Items().Append(xc::MenuFlyoutSeparator());
     }
 }
@@ -5832,7 +5880,7 @@ UIElement BuildAppColumn() {
     // column gets, so a slide moves the list instead of squashing it.
     col.Width(kListWidth);
     // A Canvas measures without a height limit, which would lay out every row.
-    col.Height(kStartHeight);
+    col.Height(g_height);
     xc::Canvas host;
     host.Children().Append(col);
     g_appClip = xm::RectangleGeometry();
@@ -5869,7 +5917,7 @@ void SetListWidth(double width) {
     g_root.ColumnDefinitions().GetAt(1).Width(GridLengthHelper::FromPixels(width));
     if (g_appColumn && g_appClip) {
         xc::Canvas::SetLeft(g_appColumn, width - kListWidth);
-        g_appClip.Rect({0, 0, (float)width, (float)kStartHeight});
+        g_appClip.Rect({0, 0, (float)width, (float)g_height});
     }
     g_root.Width(kRailWidth + width + kTileAreaInset +
                  g_shownColumns * (g_grid.groupWidth + g_grid.columnGap));
@@ -8445,18 +8493,17 @@ bool SyncGrid() {
 }
 
 
-// SHOWN COLUMN COUNTER
-// Counts the group columns to show: g_layout.columns, cut to as many as fit
-// across the work area of the monitor Start is on, beside the rail, the All
-// apps list and what SideRoom keeps clear; logs each new cut.
-int CountShownColumns() {
-    int columns = std::clamp(g_layout.columns, 1, kMaxColumns);
+// COLUMN FIT COUNTER
+// Counts the group columns that fit, 1 to kMaxColumns, across the work area of
+// the monitor Start is on, beside the rail, the All apps list and what
+// SideRoom keeps clear; fills `where` with that work area, for the log.
+int FitColumns(std::wstring* where = nullptr) {
     HWND wnd = FindStartWindow();
     HMONITOR monitor = wnd ? MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST)
                            : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(monitor, &info)) {
-        return columns;
+        return kMaxColumns;
     }
     UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
     if (!dpi) {
@@ -8472,17 +8519,31 @@ int CountShownColumns() {
     }
     double room = w * 96.0 / dpi - SideRoom() - kRailWidth - list -
                   kTileAreaInset;
-    int fit = std::clamp(
+    if (where) {
+        wchar_t s[64];
+        swprintf_s(s, L"work area %dx%d @ %d%%", w, h, MulDiv(dpi, 100, 96));
+        *where = s;
+    }
+    return std::clamp(
         (int)std::floor(room / (g_grid.groupWidth + g_grid.columnGap)), 1,
         kMaxColumns);
+}
+
+
+// SHOWN COLUMN COUNTER
+// Counts the group columns to show: g_layout.columns, cut to as many as fit
+// (FitColumns); logs each new cut.
+int CountShownColumns() {
+    int columns = std::clamp(g_layout.columns, 1, kMaxColumns);
+    std::wstring where;
+    int fit = FitColumns(&where);
     static std::wstring logged;
     if (fit >= columns) {
         logged.clear();
         return columns;
     }
-    wchar_t line[96];
-    swprintf_s(line, L"[fit] columns %d -> %d (work area %dx%d @ %d%%)", columns,
-               fit, w, h, MulDiv(dpi, 100, 96));
+    wchar_t line[128];
+    swprintf_s(line, L"[fit] columns %d -> %d (%s)", columns, fit, where.c_str());
     if (logged != line) {
         logged = line;
         Log(L"%s", line);
@@ -10005,6 +10066,10 @@ std::vector<Override> g_overrides;
 bool g_inPlacement = false;
 // Set while a placement waits on the dispatcher (QueuePlacement).
 bool g_placementQueued = false;
+// The sides of its window Start is anchored to, which its resize grips keep
+// still (UpdateGrips).
+HorizontalAlignment g_anchorH = HorizontalAlignment::Left;
+VerticalAlignment g_anchorV = VerticalAlignment::Bottom;
 
 // Where FrameRoot puts Start in its window; `windows` leaves it to Windows.
 struct Placement {
@@ -10249,6 +10314,40 @@ double SideRoom() {
 }
 
 
+// HEIGHT LIMIT READER
+// Reads the tallest Start can be on the monitor it is on now, in DIPs: the
+// work area's height less what SideRoom keeps clear at its top and bottom.
+double MaxStartHeight() {
+    StartGeometry geo;
+    double height = ReadStartGeometry(geo)
+                        ? geo.height - geo.inset.Top - geo.inset.Bottom
+                        : (double)Window::Current().Bounds().Height;
+    return std::max(kMinStartHeight, height - SideRoom());
+}
+
+
+// HEIGHT FITTER
+// Fits Start's height to the layout's, clamped to `max` or what the monitor
+// holds (MaxStartHeight), without saving the clamp, so one height serves
+// every monitor; sets g_height, g_root and the All apps list's clip.
+void FitHeight(double max = 0) {
+    if (!g_root) {
+        return;
+    }
+    double asked = g_layout.height > 0 ? g_layout.height : kStartHeight;
+    double height =
+        std::clamp(asked, kMinStartHeight, max > 0 ? max : MaxStartHeight());
+    if (height == g_height && g_root.Height() == height) {
+        return;
+    }
+    g_height = height;
+    g_root.Height(height);
+    if (g_appClip) {
+        g_appClip.Rect({0, 0, (float)g_listWidth, (float)height});
+    }
+}
+
+
 // PLACEMENT CHOOSER
 // Chooses where FrameRoot puts Start in its window, from the Start position
 // settings and the Start button's rect; Windows' own placement when the
@@ -10301,7 +10400,7 @@ Placement ChoosePlacement() {
         p.h = left ? HorizontalAlignment::Left : HorizontalAlignment::Right;
         p.v = VerticalAlignment::Top;
         double y = (button->top - geo.window.top) * geo.scale;
-        double height = g_root.ActualHeight();
+        double height = g_height;
         p.margin.Top = clamp(y, m.Top, geo.height - m.Bottom - height);
         p.margin.Bottom = 0;
     } else {
@@ -10341,6 +10440,8 @@ void ApplyPlacement() {
     set(FE::MinHeightProperty(), L"FrameRoot.MinHeight", winrt::box_value(0.0));
     set(FE::MaxWidthProperty(), L"FrameRoot.MaxWidth", winrt::box_value(inf));
     set(FE::MaxHeightProperty(), L"FrameRoot.MaxHeight", winrt::box_value(inf));
+    // First, as a side taskbar's placement reads the height.
+    FitHeight();
     Placement p = ChoosePlacement();
     wf::IInspectable none{nullptr};
     set(FE::HorizontalAlignmentProperty(), L"FrameRoot.HorizontalAlignment",
@@ -10357,6 +10458,12 @@ void ApplyPlacement() {
                                  ? VerticalAlignment::Bottom
                              : p.v == VerticalAlignment::Top ? VerticalAlignment::Top
                                                              : VerticalAlignment::Center);
+    // Inside a stretched FrameRoot, Start keeps to its own left and bottom.
+    auto h = p.windows ? frame.HorizontalAlignment() : p.h;
+    auto v = p.windows ? frame.VerticalAlignment() : p.v;
+    g_anchorH = h == HorizontalAlignment::Stretch ? HorizontalAlignment::Left : h;
+    g_anchorV = v == VerticalAlignment::Stretch ? VerticalAlignment::Bottom : v;
+    UpdateGrips();
     static std::wstring logged;
     wchar_t line[160];
     if (p.windows) {
@@ -10423,6 +10530,269 @@ void LogFrame(xc::Panel const& frame) {
         }
     } catch (winrt::hresult_error const& e) {
         Log(L"[frame] logging failed: %08X", e.code().value);
+    }
+}
+
+
+
+// =============================================================================
+// RESIZE GRIPS
+// =============================================================================
+// Thin strips along Start's free edges that resize it as Windows 10's did:
+// the height freely, the width in whole group columns (g_layout.columns).
+
+// One grip: the edge it sits on, -1, 0 or 1 across (left, none, right) and up
+// and down (top, none, bottom), and its element.
+struct Grip {
+    int dx = 0, dy = 0;
+    xc::Border el{nullptr};
+};
+std::vector<Grip> g_grips;
+// The grip under the pointer, -1 for none, whose cursor the window shows.
+int g_gripHover = -1;
+
+// The resize under way: its grip and pointer, how far from the grip's edge
+// the pointer grabbed it, the column count it last asked for, the limits
+// read as it began, and whether the height changed.
+struct ResizeState {
+    bool active = false;
+    int grip = -1;
+    uint32_t pointer = 0;
+    wf::Point grab{};
+    int columns = 0;
+    int fit = kMaxColumns;
+    double maxHeight = kStartHeight;
+    bool resized = false;
+};
+ResizeState g_resize;
+// The cursor the window showed before a grip's, put back as the pointer
+// leaves the grips, and whether one is saved, as it may be null.
+wui::Core::CoreCursor g_cursorBefore{nullptr};
+bool g_cursorSaved = false;
+
+
+// GRIP CURSOR SETTER
+// Sets the window's cursor to the resize arrows for grip `index`, or, for -1,
+// back to the cursor it showed before.
+void SetGripCursor(int index) {
+    try {
+        auto core = Window::Current().CoreWindow();
+        if (index < 0 || index >= (int)g_grips.size()) {
+            if (g_cursorSaved) {
+                core.PointerCursor(g_cursorBefore ? g_cursorBefore
+                                                  : wui::Core::CoreCursor(
+                                                        wui::Core::CoreCursorType::Arrow, 0));
+            }
+            g_cursorBefore = nullptr;
+            g_cursorSaved = false;
+            return;
+        }
+        if (!g_cursorSaved) {
+            g_cursorBefore = core.PointerCursor();
+            g_cursorSaved = true;
+        }
+        using T = wui::Core::CoreCursorType;
+        int dx = g_grips[index].dx, dy = g_grips[index].dy;
+        T type = !dx   ? T::SizeNorthSouth
+                 : !dy ? T::SizeWestEast
+                 : dx == dy ? T::SizeNorthwestSoutheast
+                            : T::SizeNortheastSouthwest;
+        core.PointerCursor(wui::Core::CoreCursor(type, 0));
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[resize] setting the cursor failed: %08X", e.code().value);
+    }
+}
+
+
+// ROOT BOUNDS READER
+// Reads where Start is in its window, in DIPs.
+wf::Rect RootBounds() {
+    return g_root.TransformToVisual(nullptr).TransformBounds(
+        {0, 0, (float)g_root.ActualWidth(), (float)g_root.ActualHeight()});
+}
+
+
+// THE RESIZER
+// Resizes Start for the pointer at `pos` in window DIPs: the height freely,
+// the width to the nearest whole group column count that fits, committed as
+// the tile area menu's column items do.
+void ResizeTo(wf::Point pos) {
+    auto const& grip = g_grips[g_resize.grip];
+    auto b = RootBounds();
+    double x = pos.X - g_resize.grab.X, y = pos.Y - g_resize.grab.Y;
+    if (grip.dy) {
+        // Measured from the anchored side, or from the middle when centered,
+        // where Start grows both ways at once.
+        bool mid = g_anchorV == VerticalAlignment::Center;
+        double center = b.Y + b.Height / 2;
+        double h = grip.dy < 0 ? (mid ? 2 * (center - y) : b.Y + b.Height - y)
+                               : (mid ? 2 * (y - center) : y - b.Y);
+        h = std::clamp(std::round(h), kMinStartHeight, g_resize.maxHeight);
+        if (std::abs(h - g_height) >= 1) {
+            g_layout.height = h;
+            g_resize.resized = true;
+            FitHeight(g_resize.maxHeight);
+        }
+    }
+    if (grip.dx) {
+        bool mid = g_anchorH == HorizontalAlignment::Center;
+        double center = b.X + b.Width / 2;
+        double w = grip.dx > 0 ? (mid ? 2 * (x - center) : x - b.X)
+                               : (mid ? 2 * (center - x) : b.X + b.Width - x);
+        double step = g_grid.groupWidth + g_grid.columnGap;
+        double fixed = kRailWidth + g_listWidth + kTileAreaInset;
+        int n = std::clamp((int)std::lround((w - fixed) / step), 1, g_resize.fit);
+        if (n != g_resize.columns) {
+            g_resize.columns = n;
+            g_layout.columns = n;
+            Log(L"[resize] %d columns", n);
+            Commit();
+        }
+    }
+}
+
+
+// RESIZE ENDER
+// Ends a resize: saves a changed height, and puts the cursor back unless the
+// pointer, at `pos` in window DIPs, is still on a grip.
+void EndResize(wf::Point pos) {
+    if (!g_resize.active) {
+        return;
+    }
+    bool resized = g_resize.resized;
+    g_resize = {};
+    if (resized && g_layoutLoaded) {
+        SaveLayout();
+    }
+    Log(L"[resize] ended at %.0fpx high, %d columns", g_height, g_layout.columns);
+    g_gripHover = -1;
+    for (int i = 0; i < (int)g_grips.size(); i++) {
+        auto const& el = g_grips[i].el;
+        if (el.Visibility() == Visibility::Visible &&
+            RectHelper::Contains(el.TransformToVisual(nullptr).TransformBounds(
+                                     {0, 0, (float)el.ActualWidth(),
+                                      (float)el.ActualHeight()}),
+                                 pos)) {
+            g_gripHover = i;
+        }
+    }
+    SetGripCursor(g_gripHover);
+}
+
+
+// THE GRIP BUILDER
+// Builds the resize grips into g_root, four edges and four corners over
+// everything appended before them; UpdateGrips shows those on free edges.
+void BuildGrips() {
+    g_grips.clear();
+    g_gripHover = -1;
+    g_resize = {};
+    int span = (int)g_root.ColumnDefinitions().Size();
+    // Corners come last, so they sit over the edges they join.
+    constexpr int kEdges[][2] = {{0, -1}, {0, 1},  {-1, 0}, {1, 0},
+                                 {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    for (auto const& [dx, dy] : kEdges) {
+        xc::Border b;
+        // Transparent rather than null, so the grip takes the pointer.
+        b.Background(Brush(0, 0, 0, 0));
+        xc::Grid::SetColumnSpan(b, span);
+        b.HorizontalAlignment(dx < 0   ? HorizontalAlignment::Left
+                              : dx > 0 ? HorizontalAlignment::Right
+                                       : HorizontalAlignment::Stretch);
+        b.VerticalAlignment(dy < 0   ? VerticalAlignment::Top
+                            : dy > 0 ? VerticalAlignment::Bottom
+                                     : VerticalAlignment::Stretch);
+        if (dx) b.Width(dy ? 2 * kGripSize : kGripSize);
+        if (dy) b.Height(dx ? 2 * kGripSize : kGripSize);
+        b.Visibility(Visibility::Collapsed);
+        int index = (int)g_grips.size();
+        b.PointerEntered([index](auto&&, auto&&) {
+            if (!g_resize.active) {
+                g_gripHover = index;
+                SetGripCursor(index);
+            }
+        });
+        b.PointerExited([index](auto&&, auto&&) {
+            if (!g_resize.active && g_gripHover == index) {
+                g_gripHover = -1;
+                SetGripCursor(-1);
+            }
+        });
+        b.PointerPressed([index](wf::IInspectable const& sender,
+                                 xi::PointerRoutedEventArgs const& e) {
+            auto pt = e.GetCurrentPoint(nullptr);
+            bool press = pt.Properties().IsLeftButtonPressed() ||
+                         e.Pointer().PointerDeviceType() !=
+                             winrt::Windows::Devices::Input::PointerDeviceType::Mouse;
+            if (g_resize.active || g_dragActive || !press || !g_root) {
+                return;
+            }
+            // The width snaps against the list's settled width.
+            EndSlide();
+            auto const& grip = g_grips[index];
+            auto r = RootBounds();
+            ResizeState st;
+            st.active = true;
+            st.grip = index;
+            st.pointer = e.Pointer().PointerId();
+            st.grab = {grip.dx < 0 ? pt.Position().X - r.X
+                       : grip.dx > 0 ? pt.Position().X - (r.X + r.Width)
+                                     : 0,
+                       grip.dy < 0 ? pt.Position().Y - r.Y
+                       : grip.dy > 0 ? pt.Position().Y - (r.Y + r.Height)
+                                     : 0};
+            st.columns = g_shownColumns;
+            st.fit = FitColumns();
+            st.maxHeight = MaxStartHeight();
+            if (!sender.as<UIElement>().CapturePointer(e.Pointer())) {
+                return;
+            }
+            g_resize = st;
+            Log(L"[resize] started on edge %d,%d, up to %.0fpx high and %d columns",
+                grip.dx, grip.dy, st.maxHeight, st.fit);
+            e.Handled(true);
+        });
+        b.PointerMoved([](auto&&, xi::PointerRoutedEventArgs const& e) {
+            if (g_resize.active && e.Pointer().PointerId() == g_resize.pointer) {
+                ResizeTo(e.GetCurrentPoint(nullptr).Position());
+                e.Handled(true);
+            }
+        });
+        b.PointerReleased([](wf::IInspectable const& sender,
+                             xi::PointerRoutedEventArgs const& e) {
+            if (g_resize.active && e.Pointer().PointerId() == g_resize.pointer) {
+                auto pos = e.GetCurrentPoint(nullptr).Position();
+                EndResize(pos);
+                sender.as<UIElement>().ReleasePointerCapture(e.Pointer());
+                e.Handled(true);
+            }
+        });
+        b.PointerCaptureLost([](auto&&, xi::PointerRoutedEventArgs const& e) {
+            EndResize(e.GetCurrentPoint(nullptr).Position());
+        });
+        g_root.Children().Append(b);
+        g_grips.push_back({dx, dy, b});
+    }
+    UpdateGrips();
+}
+
+
+// GRIP UPDATER
+// Shows the grips on the edges Start is free to move, those away from the
+// sides it is anchored to (g_anchorH, g_anchorV), and hides the rest.
+void UpdateGrips() {
+    bool left = g_anchorH == HorizontalAlignment::Right ||
+                g_anchorH == HorizontalAlignment::Center;
+    bool right = g_anchorH == HorizontalAlignment::Left ||
+                 g_anchorH == HorizontalAlignment::Center;
+    bool top = g_anchorV == VerticalAlignment::Bottom ||
+               g_anchorV == VerticalAlignment::Center;
+    bool bottom = g_anchorV == VerticalAlignment::Top ||
+                  g_anchorV == VerticalAlignment::Center;
+    for (auto const& g : g_grips) {
+        bool free = (!g.dx || (g.dx < 0 ? left : right)) &&
+                    (!g.dy || (g.dy < 0 ? top : bottom));
+        g.el.Visibility(free ? Visibility::Visible : Visibility::Collapsed);
     }
 }
 
@@ -10690,7 +11060,8 @@ void Inject() {
 
         g_root = xc::Grid();
         g_root.Name(kRootName);
-        g_root.Height(kStartHeight);
+        // ApplyPlacement fits it to the monitor (FitHeight).
+        g_root.Height(g_height);
         g_root.HorizontalAlignment(HorizontalAlignment::Left);
         g_root.VerticalAlignment(VerticalAlignment::Bottom);
         // The width follows the column count, so Fluent's frame clips follow.
@@ -10729,6 +11100,7 @@ void Inject() {
         auto tiles = BuildTileArea();
         xc::Grid::SetColumn(tiles.as<FrameworkElement>(), 2);
         g_root.Children().Append(tiles);
+        BuildGrips();
         g_root.Children().Append(g_dialog);
         // A dialog outlives Start rebuilding its UI, as it outlives a hide.
         if (g_dialogSpec) {
@@ -10855,6 +11227,11 @@ void Remove() {
     } catch (...) {
     }
     RestoreOverrides();
+    // The cursor is the CoreWindow's, which outlives the mod's UI.
+    g_resize = {};
+    SetGripCursor(-1);
+    g_grips.clear();
+    g_gripHover = -1;
     if (g_flipTimer) {
         g_flipTimer.Stop();
         g_flipTimer = nullptr;
