@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.9.1
+// @version         0.9.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -422,8 +422,13 @@ struct TileGrid {
     double groupWidth = 312;
     double columnGap = 32;  // right of each group column
     double groupGap = 24;   // the gap strip below each group
+    double zoom = 1;        // full screen's scale, not on icons or text
     bool operator==(TileGrid const&) const = default;
 };
+
+// Full screen mode's scale on tiles and every gap, as Windows 10 drew larger
+// tiles there while keeping their icons and names the same size.
+constexpr double kFullScreenZoom = 4.0 / 3;
 
 // UI thread only: the grid the tiles on screen were laid out with, which
 // SyncGrid moves to the settings outside a drag, so drag math matches them.
@@ -8103,7 +8108,8 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
     // The plain icon face: the static face, and a live tile's last face after
     // any toast or added feed (BuildLiveFaces).
     xc::Grid iconFace;
-    double scale = g_grid.small / 48;
+    // Unzoomed, so full screen's larger tiles keep their icons' size.
+    double scale = g_grid.small / g_grid.zoom / 48;
     // The strip AddBranding keeps for the name, which a Small tile never shows.
     double nameRoom = tile.showName && tile.size != 0 ? kBrandRoom : 0;
     FrameworkElement icon{nullptr};
@@ -8561,16 +8567,17 @@ UIElement BuildNewGroupZone(int column) {
 
 
 // GRID READER
-// Reads the tile grid the settings ask for, in px.
+// Reads the tile grid the settings ask for, in px, zoomed in full screen mode.
 TileGrid GridFromSettings() {
     TileGrid grid;
-    grid.small = g_settings.tileSize;
-    grid.gap = g_settings.tileGap;
+    grid.zoom = IsFullScreen() ? kFullScreenZoom : 1;
+    grid.small = g_settings.tileSize * grid.zoom;
+    grid.gap = g_settings.tileGap * grid.zoom;
     grid.cell = grid.small + grid.gap;
     grid.cells = g_settings.groupCells;
     grid.groupWidth = grid.cell * grid.cells;
-    grid.columnGap = g_settings.columnGap;
-    grid.groupGap = g_settings.groupGap;
+    grid.columnGap = g_settings.columnGap * grid.zoom;
+    grid.groupGap = g_settings.groupGap * grid.zoom;
     return grid;
 }
 
