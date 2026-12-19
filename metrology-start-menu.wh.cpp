@@ -145,6 +145,18 @@ struct AppEntry {
     std::vector<uint8_t> bgra;  // premultiplied, top-down
 };
 
+// Live tile source bits of Tile::sources.
+constexpr int kSourceTile = 1;    // the app's tile notifications
+constexpr int kSourceToasts = 2;  // its recent toasts, as toast faces
+constexpr int kSourceBadge = 4;
+constexpr int kSourceFeed = 8;    // an RSS tile's own feed
+
+// A feed added to a tile, shown on it while `on`.
+struct TileFeed {
+    std::wstring url;
+    bool on = true;
+};
+
 // An id starting with "rss:" is a feed tile; anything else is an AppsFolder id.
 // Row and col are the top-left cell, -1 until ArrangeTiles places the tile.
 struct Tile {
@@ -153,6 +165,10 @@ struct Tile {
     bool live = true;
     int row = -1;
     int col = -1;
+    std::wstring label;  // custom name, empty for the app's or feed's own
+    std::wstring image;  // custom icon as a web or file URI, empty for none
+    int sources = -1;    // kSource bits, -1 for the default (TileSources)
+    std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
 };
 
 struct Group {
@@ -233,8 +249,12 @@ xc::StackPanel g_appList{nullptr};
 xc::ScrollViewer g_appScroll{nullptr};
 xc::Grid g_jumpOverlay{nullptr};
 xc::StackPanel g_tileColumns{nullptr};
-// The feed bar above the tiles, built once by BuildFeedBar.
-xc::Grid g_feedBar{nullptr};
+// The edit bar above the tiles, its text box and action button, built once by
+// BuildEditBar, and what the action does with the text (ShowEditBar).
+xc::Grid g_editBar{nullptr};
+xc::TextBox g_editBox{nullptr};
+xc::Button g_editAction{nullptr};
+std::function<void(std::wstring const&)> g_editSubmit;
 std::map<wchar_t, FrameworkElement> g_letterHeaders;
 std::wstring g_filter;
 // Ticks of the last hide signal and of the last close CloseStart or its late
@@ -251,6 +271,9 @@ void UpdateBadges();
 HWND FindStartWindow();
 std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
+void ShowEditBar(wchar_t const* placeholder, std::wstring const& text,
+                 wchar_t const* action,
+                 std::function<void(std::wstring const&)> submit);
 
 
 
@@ -478,6 +501,26 @@ void SaveLayout() {
             jt.SetNamedValue(L"live", wj::JsonValue::CreateBooleanValue(t.live));
             jt.SetNamedValue(L"row", wj::JsonValue::CreateNumberValue(t.row));
             jt.SetNamedValue(L"col", wj::JsonValue::CreateNumberValue(t.col));
+            // Written only when set, so a default tile saves as it always has.
+            if (!t.label.empty()) {
+                jt.SetNamedValue(L"label", wj::JsonValue::CreateStringValue(t.label));
+            }
+            if (!t.image.empty()) {
+                jt.SetNamedValue(L"image", wj::JsonValue::CreateStringValue(t.image));
+            }
+            if (t.sources >= 0) {
+                jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(t.sources));
+            }
+            if (!t.feeds.empty()) {
+                wj::JsonArray jfeeds;
+                for (auto const& f : t.feeds) {
+                    wj::JsonObject jf;
+                    jf.SetNamedValue(L"url", wj::JsonValue::CreateStringValue(f.url));
+                    jf.SetNamedValue(L"on", wj::JsonValue::CreateBooleanValue(f.on));
+                    jfeeds.Append(jf);
+                }
+                jt.SetNamedValue(L"feeds", jfeeds);
+            }
             jtiles.Append(jt);
         }
         jg.SetNamedValue(L"tiles", jtiles);
@@ -553,6 +596,17 @@ bool LoadLayout() {
                    jt.GetNamedBoolean(L"live", true),
                    (int)jt.GetNamedNumber(L"row", -1),
                    (int)jt.GetNamedNumber(L"col", -1)};
+            t.label = jt.GetNamedString(L"label", L"");
+            t.image = jt.GetNamedString(L"image", L"");
+            int sources = (int)jt.GetNamedNumber(L"sources", -1);
+            t.sources = sources < 0 ? -1 : sources & 15;
+            for (auto const& fv : jt.GetNamedArray(L"feeds", wj::JsonArray())) {
+                auto jf = fv.GetObject();
+                std::wstring url(jf.GetNamedString(L"url", L""));
+                if (!url.empty()) {
+                    t.feeds.push_back({url, jf.GetNamedBoolean(L"on", true)});
+                }
+            }
             unplaced |= t.row < 0 || t.col < 0;
             g.tiles.push_back(std::move(t));
         }
@@ -1359,7 +1413,7 @@ constexpr int kToastsRead = 20;
 
 std::mutex g_liveMutex;
 std::shared_ptr<LiveSnapshot> g_pendingLive;
-// Feed URLs the UI currently shows, published by RenderTiles.
+// Feed URLs on the layout's tiles, published by RenderTiles.
 std::vector<std::wstring> g_feedUrls;
 
 
@@ -2797,7 +2851,7 @@ UIElement BuildAppColumn() {
 // UI side of live tiles: builds the faces a tile flips between, and the timer
 // that flips them with Windows 10's slide-up animation.
 
-// One live tile's faces, shared with its tap handler so a feed tile opens the
+// One live tile's faces, shared with its tap handler so a feed face opens the
 // headline on screen.
 struct FlipState {
     winrt::weak_ref<xc::Grid> host;
@@ -2818,8 +2872,10 @@ struct FlipState {
 // clear of it, kept so a badge can change in place while the faces stay up.
 struct TileChrome {
     std::wstring id, name;
+    std::wstring image;  // Tile::image, the custom icon
     int size = 1;
     bool live = false;
+    bool badgeOn = true;  // the Badge source is on
     winrt::weak_ref<xc::Grid> root;
     FrameworkElement badge{nullptr};
     std::wstring badgeValue;
@@ -2908,6 +2964,23 @@ void ApplyPendingLive() {
 AppLive const* FindLive(std::wstring const& id) {
     auto it = g_live.apps.find(id);
     return it == g_live.apps.end() ? nullptr : &it->second;
+}
+
+
+// TILE SOURCE RESOLVER
+// Resolves a tile's live tile sources to kSource bits: its saved choice, else
+// today's default of an RSS tile's own feed, or an app's tile notifications
+// for the tile's size when it has some and its toasts when not, plus badge.
+int TileSources(Tile const& tile) {
+    if (tile.id.starts_with(L"rss:")) {
+        return tile.sources < 0 ? kSourceFeed : tile.sources & kSourceFeed;
+    }
+    if (tile.sources >= 0) {
+        return tile.sources & ~kSourceFeed;
+    }
+    auto live = FindLive(tile.id);
+    bool tiles = live && !live->tiles[tile.size].empty();
+    return (tiles ? kSourceTile : kSourceToasts) | kSourceBadge;
 }
 
 
@@ -3061,24 +3134,32 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 
 
 // LOGO OVERLAYER
-// Overlays a branding row's app logo with a notification's own logo image,
-// cropped to a circle when `circle` is set and shown only once it loads;
-// returns `appLogo` alone when `src` is not a web or file URI.
+// Overlays `appLogo`, `size` square, with a notification's logo or a custom
+// icon from web or file URI `src` once it loads, cropped to fill (to a circle
+// when `circle`) or fitted whole when `fit`; else returns `appLogo` alone.
 FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
-                             std::wstring const& src, bool circle) {
+                             std::wstring const& src, bool circle,
+                             double size = kBrandLogo, bool fit = false) {
     if (!(src.starts_with(L"http") || src.starts_with(L"file:"))) {
         return appLogo;
     }
     try {
+        xm::Imaging::BitmapImage bitmap;
+        if (fit) {
+            // A custom icon may be a full-size photo; decode it at icon size.
+            bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+            bitmap.DecodePixelWidth((int)size);
+        }
+        bitmap.UriSource(wf::Uri(src));
         xm::ImageBrush brush;
-        brush.ImageSource(xm::Imaging::BitmapImage(wf::Uri(src)));
-        brush.Stretch(xm::Stretch::UniformToFill);
+        brush.ImageSource(bitmap);
+        brush.Stretch(fit ? xm::Stretch::Uniform : xm::Stretch::UniformToFill);
         // A Border, since its CornerRadius crops the brush and Clip cannot.
         xc::Border image;
-        image.Width(kBrandLogo);
-        image.Height(kBrandLogo);
+        image.Width(size);
+        image.Height(size);
         image.CornerRadius(
-            CornerRadiusHelper::FromUniformRadius(circle ? kBrandLogo / 2 : 0));
+            CornerRadiusHelper::FromUniformRadius(circle ? size / 2 : 0));
         image.Background(brush);
         // Transparent rather than collapsed, so that the brush still loads.
         image.Opacity(0);
@@ -3102,10 +3183,31 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
 }
 
 
+// TILE ICON MAKER
+// Makes a tile's icon `size` square, the app's icon or an RSS tile's feed
+// glyph at `glyphSize`, overlaid by the tile's custom icon once that loads.
+FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize) {
+    FrameworkElement icon{nullptr};
+    if (chrome.id.starts_with(L"rss:")) {
+        xc::Grid box;
+        box.Width(size);
+        box.Height(size);
+        auto g = Glyph(L"\uE774", glyphSize);
+        g.HorizontalAlignment(HorizontalAlignment::Center);
+        g.VerticalAlignment(VerticalAlignment::Center);
+        box.Children().Append(g);
+        icon = box;
+    } else {
+        icon = AppImage(chrome.id, size);
+    }
+    return OverlayLogo(icon, chrome.image, false, size, true);
+}
+
+
 // BRANDING ADDER
-// Adds a branding row, the name then the small app icon or feed glyph at the
-// bottom right (left of any badge), to `face` on Medium and larger tiles,
-// registered with `chrome`; `logoSrc` overlays the app icon (OverlayLogo).
+// Adds a branding row, the name then the small TileIcon at the bottom right
+// (left of any badge), to `face` on Medium and larger tiles, registered with
+// `chrome`; `logoSrc` overlays that icon (OverlayLogo).
 void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
                  std::wstring const& logoSrc = {}, bool logoCircle = false) {
     if (chrome.size == 0 || (!name && !logo)) {
@@ -3121,19 +3223,7 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
     row.ColumnDefinitions().Append(nameCol);
     row.ColumnDefinitions().Append(logoCol);
     if (logo) {
-        FrameworkElement icon{nullptr};
-        if (chrome.id.starts_with(L"rss:")) {
-            xc::Grid box;
-            box.Width(kBrandLogo);
-            box.Height(kBrandLogo);
-            auto g = Glyph(L"\uE774", 12);
-            g.HorizontalAlignment(HorizontalAlignment::Center);
-            g.VerticalAlignment(VerticalAlignment::Center);
-            box.Children().Append(g);
-            icon = box;
-        } else {
-            icon = OverlayLogo(AppImage(chrome.id, kBrandLogo), logoSrc, logoCircle);
-        }
+        auto icon = OverlayLogo(TileIcon(chrome, kBrandLogo, 12), logoSrc, logoCircle);
         icon.VerticalAlignment(VerticalAlignment::Center);
         icon.Margin(ThicknessHelper::FromLengths(name ? 8 : 0, 0, 0, 0));
         xc::Grid::SetColumn(icon, 1);
@@ -3196,22 +3286,28 @@ xc::StackPanel ContentStack(bool roomForBranding) {
 
 
 // FACE BUILDER
-// Builds the faces for one tile, in flip order: tile notifications for its
-// size (each with its peek image first), else up to recentToasts toasts,
-// newest first, or on Large one face listing the 3 newest, then the icon, else
-// headlines for a feed tile; sets toastFace to the first toast face's index
-// or -1. Empty means the tile stays static.
+// Builds a tile's faces in flip order from its TileSources and the feeds
+// switched on, filling toastFace (-1 for none), toastFaces and per-face links:
+// tile notifications for its size (each after its peek image), recent toasts
+// (on Large, one face listing 3), each feed's headlines, then the icon face
+// after any toast or added feed; empty means the tile stays static.
 std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
                                              std::vector<std::wstring>& links,
-                                             int& toastFace) {
+                                             int& toastFace, int& toastFaces) {
     toastFace = -1;
+    toastFaces = 0;
     std::vector<FrameworkElement> faces;
     bool branded = tile.size != 0;
+    int sources = TileSources(tile);
+    // Toasts and added feeds are not the tile's own content, so the icon face
+    // follows them to say whose tile it is.
+    bool withIcon = false;
 
-    if (tile.id.starts_with(L"rss:")) {
-        auto it = g_live.feeds.find(tile.id.substr(4));
-        if (it == g_live.feeds.end()) return faces;
+    // Adds a face per headline of feed `url`, with its link at the same index.
+    auto addFeed = [&](std::wstring const& url) {
+        auto it = g_live.feeds.find(url);
+        if (it == g_live.feeds.end()) return;
         for (auto const& item : it->second.items) {
             auto face = FaceFrame(item.image, 45, chrome, true, true);
             auto stack = ContentStack(branded);
@@ -3223,14 +3319,14 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
             t.MaxLines(tile.size == 3 ? 6 : tile.size == 0 ? 0 : 3);
             stack.Children().Append(t);
             face.Children().Append(stack);
+            links.resize(faces.size());
             faces.push_back(face);
             links.push_back(item.link);
         }
-        return faces;
-    }
+    };
 
     auto live = FindLive(tile.id);
-    if (live && !live->tiles[tile.size].empty()) {
+    if ((sources & kSourceTile) && live) {
         for (auto const& b : live->tiles[tile.size]) {
             if (auto peek = UriImage(b.peek, xm::Stretch::UniformToFill)) {
                 xc::Grid face;
@@ -3250,14 +3346,12 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
             face.Children().Append(stack);
             faces.push_back(face);
         }
-        return faces;
     }
 
-    auto toasts = tile.size == 0 ? std::vector<LiveToast const*>{}
-                                 : RecentToasts(tile.id);
-    if (toasts.empty()) {
-        return faces;
-    }
+    // Small tiles have no room for a toast.
+    auto toasts = (sources & kSourceToasts) && tile.size != 0
+                      ? RecentToasts(tile.id)
+                      : std::vector<LiveToast const*>{};
     // Adds a toast's title or body line to a stack, skipping an empty one.
     auto addText = [](xc::Panel const& stack, std::wstring const& text,
                       wchar_t const* style, int maxLines) {
@@ -3270,10 +3364,13 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         t.MaxLines(maxLines);
         stack.Children().Append(t);
     };
-    // Toasts first, so a look at Start within 2 to 8s of a redraw, before the
-    // first flip, shows the newest rather than the icon.
-    toastFace = (int)faces.size();
-    if (tile.size == 3) {
+    // Toasts before the icon, so a look at Start within 2 to 8s of a redraw,
+    // before the first flip, shows the newest rather than the icon.
+    if (!toasts.empty()) {
+        toastFace = (int)faces.size();
+        withIcon = true;
+    }
+    if (tile.size == 3 && !toasts.empty()) {
         // No hero image or sender avatar, as the entries may each have one.
         auto face = FaceFrame({}, 0, chrome, true, true);
         auto stack = ContentStack(true);
@@ -3298,7 +3395,22 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
             faces.push_back(face);
         }
     }
-    faces.push_back(iconFace);
+    toastFaces = toastFace < 0 ? 0 : (int)faces.size() - toastFace;
+
+    if (sources & kSourceFeed) {
+        addFeed(tile.id.substr(4));
+    }
+    for (auto const& feed : tile.feeds) {
+        size_t before = faces.size();
+        if (feed.on) addFeed(feed.url);
+        withIcon |= faces.size() > before;
+    }
+    if (withIcon) {
+        faces.push_back(iconFace);
+    }
+    if (!links.empty()) {
+        links.resize(faces.size());
+    }
     return faces;
 }
 
@@ -3355,7 +3467,8 @@ FrameworkElement MakeBadge(std::wstring const& value, int size) {
 // and keeps the tile's branding rows clear of it.
 void SetBadge(std::shared_ptr<TileChrome> const& chrome) {
     auto root = chrome->root.get();
-    if (!root || !chrome->live || chrome->id.starts_with(L"rss:")) {
+    if (!root || !chrome->live || !chrome->badgeOn ||
+        chrome->id.starts_with(L"rss:")) {
         return;
     }
     auto live = FindLive(chrome->id);
@@ -3486,7 +3599,7 @@ void SettleFlips() {
     ULONGLONG now = GetTickCount64(), oldest = 0;
     std::wstring onToast;
     for (auto const& flip : g_flips) {
-        // Feed tiles are the only ones with links.
+        // Only tiles showing a feed have links.
         tileFaced += flip->toastFace < 0 && flip->links.empty();
         toasted += flip->toastFace >= 0;
         toastFaces += flip->toastFaces;
@@ -3541,8 +3654,9 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
     double h = kSpanRows[tile.size] * kCell - 4;
     std::shared_ptr<FlipState> flip;
     std::vector<std::wstring> links;
-    int toastFace = -1;
-    auto faces = tile.live ? BuildLiveFaces(tile, *chrome, iconFace, links, toastFace)
+    int toastFace = -1, toastFaces = 0;
+    auto faces = tile.live ? BuildLiveFaces(tile, *chrome, iconFace, links,
+                                            toastFace, toastFaces)
                            : std::vector<FrameworkElement>{};
 
     xc::Grid host;
@@ -3560,8 +3674,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         flip = std::make_shared<FlipState>();
         flip->host = winrt::make_weak(host);
         flip->toastFace = toastFace;
-        // BuildLiveFaces puts only the icon face after the toast faces.
-        flip->toastFaces = toastFace < 0 ? 0 : (int)faces.size() - toastFace - 1;
+        flip->toastFaces = toastFaces;
         flip->faces = std::move(faces);
         flip->links = std::move(links);
         flip->name = chrome->name;
@@ -3951,6 +4064,253 @@ Tile* TileAt(int gi, int ti, std::wstring const& id) {
 }
 
 
+// TILE EDITOR
+// Edits the tile a menu was built for with `edit` and commits, unless the
+// layout has changed under the menu since (TileAt).
+void EditTile(int gi, int ti, std::wstring const& id,
+              std::function<void(Tile&)> const& edit) {
+    if (Tile* t = TileAt(gi, ti, id)) {
+        edit(*t);
+        Commit();
+    }
+}
+
+
+// FEED TITLER
+// Titles a feed by the title it last fetched with, else by its URL.
+std::wstring FeedTitle(std::wstring const& url) {
+    auto it = g_live.feeds.find(url);
+    return it != g_live.feeds.end() && !it->second.title.empty() ? it->second.title
+                                                                 : url;
+}
+
+
+// TILE NAMER
+// Names a tile as it shows everywhere: its custom name, unless `custom` is
+// false, else the app's name or an RSS tile's FeedTitle, else its id.
+std::wstring TileName(Tile const& tile, bool custom = true) {
+    if (custom && !tile.label.empty()) {
+        return tile.label;
+    }
+    if (tile.id.starts_with(L"rss:")) {
+        return FeedTitle(tile.id.substr(4));
+    }
+    auto it = g_names.find(tile.id);
+    return it != g_names.end() ? it->second : tile.id;
+}
+
+
+// WHITESPACE TRIMMER
+// Trims spaces, tabs and line breaks from both ends of typed text.
+std::wstring Trim(std::wstring const& s) {
+    constexpr wchar_t kSpace[] = L" \t\r\n";
+    size_t first = s.find_first_not_of(kSpace);
+    if (first == std::wstring::npos) {
+        return {};
+    }
+    return s.substr(first, s.find_last_not_of(kSpace) - first + 1);
+}
+
+
+// FEED URL NORMALIZER
+// Normalizes a typed feed address, taking https when it has no scheme;
+// empty for blank text.
+std::wstring FeedUrl(std::wstring const& text) {
+    std::wstring url = Trim(text);
+    if (!url.empty() && url.find(L"://") == std::wstring::npos) {
+        url = L"https://" + url;
+    }
+    return url;
+}
+
+
+// ICON URI NORMALIZER
+// Normalizes a typed custom icon, a web URL, a file URI or an absolute path
+// with or without quotes, to a URI OverlayLogo loads; empty for anything else.
+std::wstring IconUri(std::wstring const& text) {
+    std::wstring s = Trim(text);
+    // Explorer's "Copy as path" wraps the path in quotes.
+    if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"') {
+        s = Trim(s.substr(1, s.size() - 2));
+    }
+    size_t colon = s.find(L':');
+    std::wstring scheme = colon == std::wstring::npos ? L"" : Lower(s.substr(0, colon));
+    // OverlayLogo matches schemes case-sensitively.
+    if (scheme == L"http" || scheme == L"https" || scheme == L"file") {
+        return scheme + s.substr(colon);
+    }
+    wchar_t path[4096];
+    DWORD n = ExpandEnvironmentStringsW(s.c_str(), path, ARRAYSIZE(path));
+    if (s.empty() || !n || n > ARRAYSIZE(path) || PathIsRelativeW(path)) {
+        return {};
+    }
+    return FileUri(path);
+}
+
+
+// REPEAT FEED DROPPER
+// Drops a tile's added feeds that repeat its own feed or an earlier one, as
+// an edit can make them.
+void DropRepeatFeeds(Tile& t) {
+    std::vector<TileFeed> kept;
+    for (auto const& f : t.feeds) {
+        bool repeat = t.id == L"rss:" + f.url ||
+                      std::any_of(kept.begin(), kept.end(),
+                                  [&](TileFeed const& k) { return k.url == f.url; });
+        if (!repeat) kept.push_back(f);
+    }
+    t.feeds = std::move(kept);
+}
+
+
+// CUSTOMIZE MENU BUILDER
+// Builds the tile menu's Customize submenu: rename the tile or change its
+// icon in the edit bar, where blank text resets, and reset either once set.
+xc::MenuFlyoutSubItem BuildCustomizeMenu(int gi, int ti, Tile const& tile) {
+    std::wstring id = tile.id;
+    xc::MenuFlyoutSubItem sub;
+    sub.Text(L"Customize");
+    sub.Icon(Glyph(L"\uE771"));
+    sub.Items().Append(MenuItem(L"Rename...", [gi, ti, id, name = TileName(tile)] {
+        ShowEditBar(L"Tile name", name, L"Rename",
+                    [gi, ti, id](std::wstring const& text) {
+            std::wstring label = Trim(text);
+            EditTile(gi, ti, id, [&](Tile& t) {
+                // Its own name is kept as none, so it follows the app's.
+                t.label = label == TileName(t, false) ? L"" : label;
+            });
+        });
+    }, L"\uE8AC"));
+    if (!tile.label.empty()) {
+        sub.Items().Append(MenuItem(L"Reset name", [gi, ti, id] {
+            EditTile(gi, ti, id, [](Tile& t) { t.label.clear(); });
+        }, L"\uE7A7"));
+    }
+    sub.Items().Append(MenuItem(L"Change icon...", [gi, ti, id, image = tile.image] {
+        ShowEditBar(L"Image file path or http(s) URL", image, L"Set icon",
+                    [gi, ti, id](std::wstring const& text) {
+            std::wstring uri = IconUri(text);
+            if (uri.empty() && !Trim(text).empty()) {
+                Log(L"[tile] not an image path or URL: %s", text.c_str());
+                return;
+            }
+            EditTile(gi, ti, id, [&](Tile& t) { t.image = uri; });
+        });
+    }, L"\uEB9F"));
+    if (!tile.image.empty()) {
+        sub.Items().Append(MenuItem(L"Reset icon", [gi, ti, id] {
+            EditTile(gi, ti, id, [](Tile& t) { t.image.clear(); });
+        }, L"\uE7A7"));
+    }
+    return sub;
+}
+
+
+// LIVE SOURCE MENU BUILDER
+// Builds the Live tile sources submenu, disabled while live tile is off: a
+// check per source the tile offers, a submenu per feed to show, edit or
+// remove it, and Add RSS feed.
+xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
+    std::wstring id = tile.id;
+    bool isFeed = id.starts_with(L"rss:");
+    int sources = TileSources(tile);
+    xc::MenuFlyoutSubItem sub;
+    sub.Text(L"Live tile sources");
+    sub.Icon(Glyph(L"\uE81E"));
+    sub.IsEnabled(tile.live);
+
+    // Adds a checked item that flips source `bit`, from the sources the tile
+    // shows now, which fixes a default tile's choice from then on.
+    auto addSource = [&](wchar_t const* text, int bit) {
+        xc::ToggleMenuFlyoutItem item;
+        item.Text(text);
+        item.IsChecked(sources & bit);
+        item.Click([gi, ti, id, bit](auto&&, auto&&) {
+            EditTile(gi, ti, id, [bit](Tile& t) { t.sources = TileSources(t) ^ bit; });
+        });
+        sub.Items().Append(item);
+    };
+    if (!isFeed) {
+        addSource(L"Tile notifications", kSourceTile);
+        addSource(L"Notifications", kSourceToasts);
+        addSource(L"Badge", kSourceBadge);
+        sub.Items().Append(xc::MenuFlyoutSeparator());
+    }
+
+    // Adds a feed's submenu; `own` marks an RSS tile's own feed, which only
+    // unpinning removes.
+    auto addFeed = [&](std::wstring const& url, bool on, bool own) {
+        xc::MenuFlyoutSubItem feed;
+        feed.Text(FeedTitle(url));
+        if (on) feed.Icon(Glyph(L"\uE73E"));
+        xc::ToggleMenuFlyoutItem show;
+        show.Text(L"Show on tile");
+        show.IsChecked(on);
+        show.Click([gi, ti, id, url, own](auto&&, auto&&) {
+            EditTile(gi, ti, id, [&](Tile& t) {
+                if (own) {
+                    t.sources = TileSources(t) ^ kSourceFeed;
+                }
+                for (auto& f : t.feeds) {
+                    if (!own && f.url == url) f.on = !f.on;
+                }
+            });
+        });
+        feed.Items().Append(show);
+        feed.Items().Append(MenuItem(L"Edit feed...", [gi, ti, id, url, own] {
+            ShowEditBar(L"RSS or Atom feed URL", url, L"Save",
+                        [gi, ti, id, url, own](std::wstring const& text) {
+                std::wstring changed = FeedUrl(text);
+                if (changed.empty()) return;
+                EditTile(gi, ti, id, [&](Tile& t) {
+                    if (own) t.id = L"rss:" + changed;
+                    for (auto& f : t.feeds) {
+                        if (!own && f.url == url) f.url = changed;
+                    }
+                    DropRepeatFeeds(t);
+                });
+            });
+        }, L"\uE70F"));
+        if (!own) {
+            feed.Items().Append(MenuItem(L"Remove feed", [gi, ti, id, url] {
+                EditTile(gi, ti, id, [&](Tile& t) {
+                    std::erase_if(t.feeds, [&](TileFeed const& f) {
+                        return f.url == url;
+                    });
+                });
+            }, L"\uE74D"));
+        }
+        sub.Items().Append(feed);
+    };
+    if (isFeed) {
+        addFeed(id.substr(4), sources & kSourceFeed, true);
+    }
+    for (auto const& f : tile.feeds) {
+        addFeed(f.url, f.on, false);
+    }
+    sub.Items().Append(MenuItem(L"Add RSS feed...", [gi, ti, id] {
+        ShowEditBar(L"RSS or Atom feed URL", L"", L"Add feed",
+                    [gi, ti, id](std::wstring const& text) {
+            std::wstring url = FeedUrl(text);
+            if (url.empty()) return;
+            EditTile(gi, ti, id, [&](Tile& t) {
+                // A feed the tile has already is switched on instead.
+                auto it = std::find_if(t.feeds.begin(), t.feeds.end(),
+                                       [&](TileFeed const& f) { return f.url == url; });
+                if (t.id == L"rss:" + url) {
+                    t.sources = TileSources(t) | kSourceFeed;
+                } else if (it != t.feeds.end()) {
+                    it->on = true;
+                } else {
+                    t.feeds.push_back({url, true});
+                }
+            });
+        });
+    }, L"\uE710"));
+    return sub;
+}
+
+
 // TILE BUILDER
 // Builds one tile at its cell on the group canvas: accent fill, icon, label,
 // tap to launch, drag to move, and the tile menu on right-click.
@@ -3975,51 +4335,45 @@ xc::Grid BuildTile(int gi, int ti) {
     AddTilt(t);
 
     bool isFeed = tile.id.starts_with(L"rss:");
-    std::wstring name = g_names.count(tile.id) ? g_names[tile.id] : tile.id;
-    if (isFeed) {
-        auto it = g_live.feeds.find(tile.id.substr(4));
-        name = it != g_live.feeds.end() && !it->second.title.empty()
-                   ? it->second.title
-                   : tile.id.substr(4);
-    }
+    std::wstring name = TileName(tile);
 
     auto chrome = std::make_shared<TileChrome>();
     chrome->id = tile.id;
     chrome->name = name;
+    chrome->image = tile.image;
     chrome->size = tile.size;
     chrome->live = tile.live;
+    chrome->badgeOn = TileSources(tile) & kSourceBadge;
     chrome->root = winrt::make_weak(t);
     g_chromes.push_back(chrome);
 
     // The plain icon face, which is also a live tile's first face.
     xc::Grid iconFace;
     double iconSize = tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40;
-    if (isFeed) {
-        auto g = Glyph(L"\uE774", iconSize * 0.8);
-        g.HorizontalAlignment(HorizontalAlignment::Center);
-        g.VerticalAlignment(VerticalAlignment::Center);
-        iconFace.Children().Append(g);
-    } else {
-        auto img = AppImage(tile.id, iconSize);
-        img.HorizontalAlignment(HorizontalAlignment::Center);
-        img.VerticalAlignment(VerticalAlignment::Center);
-        iconFace.Children().Append(img);
-    }
+    auto icon = TileIcon(*chrome, iconSize, iconSize * 0.8);
+    icon.HorizontalAlignment(HorizontalAlignment::Center);
+    icon.VerticalAlignment(VerticalAlignment::Center);
+    iconFace.Children().Append(icon);
     AddBranding(iconFace, *chrome, true, false);
     auto flip = AttachLiveFaces(t, tile, chrome, iconFace);
     xc::ToolTipService::SetToolTip(t, winrt::box_value(name));
 
     std::wstring id = tile.id;
     t.Tapped([id, isFeed, flip](auto&&, auto&&) {
-        if (!isFeed) {
+        if (g_unloading) {
+            return;
+        }
+        // A feed face opens its headline, else a feed tile opens the feed.
+        std::wstring link;
+        if (flip && flip->current < (int)flip->links.size()) {
+            link = flip->links[flip->current];
+        }
+        if (link.empty() && !isFeed) {
             Launch(id);
             return;
         }
-        // A feed tile opens the headline on screen, else the feed itself.
-        std::wstring link = id.substr(4);
-        if (flip && flip->current < (int)flip->links.size() &&
-            !flip->links[flip->current].empty()) {
-            link = flip->links[flip->current];
+        if (link.empty()) {
+            link = id.substr(4);
         }
         if ((INT_PTR)ShellExecuteW(nullptr, L"open", link.c_str(), nullptr,
                                    nullptr, SW_SHOWNORMAL) > 32) {
@@ -4059,15 +4413,14 @@ xc::Grid BuildTile(int gi, int ti) {
             resize.Items().Append(item);
         }
         menu.Items().Append(resize);
+        menu.Items().Append(BuildCustomizeMenu(gi, ti, *tile));
         xc::MenuFlyoutSubItem more;
         more.Items().Append(MenuItem(
             tile->live ? L"Turn live tile off" : L"Turn live tile on",
             [gi, ti, id] {
-                if (Tile* t = TileAt(gi, ti, id)) {
-                    t->live = !t->live;
-                    Commit();
-                }
+                EditTile(gi, ti, id, [](Tile& t) { t.live = !t.live; });
             }, L"\uECA5"));
+        more.Items().Append(BuildSourcesMenu(gi, ti, *tile));
         if (withApp) {
             AddAppItems(menu, more, id);
         } else {
@@ -4428,10 +4781,17 @@ void RenderTiles() {
     g_insertGroup = -1;
     g_hoverArea = -1;
     {
+        // Every feed, even one switched off, since the menu shows its title.
         std::vector<std::wstring> urls;
+        auto add = [&](std::wstring const& url) {
+            if (std::find(urls.begin(), urls.end(), url) == urls.end()) {
+                urls.push_back(url);
+            }
+        };
         for (auto const& g : g_layout.groups) {
             for (auto const& t : g.tiles) {
-                if (t.id.starts_with(L"rss:")) urls.push_back(t.id.substr(4));
+                if (t.id.starts_with(L"rss:")) add(t.id.substr(4));
+                for (auto const& f : t.feeds) add(f.url);
             }
         }
         std::lock_guard lock(g_liveMutex);
@@ -4467,10 +4827,39 @@ void RenderTiles() {
 }
 
 
-// FEED BAR BUILDER
-// Builds the hidden bar above the tiles where a feed URL is entered; inline
-// rather than a Flyout, since popups get clipped at Start's frame edge.
-xc::Grid BuildFeedBar() {
+// EDIT BAR SHOWER
+// Shows the edit bar with `placeholder`, `text` selected, and an action
+// button labelled `action` that hands the typed text to `submit`.
+void ShowEditBar(wchar_t const* placeholder, std::wstring const& text,
+                 wchar_t const* action,
+                 std::function<void(std::wstring const&)> submit) {
+    if (!g_editBar || !g_editBox || !g_editAction) {
+        return;
+    }
+    g_editSubmit = std::move(submit);
+    g_editBox.PlaceholderText(placeholder);
+    g_editBox.Text(text);
+    g_editBox.SelectAll();
+    g_editAction.Content(winrt::box_value(action));
+    g_editBar.Visibility(Visibility::Visible);
+    g_editBox.Focus(FocusState::Programmatic);
+    // Again once the menu that called this has closed and handed focus back
+    // to the tile it opened on.
+    if (g_dispatcher) {
+        g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
+            if (!g_unloading && g_editBox) {
+                g_editBox.Focus(FocusState::Programmatic);
+            }
+        });
+    }
+}
+
+
+// EDIT BAR BUILDER
+// Builds the hidden bar above the tiles where ShowEditBar asks for a feed
+// URL, a tile name or an icon; inline rather than a Flyout, since popups get
+// clipped at Start's frame edge.
+xc::Grid BuildEditBar() {
     xc::Grid bar;
     bar.Visibility(Visibility::Collapsed);
     bar.Margin(ThicknessHelper::FromLengths(24, 12, 24, 0));
@@ -4480,36 +4869,37 @@ xc::Grid BuildFeedBar() {
         cd.Width(w);
         bar.ColumnDefinitions().Append(cd);
     }
-    xc::TextBox url;
-    url.PlaceholderText(L"RSS or Atom feed URL");
-    bar.Children().Append(url);
+    xc::TextBox box;
+    bar.Children().Append(box);
+    xc::Button actionButton;
+    g_editBar = bar;
+    g_editBox = box;
+    g_editAction = actionButton;
 
-    g_feedBar = bar;
+    // The handlers reach the bar through the globals, as capturing the box in
+    // its own handler would keep it alive in a cycle.
     auto close = [] {
-        if (g_feedBar) g_feedBar.Visibility(Visibility::Collapsed);
+        g_editSubmit = nullptr;
+        if (g_editBar) g_editBar.Visibility(Visibility::Collapsed);
     };
-    auto add = [url, close] {
-        std::wstring u(url.Text());
-        url.Text(L"");
+    auto submit = [close] {
+        if (!g_editBox) return;
+        std::wstring text(g_editBox.Text());
+        auto run = std::move(g_editSubmit);
+        g_editBox.Text(L"");
         close();
-        if (u.empty()) return;
-        if (u.find(L"://") == std::wstring::npos) u = L"https://" + u;
-        if (g_layout.groups.empty()) g_layout.groups.push_back({L"", 0, {}});
-        AppendTile(g_layout.groups[0].tiles, {L"rss:" + u, 2, true});
-        Commit();
+        if (run && !g_unloading) run(text);
     };
-    url.KeyDown([add, close](auto&&, xi::KeyRoutedEventArgs const& e) {
+    box.KeyDown([submit, close](auto&&, xi::KeyRoutedEventArgs const& e) {
         using winrt::Windows::System::VirtualKey;
-        if (e.Key() == VirtualKey::Enter) add();
+        if (e.Key() == VirtualKey::Enter) submit();
         if (e.Key() == VirtualKey::Escape) close();
     });
 
-    xc::Button addButton;
-    addButton.Content(winrt::box_value(L"Add tile"));
-    addButton.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
-    addButton.Click([add](auto&&, auto&&) { add(); });
-    xc::Grid::SetColumn(addButton, 1);
-    bar.Children().Append(addButton);
+    actionButton.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
+    actionButton.Click([submit](auto&&, auto&&) { submit(); });
+    xc::Grid::SetColumn(actionButton, 1);
+    bar.Children().Append(actionButton);
 
     xc::Button cancel;
     cancel.Content(winrt::box_value(L"Cancel"));
@@ -4522,7 +4912,7 @@ xc::Grid BuildFeedBar() {
 
 
 // TILE AREA BUILDER
-// Builds the feed bar over the scrolling tile area, whose right-click menu
+// Builds the edit bar over the scrolling tile area, whose right-click menu
 // sets the number of group columns and adds feed tiles.
 UIElement BuildTileArea() {
     xc::Grid area;
@@ -4530,7 +4920,7 @@ UIElement BuildTileArea() {
     barRow.Height(GridLengthHelper::Auto());
     area.RowDefinitions().Append(barRow);
     area.RowDefinitions().Append(xc::RowDefinition());
-    auto bar = BuildFeedBar();
+    auto bar = BuildEditBar();
     area.Children().Append(bar);
 
     xc::ScrollViewer scroll;
@@ -4557,9 +4947,14 @@ UIElement BuildTileArea() {
     }
     menu.Items().Append(xc::MenuFlyoutSeparator());
     menu.Items().Append(MenuItem(L"Add RSS feed tile...", [] {
-        if (!g_feedBar) return;
-        g_feedBar.Visibility(Visibility::Visible);
-        g_feedBar.Children().GetAt(0).as<xc::TextBox>().Focus(FocusState::Programmatic);
+        ShowEditBar(L"RSS or Atom feed URL", L"", L"Add tile",
+                    [](std::wstring const& text) {
+            std::wstring url = FeedUrl(text);
+            if (url.empty()) return;
+            if (g_layout.groups.empty()) g_layout.groups.push_back({L"", 0, {}});
+            AppendTile(g_layout.groups[0].tiles, {L"rss:" + url, 2, true});
+            Commit();
+        });
     }));
     scroll.ContextFlyout(menu);
     RenderTiles();
@@ -5069,7 +5464,10 @@ void Remove() {
     g_letterHeaders.clear();
     g_icons.clear();
     g_root = nullptr;
-    g_feedBar = nullptr;
+    g_editBar = nullptr;
+    g_editBox = nullptr;
+    g_editAction = nullptr;
+    g_editSubmit = nullptr;
     g_dragSource = nullptr;
     g_tintLayer = nullptr;
     g_appList = nullptr;
