@@ -10223,14 +10223,45 @@ bool g_placementQueued = false;
 // still (UpdateGrips).
 HorizontalAlignment g_anchorH = HorizontalAlignment::Left;
 VerticalAlignment g_anchorV = VerticalAlignment::Bottom;
+// Set when Start, though anchored, can grow only toward its anchored side,
+// so UpdateGrips shows both grips across or up and down.
+bool g_bothGripsH = false;
+bool g_bothGripsV = false;
+// Set while Windows' own placement holds (ApplyPlacement).
+bool g_windowsPlacement = true;
 
-// Where FrameRoot puts Start in its window; `windows` leaves it to Windows.
+// Where FrameRoot puts Start in its window; `windows` leaves it to Windows,
+// and `bothH` and `bothV` ask for the grips on both sides (g_bothGripsH).
 struct Placement {
     bool windows = true;
     HorizontalAlignment h = HorizontalAlignment::Left;
     VerticalAlignment v = VerticalAlignment::Bottom;
     Thickness margin{};
+    bool bothH = false, bothV = false;
 };
+
+// The resize under way (BuildGrips): its grip and pointer, how far from the
+// grip's edge the pointer grabbed it, the column count it last asked for, the
+// limits read as it began, and whether the height changed.
+struct ResizeState {
+    bool active = false;
+    int grip = -1;
+    uint32_t pointer = 0;
+    wf::Point grab{};
+    int columns = 0;
+    int fit = kMaxColumns;
+    double maxHeight = kStartHeight;
+    bool resized = false;
+    // Start's bounds in window DIPs as it began, and the sides that stay
+    // still, from which ResizeTo measures.
+    wf::Rect bounds{};
+    HorizontalAlignment pinH = HorizontalAlignment::Left;
+    VerticalAlignment pinV = VerticalAlignment::Bottom;
+    // Set under Start button placement, which ChoosePlacement then holds at
+    // the still sides, as its clamps would move them under the pointer.
+    bool pinned = false;
+};
+ResizeState g_resize;
 
 // Start's CoreWindow and its monitor: rects in physical pixels, the window's
 // size in DIPs, and the work area's insets inside the window in DIPs.
@@ -10548,6 +10579,24 @@ Placement ChoosePlacement() {
         if (known) p.margin = geo.inset;
         return p;
     }
+    if (g_resize.active && g_resize.pinned && known) {
+        // The still sides stay where they were as the resize began.
+        auto const& b = g_resize.bounds;
+        p.windows = false;
+        p.h = g_resize.pinH;
+        p.v = g_resize.pinV;
+        if (p.h == HorizontalAlignment::Right) {
+            p.margin.Right = geo.width - (b.X + b.Width) - CompanionRoom();
+        } else {
+            p.margin.Left = b.X;
+        }
+        if (p.v == VerticalAlignment::Top) {
+            p.margin.Top = b.Y;
+        } else {
+            p.margin.Bottom = geo.height - (b.Y + b.Height);
+        }
+        return p;
+    }
     if (mode == kPosWindows || !known) {
         return p;
     }
@@ -10580,29 +10629,41 @@ Placement ChoosePlacement() {
     p.margin = m;
     LONG cx = (button->left + button->right) / 2;
     LONG cy = (button->top + button->bottom) / 2;
-    // Clamps an offset into [lo, hi], preferring lo when Start is too big.
-    auto clamp = [](double v, double lo, double hi) {
-        return std::max(lo, std::min(v, hi));
-    };
     if (cx < geo.work.left || cx >= geo.work.right) {
-        // A taskbar on a side edge: Start beside it, its top at the button's.
+        // A taskbar on a side edge: Start beside it, its top at the button's,
+        // or its bottom at the screen's when that would leave the screen.
         bool left = cx < geo.work.left;
         p.h = left ? HorizontalAlignment::Left : HorizontalAlignment::Right;
-        p.v = VerticalAlignment::Top;
-        double y = (button->top - geo.window.top) * geo.scale;
-        double height = g_height;
-        p.margin.Top = clamp(y, m.Top, geo.height - m.Bottom - height);
-        p.margin.Bottom = 0;
+        double y = std::max(m.Top, (button->top - geo.window.top) * geo.scale);
+        double hi = geo.height - m.Bottom - g_height;
+        if (y <= hi || hi < m.Top) {
+            p.v = VerticalAlignment::Top;
+            p.margin.Top = hi < m.Top ? m.Top : y;
+            p.margin.Bottom = 0;
+            // Touching the bottom, Start can grow only upward.
+            p.bothV = hi - y < 1;
+        } else {
+            p.v = VerticalAlignment::Bottom;
+        }
     } else {
         // An auto-hidden taskbar overlaps the work area, so the button's
         // half of the monitor tells which edge it is on.
         bool top = cy < geo.work.top ||
                    (cy < geo.work.bottom && cy < (geo.work.top + geo.work.bottom) / 2);
-        p.h = HorizontalAlignment::Left;
         p.v = top ? VerticalAlignment::Top : VerticalAlignment::Bottom;
-        double x = (button->left - geo.window.left) * geo.scale;
-        p.margin.Left = clamp(x, m.Left, geo.width - m.Right - FrameWidth());
-        p.margin.Right = 0;
+        // Start's left edge meets the button's, as in Windows 10, or its
+        // right edge the screen's when that would leave the screen.
+        double x = std::max(m.Left, (button->left - geo.window.left) * geo.scale);
+        double hi = geo.width - m.Right - FrameWidth();
+        if (x <= hi || hi < m.Left) {
+            p.h = HorizontalAlignment::Left;
+            p.margin.Left = hi < m.Left ? m.Left : x;
+            p.margin.Right = 0;
+            // With no room for one more group column, Start can grow only left.
+            p.bothH = hi - x < g_grid.groupWidth + g_grid.columnGap;
+        } else {
+            p.h = HorizontalAlignment::Right;
+        }
     }
     return p;
 }
@@ -10653,6 +10714,9 @@ void ApplyPlacement() {
     auto v = p.windows ? frame.VerticalAlignment() : p.v;
     g_anchorH = h == HorizontalAlignment::Stretch ? HorizontalAlignment::Left : h;
     g_anchorV = v == VerticalAlignment::Stretch ? VerticalAlignment::Bottom : v;
+    g_bothGripsH = p.bothH;
+    g_bothGripsV = p.bothV;
+    g_windowsPlacement = p.windows;
     UpdateGrips();
     PlaceCompanion();
     static std::wstring logged;
@@ -10743,20 +10807,6 @@ std::vector<Grip> g_grips;
 // The grip under the pointer, -1 for none, whose cursor the window shows.
 int g_gripHover = -1;
 
-// The resize under way: its grip and pointer, how far from the grip's edge
-// the pointer grabbed it, the column count it last asked for, the limits
-// read as it began, and whether the height changed.
-struct ResizeState {
-    bool active = false;
-    int grip = -1;
-    uint32_t pointer = 0;
-    wf::Point grab{};
-    int columns = 0;
-    int fit = kMaxColumns;
-    double maxHeight = kStartHeight;
-    bool resized = false;
-};
-ResizeState g_resize;
 // The cursor the window showed before a grip's, put back as the pointer
 // leaves the grips, and whether one is saved, as it may be null.
 wui::Core::CoreCursor g_cursorBefore{nullptr};
@@ -10804,18 +10854,55 @@ wf::Rect RootBounds() {
 }
 
 
+// RESIZE PINNER
+// Pins the sides `st` keeps still to those across from its grip, from the
+// anchors otherwise, and under Start button placement caps its column count
+// and height to what fits on the screen from them.
+void PinResize(ResizeState& st) {
+    auto const& grip = g_grips[st.grip];
+    st.pinH = g_anchorH;
+    st.pinV = g_anchorV;
+    StartGeometry geo;
+    if (g_settings.position != kPosStartButton || g_windowsPlacement ||
+        g_anchorH == HorizontalAlignment::Center ||
+        g_anchorV == VerticalAlignment::Center || !ReadStartGeometry(geo)) {
+        return;
+    }
+    st.pinned = true;
+    if (grip.dx) {
+        st.pinH = grip.dx > 0 ? HorizontalAlignment::Left : HorizontalAlignment::Right;
+    }
+    if (grip.dy) {
+        st.pinV = grip.dy > 0 ? VerticalAlignment::Top : VerticalAlignment::Bottom;
+    }
+    auto const& b = st.bounds;
+    double pad = g_settings.edgePadding;
+    double width = st.pinH == HorizontalAlignment::Left
+                       ? geo.width - geo.inset.Right - pad - CompanionRoom() - b.X
+                       : b.X + b.Width - geo.inset.Left - pad;
+    double height = st.pinV == VerticalAlignment::Top
+                        ? geo.height - geo.inset.Bottom - pad - b.Y
+                        : b.Y + b.Height - geo.inset.Top - pad;
+    double step = g_grid.groupWidth + g_grid.columnGap;
+    double fixed = kRailWidth + g_listWidth + kTileAreaInset;
+    st.fit = std::clamp((int)std::floor((width - fixed) / step), 1, st.fit);
+    st.maxHeight = std::clamp(height, kMinStartHeight, st.maxHeight);
+}
+
+
 // THE RESIZER
 // Resizes Start for the pointer at `pos` in window DIPs: the height freely,
 // the width to the nearest whole group column count that fits, committed as
 // the tile area menu's column items do.
 void ResizeTo(wf::Point pos) {
     auto const& grip = g_grips[g_resize.grip];
-    auto b = RootBounds();
+    // As the resize began, since placement keeps the still sides there.
+    auto const& b = g_resize.bounds;
     double x = pos.X - g_resize.grab.X, y = pos.Y - g_resize.grab.Y;
     if (grip.dy) {
-        // Measured from the anchored side, or from the middle when centered,
+        // Measured from the still side, or from the middle when centered,
         // where Start grows both ways at once.
-        bool mid = g_anchorV == VerticalAlignment::Center;
+        bool mid = g_resize.pinV == VerticalAlignment::Center;
         double center = b.Y + b.Height / 2;
         double h = grip.dy < 0 ? (mid ? 2 * (center - y) : b.Y + b.Height - y)
                                : (mid ? 2 * (y - center) : y - b.Y);
@@ -10827,7 +10914,7 @@ void ResizeTo(wf::Point pos) {
         }
     }
     if (grip.dx) {
-        bool mid = g_anchorH == HorizontalAlignment::Center;
+        bool mid = g_resize.pinH == HorizontalAlignment::Center;
         double center = b.X + b.Width / 2;
         double w = grip.dx > 0 ? (mid ? 2 * (x - center) : x - b.X)
                                : (mid ? 2 * (center - x) : b.X + b.Width - x);
@@ -10845,8 +10932,9 @@ void ResizeTo(wf::Point pos) {
 
 
 // RESIZE ENDER
-// Ends a resize: saves a changed height, and puts the cursor back unless the
-// pointer, at `pos` in window DIPs, is still on a grip.
+// Ends a resize: saves a changed height, places Start by its Start position
+// again, and puts the cursor back unless the pointer, at `pos` in window
+// DIPs, is still on a grip.
 void EndResize(wf::Point pos) {
     if (!g_resize.active) {
         return;
@@ -10856,6 +10944,7 @@ void EndResize(wf::Point pos) {
     if (resized && g_layoutLoaded) {
         SaveLayout();
     }
+    ApplyPlacement();
     Log(L"[resize] ended at %.0fpx high, %d columns", g_height, g_layout.columns);
     g_gripHover = -1;
     for (int i = 0; i < (int)g_grips.size(); i++) {
@@ -10919,8 +11008,11 @@ void BuildGrips() {
             if (g_resize.active || g_dragActive || !press || !g_root) {
                 return;
             }
-            // The width snaps against the list's settled width.
+            // The width snaps against the list's settled width, and the
+            // bounds below need the layout that settles it.
+            bool sliding = (bool)g_slideToken;
             EndSlide();
+            if (sliding) g_root.UpdateLayout();
             auto const& grip = g_grips[index];
             auto r = RootBounds();
             ResizeState st;
@@ -10933,15 +11025,21 @@ void BuildGrips() {
                        grip.dy < 0 ? pt.Position().Y - r.Y
                        : grip.dy > 0 ? pt.Position().Y - (r.Y + r.Height)
                                      : 0};
+            st.bounds = r;
             st.columns = g_shownColumns;
             st.fit = FitColumns();
             st.maxHeight = MaxStartHeight();
+            PinResize(st);
             if (!sender.as<UIElement>().CapturePointer(e.Pointer())) {
                 return;
             }
             g_resize = st;
-            Log(L"[resize] started on edge %d,%d, up to %.0fpx high and %d columns",
-                grip.dx, grip.dy, st.maxHeight, st.fit);
+            // Anchors Start to the still sides before the first move.
+            if (st.pinned) ApplyPlacement();
+            Log(L"[resize] started on edge %d,%d, still sides %d/%d%s, up to "
+                L"%.0fpx high and %d columns",
+                grip.dx, grip.dy, (int)st.pinH, (int)st.pinV,
+                st.pinned ? L" pinned" : L"", st.maxHeight, st.fit);
             e.Handled(true);
         });
         b.PointerMoved([](auto&&, xi::PointerRoutedEventArgs const& e) {
@@ -10971,17 +11069,17 @@ void BuildGrips() {
 
 // GRIP UPDATER
 // Shows the grips on the edges Start is free to move, those away from the
-// sides it is anchored to (g_anchorH, g_anchorV), and hides the rest, and all
-// of them in full screen mode.
+// sides it is anchored to (g_anchorH, g_anchorV) or both (g_bothGripsH), and
+// hides the rest, and all of them in full screen mode.
 void UpdateGrips() {
     bool full = IsFullScreen();
-    bool left = g_anchorH == HorizontalAlignment::Right ||
+    bool left = g_bothGripsH || g_anchorH == HorizontalAlignment::Right ||
                 g_anchorH == HorizontalAlignment::Center;
-    bool right = g_anchorH == HorizontalAlignment::Left ||
+    bool right = g_bothGripsH || g_anchorH == HorizontalAlignment::Left ||
                  g_anchorH == HorizontalAlignment::Center;
-    bool top = g_anchorV == VerticalAlignment::Bottom ||
+    bool top = g_bothGripsV || g_anchorV == VerticalAlignment::Bottom ||
                g_anchorV == VerticalAlignment::Center;
-    bool bottom = g_anchorV == VerticalAlignment::Top ||
+    bool bottom = g_bothGripsV || g_anchorV == VerticalAlignment::Top ||
                   g_anchorV == VerticalAlignment::Center;
     for (auto const& g : g_grips) {
         bool free = (!g.dx || (g.dx < 0 ? left : right)) &&
