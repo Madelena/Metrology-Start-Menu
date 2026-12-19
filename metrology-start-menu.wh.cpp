@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.7.4
+// @version         0.7.5
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -3156,12 +3156,12 @@ UIElement BuildRail() {
         MenuItem(L"Restart", [] { RunCommand(L"shutdown.exe", L"/r /t 0"); }));
 
     auto add = [&](UIElement const& e) { rail.Children().Append(e); };
-    add(RailButton(L"î»", L"Account", nullptr, user));
-    add(RailButton(L"î¢¥", L"Documents", [] { Launch(L"shell:Personal"); }));
-    add(RailButton(L"î®Ÿ", L"Pictures",
+    add(RailButton(L"", L"Account", nullptr, user));
+    add(RailButton(L"", L"Documents", [] { Launch(L"shell:Personal"); }));
+    add(RailButton(L"", L"Pictures",
                    [] { Launch(L"shell:My Pictures"); }));
-    add(RailButton(L"îœ“", L"Settings", [] { Launch(L"ms-settings:"); }));
-    add(RailButton(L"îŸ¨", L"Power", nullptr, power));
+    add(RailButton(L"", L"Settings", [] { Launch(L"ms-settings:"); }));
+    add(RailButton(L"", L"Power", nullptr, power));
     return frame;
 }
 
@@ -4313,12 +4313,12 @@ FrameworkElement MakeBadge(std::wstring const& value, int size) {
         return nullptr;
     }
     static const std::map<std::wstring, wchar_t const*> kGlyphs = {
-        {L"newMessage", L"îœ•"}, {L"alert", L"îžº"},
-        {L"attention", L"îžº"},  {L"activity", L"î§™"},
-        {L"alarm", L"îž‡"},      {L"available", L"îœ¾"},
-        {L"away", L"î £"},       {L"busy", L"îžº"},
-        {L"error", L"îžƒ"},      {L"paused", L"î©"},
-        {L"playing", L"î¨"},    {L"unavailable", L"îœ‘"},
+        {L"newMessage", L""}, {L"alert", L""},
+        {L"attention", L""},  {L"activity", L""},
+        {L"alarm", L""},      {L"available", L""},
+        {L"away", L""},       {L"busy", L""},
+        {L"error", L""},      {L"paused", L""},
+        {L"playing", L""},    {L"unavailable", L""},
     };
     FrameworkElement badge{nullptr};
     if (iswdigit(value[0])) {
@@ -4330,7 +4330,7 @@ FrameworkElement MakeBadge(std::wstring const& value, int size) {
         badge = t;
     } else {
         auto it = kGlyphs.find(value);
-        badge = Glyph(it == kGlyphs.end() ? L"î¤•" : it->second, size == 0 ? 10 : 12);
+        badge = Glyph(it == kGlyphs.end() ? L"" : it->second, size == 0 ? 10 : 12);
     }
     badge.IsHitTestVisible(false);
     if (size == 0) {
@@ -5689,7 +5689,7 @@ UIElement BuildGroup(int gi) {
     header.Children().Append(name);
 
     xc::Grid grip;
-    grip.Children().Append(Glyph(L"î¯", 14));
+    grip.Children().Append(Glyph(L"", 14));
     xc::ToolTipService::SetToolTip(grip, winrt::box_value(L"Drag to move group"));
     xc::Grid::SetColumn(grip, 1);
     AddHover(grip, Brush(0, 0, 0, 0));
