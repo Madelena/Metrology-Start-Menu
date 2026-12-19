@@ -58,7 +58,8 @@ Everything to the right of the All apps list, or of the rail while the list is h
 
 | Term | Meaning |
 | --- | --- |
-| **Group column** | A vertical stack of groups. The tile area has 1 to 4, set in the tile area menu. Not to be confused with a cell column inside a group. |
+| **Group column** | A vertical stack of groups. The layout asks for 1 to 6, set by the Group columns setting or the tile area menu, and the tile area shows as many of those as fit across the monitor Start opens on, beside the rail and the All apps list. Not to be confused with a cell column inside a group. |
+| **Folded columns** | Group columns the layout asks for that do not fit on the monitor Start opened on. Their groups show at the end of the last column that fits, by column and then in layout order, and take drags and drops as usual. The layout keeps their column numbers, so a wider monitor shows them in place again. Only the columns shown have a new group zone and insert bars. |
 | **Group** | A named set of tiles within a group column. |
 | **Group header** | The row above a group: the group name, and the drag handle at its right. |
 | **Group name** | Editable in place: click it and type. Empty shows "Name group". |
@@ -105,7 +106,7 @@ All are right-click menus, also called context menus.
 | --- | --- | --- |
 | **Tile menu** | a tile | Unpin from Start, Resize, Customize (Rename, Change icon, and a reset for each), More (Turn live tile on/off, Live tile sources) |
 | **App menu** | an app row | Pin to Start |
-| **Tile area menu** | empty tile area | 1 to 4 columns, Theme, Tile style and Background submenus, Add RSS feed tile |
+| **Tile area menu** | empty tile area | 1 to 6 columns, Theme, Tile style and Background submenus, Add RSS feed tile |
 | **Account menu** | Account button (left click) | Lock, Sign out |
 | **Power menu** | Power button (left click) | Sleep, Shut down, Restart |
 

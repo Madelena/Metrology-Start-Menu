@@ -31,9 +31,9 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 /*
 - columnCount: 2
   $name: Group columns
-  $description: Number of group columns in the tile area, 1 to 4. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start. Default: 2.
+  $description: Number of group columns in the tile area, 1 to 6. Start shows only as many as fit on the screen it opens on, and groups in the columns left out go to the end of the last one shown. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start. Default: 2.
   #! $min: 1
-  #! $max: 4
+  #! $max: 6
 - feedRefreshMinutes: 15
   $name: RSS refresh interval (minutes)
   $description: How often RSS tiles fetch their feed again. Default: 15.
@@ -197,6 +197,13 @@ constexpr wchar_t kIconFont[] = L"Segoe Fluent Icons,Segoe MDL2 Assets";
 constexpr double kRailWidth = 48;
 constexpr double kListWidth = 280;
 constexpr double kStartHeight = 680;
+// The most group columns the layout can ask for (columnCount).
+constexpr int kMaxColumns = 6;
+// The tile area's inset left of its first group column.
+constexpr double kTileAreaInset = 24;
+// Kept clear between Start and each side of the work area when fitting
+// group columns (CountShownColumns).
+constexpr double kScreenMargin = 12;
 // The side of every app icon bitmap; tile icons never draw larger (BuildTile),
 // so a Large tile's icon stops growing past a 64px tileSize.
 constexpr int kIconPx = 96;
@@ -325,6 +332,9 @@ struct TileGrid {
 // UI thread only: the grid the tiles on screen were laid out with, which
 // SyncGrid moves to the settings outside a drag, so drag math matches them.
 TileGrid g_grid;
+// UI thread only: the group columns on screen, g_layout.columns cut to those
+// that fit (CountShownColumns), kept with g_grid for the same reason.
+int g_shownColumns = 2;
 
 // What is being dragged; the DataPackage carries text only to satisfy XAML,
 // since reading it back is async and the UI thread cannot block on it.
@@ -390,6 +400,7 @@ wui::ViewManagement::UISettings g_uiSettings{nullptr};
 winrt::event_token g_colorToken{};
 winrt::event_token g_effectsToken{};
 winrt::event_token g_activatedToken{};
+winrt::event_token g_windowSizeToken{};
 xc::Grid g_root{nullptr};
 // The search box and list together, collapsed when the list is hidden.
 FrameworkElement g_appColumn{nullptr};
@@ -445,6 +456,7 @@ DispatcherTimer g_closeTimer{nullptr};
 
 
 void RenderTiles();
+void RefitColumns();
 void RenderAppList();
 void FitStart();
 void ShowAllApps(bool show);
@@ -876,7 +888,7 @@ bool LoadLayout() {
     }
     Layout layout;
     layout.columns = std::clamp(
-        (int)root.GetNamedNumber(L"columns", 2), 1, 4);
+        (int)root.GetNamedNumber(L"columns", 2), 1, kMaxColumns);
     layout.columnsSetting = (int)root.GetNamedNumber(L"columnsSetting", 0);
     layout.allApps = root.GetNamedBoolean(L"allApps", true);
     // Missing in layouts saved before these choices, so never seen, and
@@ -3377,8 +3389,8 @@ void SetListWidth(double width) {
         xc::Canvas::SetLeft(g_appColumn, width - kListWidth);
         g_appClip.Rect({0, 0, (float)width, (float)kStartHeight});
     }
-    g_root.Width(kRailWidth + width + 24 +
-                 g_layout.columns * (g_grid.groupWidth + g_grid.columnGap));
+    g_root.Width(kRailWidth + width + kTileAreaInset +
+                 g_shownColumns * (g_grid.groupWidth + g_grid.columnGap));
 }
 
 
@@ -3417,6 +3429,8 @@ void StepSlide() {
                (double)g_slideLength.count();
     if (t >= 1) {
         EndSlide();
+        // A list that slid shut frees its room for group columns only now.
+        RefitColumns();
         return;
     }
     // ExponentialEase EaseOut with exponent 6, as PlayEntrance uses.
@@ -3503,6 +3517,8 @@ void ShowAllApps(bool show) {
     }
     SlideAllApps();
     FitStart();
+    // After SlideAllApps, so the redraw's FitStart leaves the slide running.
+    RefitColumns();
 }
 
 
@@ -4607,19 +4623,42 @@ void ClearDropPreview(bool animate) {
 }
 
 
+// SHOWN COLUMN FINDER
+// Finds the group column on screen that shows group `gi`: its own, or the
+// last one shown when its own does not fit.
+int ShownColumnOf(int gi) {
+    return std::clamp(g_layout.groups[gi].column, 0,
+                      std::max(1, g_shownColumns) - 1);
+}
+
+
+// COLUMN STACKER
+// Stacks the groups into the group columns on screen, top to bottom, as
+// lists of group indices; groups folded into the last column follow its own,
+// ordered by their own column, then by layout order.
+//
+// Example: with columns 0 to 3 shown, groups 0 to 3 in columns 5, 3, 4, 3
+// stack in column 3 as 1, 3, 2, 0.
+std::vector<std::vector<int>> StackColumns() {
+    std::vector<std::vector<int>> stacks(std::max(1, g_shownColumns));
+    auto own = [](int gi) { return std::max(0, g_layout.groups[gi].column); };
+    for (int gi = 0; gi < (int)g_layout.groups.size(); gi++) {
+        stacks[ShownColumnOf(gi)].push_back(gi);
+    }
+    std::stable_sort(stacks.back().begin(), stacks.back().end(),
+                     [&](int a, int b) { return own(a) < own(b); });
+    return stacks;
+}
+
+
 // COLUMN SUCCESSOR FINDER
 // Finds the group after `gi` in the same column, in the order RenderTiles
-// stacks them; returns -1 when `gi` is the column's last.
+// stacks them (StackColumns); returns -1 when `gi` is the column's last.
 int NextInColumn(int gi) {
-    auto const& groups = g_layout.groups;
-    int cols = std::max(1, g_layout.columns);
-    int column = std::clamp(groups[gi].column, 0, cols - 1);
-    for (int j = gi + 1; j < (int)groups.size(); j++) {
-        if (std::clamp(groups[j].column, 0, cols - 1) == column) {
-            return j;
-        }
-    }
-    return -1;
+    auto stacks = StackColumns();
+    auto const& stack = stacks[ShownColumnOf(gi)];
+    auto it = std::find(stack.begin(), stack.end(), gi);
+    return it == stack.end() || it + 1 == stack.end() ? -1 : *(it + 1);
 }
 
 
@@ -4630,9 +4669,7 @@ int InsertBelow(int gi) {
     if (int next = NextInColumn(gi); next >= 0) {
         return next;
     }
-    int cols = std::max(1, g_layout.columns);
-    return (int)g_groupViews.size() +
-           std::clamp(g_layout.groups[gi].column, 0, cols - 1);
+    return (int)g_groupViews.size() + ShownColumnOf(gi);
 }
 
 
@@ -4692,6 +4729,8 @@ void DropAt(int gi, int row, int col) {
         int from = g_drag.group;
         if (from != gi) {
             Group moved = groups[from];
+            // Its own column, not the one showing it, so a drop in front of
+            // a folded group lands right above it (StackColumns).
             moved.column = groups[gi].column;
             groups.erase(groups.begin() + from);
             groups.insert(groups.begin() + (from < gi ? gi - 1 : gi),
@@ -4715,14 +4754,23 @@ void DropAt(int gi, int row, int col) {
 
 
 // NEW GROUP DROPPER
-// Drops the current drag into a new group at the end of `column`, or moves a
-// dragged group there.
+// Drops the current drag into a new group at the end of shown column
+// `column`, or moves a dragged group there.
 void DropInNewGroup(int column) {
     auto& groups = g_layout.groups;
     if (g_drag.kind == DragState::None) {
         return;
     }
     ClearDropPreview(false);
+    // The last shown column ends with the groups folded into it, which stack
+    // by their own column, so the drop takes the highest of those to land last.
+    if (column == g_shownColumns - 1) {
+        for (int gi = 0; gi < (int)groups.size(); gi++) {
+            if (g_drag.kind != DragState::GroupItem || gi != g_drag.group) {
+                column = std::max(column, groups[gi].column);
+            }
+        }
+    }
     if (g_drag.kind == DragState::GroupItem) {
         Group moved = groups[g_drag.group];
         moved.column = column;
@@ -5575,11 +5623,10 @@ UIElement BuildNewGroupZone(int column) {
     zone.Children().Append(t);
     auto insert = BuildInsertBar();
     insert.VerticalAlignment(VerticalAlignment::Top);
-    int cols = std::max(1, g_layout.columns);
-    bool empty = std::none_of(
-        g_layout.groups.begin(), g_layout.groups.end(), [&](Group const& g) {
-            return std::clamp(g.column, 0, cols - 1) == column;
-        });
+    bool empty = true;
+    for (int gi = 0; gi < (int)g_layout.groups.size(); gi++) {
+        empty &= ShownColumnOf(gi) != column;
+    }
     // An empty column has no gap strip above the zone, so the bar sits in it.
     if (empty) {
         insert.Margin(ThicknessHelper::FromLengths(0, g_grid.groupGap / 2 - 1, 0,
@@ -5658,10 +5705,52 @@ bool SyncGrid() {
 }
 
 
+// SHOWN COLUMN COUNTER
+// Counts the group columns to show: g_layout.columns, cut to as many as fit
+// across the work area of the monitor Start is on, beside the rail and the All
+// apps list; logs each new cut.
+int CountShownColumns() {
+    int columns = std::clamp(g_layout.columns, 1, kMaxColumns);
+    HWND wnd = FindStartWindow();
+    HMONITOR monitor = wnd ? MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST)
+                           : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info{sizeof(info)};
+    if (!GetMonitorInfoW(monitor, &info)) {
+        return columns;
+    }
+    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
+    if (!dpi) {
+        dpi = GetDpiForSystem();
+    }
+    int w = info.rcWork.right - info.rcWork.left;
+    int h = info.rcWork.bottom - info.rcWork.top;
+    // A list sliding shut keeps its room until the slide ends (StepSlide).
+    double list = std::max(g_listWidth, g_layout.allApps ? kListWidth : 0.0);
+    double room = w * 96.0 / dpi - 2 * kScreenMargin - kRailWidth - list -
+                  kTileAreaInset;
+    int fit = std::clamp(
+        (int)std::floor(room / (g_grid.groupWidth + g_grid.columnGap)), 1,
+        kMaxColumns);
+    static std::wstring logged;
+    if (fit >= columns) {
+        logged.clear();
+        return columns;
+    }
+    wchar_t line[96];
+    swprintf_s(line, L"[fit] columns %d -> %d (work area %dx%d @ %d%%)", columns,
+               fit, w, h, MulDiv(dpi, 100, 96));
+    if (logged != line) {
+        logged = line;
+        Log(L"%s", line);
+    }
+    return fit;
+}
+
+
 // THE TILE RENDERER
-// Renders every group into its column, then fits Start to them (FitStart),
-// after syncing the tile grid to the settings (SyncGrid) and saving the layout
-// when that reflowed it.
+// Renders every group into the group columns that fit (CountShownColumns),
+// then fits Start to them (FitStart), after syncing the tile grid to the
+// settings (SyncGrid) and saving the layout when that reflowed it.
 void RenderTiles() {
     if (!g_tileColumns) {
         return;
@@ -5695,10 +5784,11 @@ void RenderTiles() {
         std::lock_guard lock(g_liveMutex);
         g_feedUrls = std::move(urls);
     }
-    int cols = g_layout.columns;
+    // Before the new group zones, whose drops and insert bars depend on it.
+    g_shownColumns = CountShownColumns();
     // Each column is its groups, then its new group zone filling the rest.
     std::vector<xc::StackPanel> columns;
-    for (int c = 0; c < cols; c++) {
+    for (int c = 0; c < g_shownColumns; c++) {
         xc::Grid col;
         col.Width(g_grid.groupWidth);
         col.Margin(ThicknessHelper::FromLengths(0, 0, g_grid.columnGap, 0));
@@ -5714,11 +5804,35 @@ void RenderTiles() {
         g_tileColumns.Children().Append(col);
         columns.push_back(stack);
     }
+    // Built in layout order, since BuildGroup appends to g_groupViews, which
+    // is indexed by group.
+    std::vector<UIElement> built;
     for (int gi = 0; gi < (int)g_layout.groups.size(); gi++) {
-        int c = std::clamp(g_layout.groups[gi].column, 0, cols - 1);
-        columns[c].Children().Append(BuildGroup(gi));
+        built.push_back(BuildGroup(gi));
+    }
+    auto stacks = StackColumns();
+    for (int c = 0; c < g_shownColumns; c++) {
+        for (int gi : stacks[c]) {
+            columns[c].Children().Append(built[gi]);
+        }
     }
     FitStart();
+}
+
+
+// COLUMN REFITTER
+// Refits the group columns to the monitor Start is on, redrawing the tiles
+// when the count that fits changed since they were drawn, or, during a drag,
+// once it ends.
+void RefitColumns() {
+    if (!g_injected || !g_tileColumns || CountShownColumns() == g_shownColumns) {
+        return;
+    }
+    if (g_dragActive) {
+        g_renderPending = true;
+    } else {
+        RenderTiles();
+    }
 }
 
 
@@ -5731,7 +5845,7 @@ UIElement BuildTileArea() {
     g_tileColumns.Orientation(xc::Orientation::Horizontal);
     // A margin on the content rather than ScrollViewer.Padding, which insets
     // the clip and left a band where scrolled tiles vanished short of the frame.
-    g_tileColumns.Margin(ThicknessHelper::FromLengths(24, 16, 0, 16));
+    g_tileColumns.Margin(ThicknessHelper::FromLengths(kTileAreaInset, 16, 0, 16));
     scroll.Content(g_tileColumns);
     // Stretched to the viewport, so a new group zone's host reaches the bottom
     // of the tile area even when every column is short.
@@ -5740,7 +5854,7 @@ UIElement BuildTileArea() {
     // Refilled on opening, so each submenu checks the choice now in effect.
     auto fillMenu = [](xc::MenuFlyout const& menu) {
         menu.Items().Clear();
-        for (int n = 1; n <= 4; n++) {
+        for (int n = 1; n <= kMaxColumns; n++) {
             menu.Items().Append(MenuItem(
                 (std::to_wstring(n) + (n == 1 ? L" column" : L" columns")).c_str(),
                 [n] {
@@ -7250,11 +7364,26 @@ void Inject() {
                 if (opened) {
                     SettleFlips();
                     EndSlide();
+                    // Before the entrance, which animates the columns it finds.
+                    RefitColumns();
                 }
                 if (entrance) {
                     PlayEntrance();
                 }
             });
+
+        // Start's window resizes when it moves to a monitor of another size or
+        // DPI, which can change how many group columns fit.
+        g_windowSizeToken = Window::Current().SizeChanged([](auto&&, auto&&) {
+            if (g_unloading || !g_dispatcher) {
+                return;
+            }
+            g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
+                if (!g_unloading && g_injected) {
+                    RefitColumns();
+                }
+            });
+        });
 
         auto bounds = Window::Current().Bounds();
         Log(L"[inject] done; window %.0fx%.0f, root width %.0f", bounds.Width,
@@ -7317,6 +7446,7 @@ void Remove() {
         if (g_uiSettings) g_uiSettings.ColorValuesChanged(g_colorToken);
         if (g_uiSettings) g_uiSettings.AdvancedEffectsEnabledChanged(g_effectsToken);
         if (g_activatedToken) Window::Current().Activated(g_activatedToken);
+        if (g_windowSizeToken) Window::Current().SizeChanged(g_windowSizeToken);
     } catch (...) {
     }
     UnwatchOpenings();
@@ -7327,6 +7457,7 @@ void Remove() {
     g_slideToken = {};
     g_uiSettings = nullptr;
     g_activatedToken = {};
+    g_windowSizeToken = {};
     DetachTileCallbacks();
     g_chromes.clear();
     // Both hold Storyboards, which must be released here on the UI thread.
@@ -7447,7 +7578,7 @@ void LoadSettings() {
         int v = Wh_GetIntSetting(name);
         return v ? std::clamp(v, lo, hi) : fallback;
     };
-    g_settings.columns = number(L"columnCount", 2, 1, 4);
+    g_settings.columns = number(L"columnCount", 2, 1, kMaxColumns);
     g_settings.feedRefreshMin = number(L"feedRefreshMinutes", 15, 1, 1440);
     g_settings.pollSec = number(L"notificationPollSeconds", 10, 2, 300);
     g_settings.flipSec = number(L"flipSeconds", 6, 2, 60);
