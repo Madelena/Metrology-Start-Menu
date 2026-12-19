@@ -3947,12 +3947,14 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 
 
 // LOGO OVERLAYER
-// Overlays `appLogo`, `size` square, with a notification's logo or a custom
-// icon from web or file URI `src` once it loads, cropped to fill (to a circle
-// when `circle`) or fitted whole when `fit`; else returns `appLogo` alone.
+// Overlays `appLogo` with a notification's logo or a custom icon from web or
+// file URI `src` once it loads, `size` wide and `height` (0 for `size`) tall,
+// cropped to fill (to a circle when `circle`) or fitted whole when `fit`;
+// else returns `appLogo` alone.
 FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
                              std::wstring const& src, bool circle,
-                             double size = kBrandLogo, bool fit = false) {
+                             double size = kBrandLogo, bool fit = false,
+                             double height = 0) {
     if (!(src.starts_with(L"http") || src.starts_with(L"file:"))) {
         return appLogo;
     }
@@ -3970,7 +3972,7 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
         // A Border, since its CornerRadius crops the brush and Clip cannot.
         xc::Border image;
         image.Width(size);
-        image.Height(size);
+        image.Height(height > 0 ? height : size);
         image.CornerRadius(
             CornerRadiusHelper::FromUniformRadius(circle ? size / 2 : 0));
         image.Background(brush);
@@ -3998,10 +4000,10 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
 
 // TILE ICON MAKER
 // Makes a tile's icon `size` square, the app's icon or an RSS tile's feed
-// glyph at `glyphSize`, overlaid by the tile's custom icon once that loads
-// unless `custom` is false.
+// glyph at `glyphSize`, overlaid by the tile's custom icon once that loads,
+// fitted to `boxW` by `boxH` when given (Fit tile), else to `size` square.
 FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize,
-                          bool custom = true) {
+                          double boxW = 0, double boxH = 0) {
     FrameworkElement icon{nullptr};
     if (chrome.id.starts_with(L"rss:")) {
         xc::Grid box;
@@ -4015,7 +4017,8 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
     } else {
         icon = AppImage(chrome.id, size, true);
     }
-    return custom ? OverlayLogo(icon, chrome.image, false, size, true) : icon;
+    return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH)
+                    : OverlayLogo(icon, chrome.image, false, size, true);
 }
 
 
@@ -4076,18 +4079,11 @@ void MatchBadge(TileChrome& chrome) {
 // Makes an empty face of the tile's size, with an optional background image
 // darkened by `overlay` percent under white text once it loads, and a
 // branding row along the bottom whose app logo `logoSrc` may overlay
-// (AddBranding); `under` shows beneath the image until it loads.
+// (AddBranding).
 xc::Grid FaceFrame(std::wstring const& background, int overlay,
                    TileChrome& chrome, bool name, bool logo,
-                   std::wstring const& logoSrc = {}, bool logoCircle = false,
-                   FrameworkElement const& under = nullptr) {
+                   std::wstring const& logoSrc = {}, bool logoCircle = false) {
     xc::Grid face;
-    winrt::weak_ref<FrameworkElement> weakUnder;
-    if (under) {
-        face.Children().Append(under);
-        weakUnder = winrt::make_weak(under);
-        g_held.push_back(under);
-    }
     if (auto img = UriImage(background, xm::Stretch::UniformToFill)) {
         face.Children().Append(img);
         xc::Grid shade;
@@ -4101,11 +4097,9 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
             auto opened = bitmap.ImageOpened(
                 [weak = winrt::make_weak(shade),
-                 weakFace = winrt::make_weak(face), weakUnder,
+                 weakFace = winrt::make_weak(face),
                  weakChrome = chrome.weak_from_this()](auto&&, auto&&) {
                     if (auto s = weak.get()) s.Visibility(Visibility::Visible);
-                    // Hidden, or it would show through a transparent image.
-                    if (auto u = weakUnder.get()) u.Visibility(Visibility::Collapsed);
                     // White text on the darkened image, also on a Fluent
                     // tile in the light theme.
                     if (auto f = weakFace.get()) f.RequestedTheme(ElementTheme::Dark);
@@ -5378,18 +5372,17 @@ xc::Grid BuildTile(int gi, int ti) {
 
     // The plain icon face: the static face, and a live tile's last face after
     // any toast or added feed (BuildLiveFaces).
+    xc::Grid iconFace;
     double scale = g_grid.small / 48;
     // The strip AddBranding keeps for the name, which a Small tile never shows.
     double nameRoom = tile.showName && tile.size != 0 ? kBrandRoom : 0;
-    // Under Fit tile a custom icon covers the whole face, so the app's icon
-    // or feed glyph shows only until it loads.
-    bool cover = tile.iconSize == kIconFit &&
-                 (tile.image.starts_with(L"http") || tile.image.starts_with(L"file:"));
     FrameworkElement icon{nullptr};
     if (tile.iconSize == kIconFit) {
         double m = (tile.size == 0 ? 4 : 8) * scale;
-        double side = std::min(w - 2 * m, h - m - std::max(m, nameRoom));
-        icon = TileIcon(*chrome, side, side * 0.8, !cover);
+        double boxW = w - 2 * m;
+        double boxH = h - m - std::max(m, nameRoom);
+        double side = std::min(boxW, boxH);
+        icon = TileIcon(*chrome, side, side * 0.8, boxW, boxH);
         icon.Margin(ThicknessHelper::FromLengths(m, m, m, std::max(m, nameRoom)));
     } else {
         // Sized for a 48px Small tile, scaled with the tileSize setting, and
@@ -5406,17 +5399,8 @@ xc::Grid BuildTile(int gi, int ti) {
     }
     icon.HorizontalAlignment(HorizontalAlignment::Center);
     icon.VerticalAlignment(VerticalAlignment::Center);
-    xc::Grid iconFace{nullptr};
-    if (cover) {
-        // Cropped to fill, and darkened like a toast face's image while the
-        // name shows over it.
-        iconFace = FaceFrame(tile.image, nameRoom > 0 ? 45 : 0, *chrome, true,
-                             false, {}, false, icon);
-    } else {
-        iconFace = xc::Grid();
-        iconFace.Children().Append(icon);
-        AddBranding(iconFace, *chrome, true, false);
-    }
+    iconFace.Children().Append(icon);
+    AddBranding(iconFace, *chrome, true, false);
     auto flip = AttachLiveFaces(t, tile, chrome, iconFace);
     if (fluent) {
         AddElevation(t);
