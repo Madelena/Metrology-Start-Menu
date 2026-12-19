@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.6.6
+// @version         0.6.7
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -1976,8 +1976,11 @@ constexpr double kZoneOpen = 56;
 // One per group column, rebuilt by RenderTiles and shown only during a drag,
 // as a thin strip until a dwell opens it (TrackDragHover).
 struct NewGroupZoneView {
-    winrt::weak_ref<xc::Grid> zone;
-    // Strong, since it has no event handlers (see g_hidden).
+    // The rest of the column below its groups, which takes the zone's drops.
+    winrt::weak_ref<xc::Grid> host;
+    // The strip and its label, strong since they have no event handlers (see
+    // g_hidden).
+    xc::Grid zone{nullptr};
     xc::TextBlock label{nullptr};
     bool open = false;
     double target = 0;
@@ -2068,15 +2071,13 @@ void AnimateHeight(FrameworkElement const& el, xa::Storyboard& sb, double& targe
 void ToggleNewGroupZones(bool show) {
     for (auto& view : g_newGroupZones) {
         view.open = false;
-        auto zone = view.zone.get();
-        if (!zone) {
+        auto host = view.host.get();
+        if (!host) {
             continue;
         }
-        AnimateHeight(zone, view.grow, view.target, kSpareStrip, false);
-        if (auto label = view.label) {
-            label.Opacity(0);
-        }
-        zone.Visibility(show ? Visibility::Visible : Visibility::Collapsed);
+        AnimateHeight(view.zone, view.grow, view.target, kSpareStrip, false);
+        view.label.Opacity(0);
+        host.Visibility(show ? Visibility::Visible : Visibility::Collapsed);
     }
 }
 
@@ -2096,46 +2097,6 @@ void FitCanvas(GroupView& view, bool animate) {
         AnimateHeight(canvas, view.grow, view.target, CanvasRows(view) * kCell,
                       animate);
     }
-}
-
-
-// PLACEMENT LOGGER
-// Logs, once layout has run, where `el` ended up relative to g_root and the
-// first ancestor that could hide it.
-// TODO: remove once the drop slot and the new group zone label are seen on
-// screen (#15); it exists only because neither showed in 0.6.3.
-void LogPlacement(FrameworkElement const& el, wchar_t const* name) {
-    auto weak = winrt::make_weak(el);
-    std::wstring tag = name;
-    g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [weak, tag] {
-        auto e = weak.get();
-        if (!e || !g_root) {
-            Log(L"[place] %s: gone", tag.c_str());
-            return;
-        }
-        wf::Point at{-1, -1};
-        try {
-            at = e.TransformToVisual(g_root).TransformPoint({0, 0});
-        } catch (...) {
-        }
-        std::wstring hider = L"none";
-        for (auto p = xm::VisualTreeHelper::GetParent(e).try_as<FrameworkElement>(); p;
-             p = xm::VisualTreeHelper::GetParent(p).try_as<FrameworkElement>()) {
-            if (p.Visibility() != Visibility::Visible || p.Opacity() < 0.01 ||
-                p.Clip()) {
-                hider = std::wstring(winrt::get_class_name(p)) + L" '" +
-                        std::wstring(p.Name()) + L"'" +
-                        (p.Clip() ? L" clips" : L" hidden");
-                break;
-            }
-        }
-        Log(L"[place] %s: %s, opacity %.2f, %.0fx%.0f at %.0f,%.0f in the root, "
-            L"hider %s",
-            tag.c_str(),
-            e.Visibility() == Visibility::Visible ? L"visible" : L"collapsed",
-            e.Opacity(), e.ActualWidth(), e.ActualHeight(), at.X, at.Y,
-            hider.c_str());
-    });
 }
 
 
@@ -2170,16 +2131,9 @@ void ToggleSpareArea(int area, bool open) {
     }
     view.open = open;
     Log(L"[drag] new group zone %d %s", area - groups, open ? L"open" : L"closed");
-    if (auto zone = view.zone.get()) {
-        AnimateHeight(zone, view.grow, view.target, open ? kZoneOpen : kSpareStrip,
-                      true);
-    }
-    if (auto label = view.label) {
-        label.Opacity(open ? 0.35 : 0);
-        if (open) {
-            LogPlacement(label, L"new group zone label");
-        }
-    }
+    AnimateHeight(view.zone, view.grow, view.target, open ? kZoneOpen : kSpareStrip,
+                  true);
+    view.label.Opacity(open ? 0.35 : 0);
 }
 
 
@@ -2216,15 +2170,18 @@ void TrackDragHover(DragEventArgs const& e) {
             open = view.spareOpen;
         } else {
             auto const& view = g_newGroupZones[area - groups];
-            if (!(el = view.zone.get()) || el.Visibility() != Visibility::Visible) {
+            auto host = view.host.get();
+            if (!host || host.Visibility() != Visibility::Visible) {
                 continue;
             }
+            el = view.zone;
             bottom = view.open ? kZoneOpen : kSpareStrip;
             open = view.open;
         }
         auto p = e.GetPosition(el);
         bool inColumn = p.X >= 0 && p.X < kGroupWidth;
-        bool below = inColumn && p.Y >= bottom;
+        // Below a new group zone is the empty rest of its column, which it owns.
+        bool below = inColumn && p.Y >= bottom && area < groups;
         double dist = p.Y < top ? top - p.Y : 0;
         // Nearby is over the area or within a cell above it, never below, where
         // the next group's header is a drop target of its own.
@@ -3721,9 +3678,6 @@ void PreviewDrop(int gi, int row, int col) {
         xc::Canvas::SetLeft(slot, landed.col * kCell);
         xc::Canvas::SetTop(slot, landed.row * kCell);
         slot.Visibility(Visibility::Visible);
-        LogPlacement(slot, L"drop slot");
-    } else {
-        Log(L"[drag] group %d has no drop slot", gi);
     }
     Log(L"[drag] over group %d cell %d,%d, would land at %d,%d", gi, row, col,
         landed.row, landed.col);
@@ -4208,43 +4162,48 @@ UIElement BuildGroup(int gi) {
 
 
 // NEW GROUP ZONE BUILDER
-// Builds the faint drop zone at the bottom of a column that starts a group:
-// collapsed outside a drag, and during one a closed strip that a dwell opens
-// (ToggleNewGroupZones, TrackDragHover).
+// Builds the faint drop zone that starts a group: the rest of the column below
+// its groups, collapsed outside a drag, and during one topped by a closed
+// strip that a dwell opens (ToggleNewGroupZones, TrackDragHover).
 UIElement BuildNewGroupZone(int column) {
-    xc::Grid zone;
-    zone.Width(kGroupWidth);
+    xc::Grid host;
+    host.Visibility(g_dragActive ? Visibility::Visible : Visibility::Collapsed);
+    host.Background(Brush(0, 0, 0, 0));
     NewGroupZoneView view;
     view.target = kSpareStrip;
+    // No background, so drops over the strip reach the host.
+    xc::Grid zone;
     zone.Height(kSpareStrip);
-    zone.Visibility(g_dragActive ? Visibility::Visible : Visibility::Collapsed);
-    zone.Background(Brush(0, 0, 0, 0));
+    zone.VerticalAlignment(VerticalAlignment::Top);
     xc::TextBlock t;
     t.Text(L"Drop here to start a new group");
     t.Opacity(0);
     t.FontSize(12);
+    t.IsHitTestVisible(false);
     t.VerticalAlignment(VerticalAlignment::Center);
     t.HorizontalAlignment(HorizontalAlignment::Center);
     zone.Children().Append(t);
-    view.zone = winrt::make_weak(zone);
+    host.Children().Append(zone);
+    view.host = winrt::make_weak(host);
+    view.zone = zone;
     view.label = t;
     g_newGroupZones.push_back(std::move(view));
     // Accepted while closed so a pointer held still as it opens, which raises
     // no DragOver, still gets its drop; Drop ignores it until it has opened.
-    AcceptDrag(zone);
-    zone.DragOver([](auto&&, DragEventArgs const& e) {
+    AcceptDrag(host);
+    host.DragOver([](auto&&, DragEventArgs const& e) {
         TrackDragHover(e);
         ClearDropPreview(true);
     });
-    zone.DragLeave([](auto&&, DragEventArgs const& e) { TrackDragHover(e); });
-    zone.Drop([column](auto&&, DragEventArgs const& e) {
+    host.DragLeave([](auto&&, DragEventArgs const& e) { TrackDragHover(e); });
+    host.Drop([column](auto&&, DragEventArgs const& e) {
         e.Handled(true);
         if (column >= (int)g_newGroupZones.size() || !g_newGroupZones[column].open) {
             return;
         }
         DropInNewGroup(column);
     });
-    return zone;
+    return host;
 }
 
 
@@ -4273,20 +4232,27 @@ void RenderTiles() {
         g_feedUrls = std::move(urls);
     }
     int cols = g_layout.columns;
+    // Each column is its groups, then its new group zone filling the rest.
     std::vector<xc::StackPanel> columns;
     for (int c = 0; c < cols; c++) {
-        xc::StackPanel col;
+        xc::Grid col;
         col.Width(kGroupWidth);
         col.Margin(ThicknessHelper::FromLengths(0, 0, 32, 0));
+        xc::RowDefinition groupsRow;
+        groupsRow.Height(GridLengthHelper::Auto());
+        col.RowDefinitions().Append(groupsRow);
+        col.RowDefinitions().Append(xc::RowDefinition());
+        xc::StackPanel stack;
+        col.Children().Append(stack);
+        auto zone = BuildNewGroupZone(c);
+        xc::Grid::SetRow(zone.as<FrameworkElement>(), 1);
+        col.Children().Append(zone);
         g_tileColumns.Children().Append(col);
-        columns.push_back(col);
+        columns.push_back(stack);
     }
     for (int gi = 0; gi < (int)g_layout.groups.size(); gi++) {
         int c = std::clamp(g_layout.groups[gi].column, 0, cols - 1);
         columns[c].Children().Append(BuildGroup(gi));
-    }
-    for (int c = 0; c < cols; c++) {
-        columns[c].Children().Append(BuildNewGroupZone(c));
     }
     if (g_root) {
         g_root.Width(kRailWidth + kListWidth + 24 +
@@ -4368,6 +4334,9 @@ UIElement BuildTileArea() {
     // the clip and left a band where scrolled tiles vanished short of the frame.
     g_tileColumns.Margin(ThicknessHelper::FromLengths(24, 16, 0, 16));
     scroll.Content(g_tileColumns);
+    // Stretched to the viewport, so a new group zone's host reaches the bottom
+    // of the tile area even when every column is short.
+    scroll.VerticalContentAlignment(VerticalAlignment::Stretch);
     xc::Grid::SetRow(scroll, 1);
     area.Children().Append(scroll);
 
