@@ -5695,11 +5695,20 @@ void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec) {
     }
     HWND owner = FindStartWindow();
     Log(L"[dialog] opening the file dialog, owner %p", owner);
-    std::thread([spec, owner, dispatcher] {
+    std::thread([spec, owner, dispatcher]() mutable {
         // An exception escaping a std::thread would end Start.
         try {
-            CoInitializeEx(nullptr,
-                           COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            HRESULT init = CoInitializeEx(
+                nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            // Uninitializes last, after every WinRT call and release below.
+            struct ComScope {
+                bool on;
+                ~ComScope() {
+                    if (on) CoUninitialize();
+                }
+            } com{SUCCEEDED(init)};
+            // Moved to a local so it is released inside the apartment.
+            auto disp = std::move(dispatcher);
             std::wstring path;
             HRESULT hr;
             {
@@ -5736,14 +5745,13 @@ void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec) {
                     }
                 }
             }
-            CoUninitialize();
             if (g_unloading) {
                 return;
             }
             if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED)) {
                 Log(L"[dialog] file dialog failed: %08X", hr);
             }
-            dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
+            disp.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
                                 [spec, path] {
                 if (!g_unloading) {
                     ApplyIconPick(spec, path, L"file dialog");
@@ -6048,13 +6056,15 @@ void DrawDialog() {
 
 
 // DIALOG FOCUSER
-// Focuses the dialog's text box with its text selected, again once the menu
-// that opened the dialog has closed and handed focus back to its owner.
-void FocusDialog() {
+// Focuses the dialog's text box, its text selected when `selectAll`, again
+// once the menu that opened the dialog has closed and handed focus back.
+void FocusDialog(bool selectAll = true) {
     if (!g_dialogBox) {
         return;
     }
-    g_dialogBox.SelectAll();
+    if (selectAll) {
+        g_dialogBox.SelectAll();
+    }
     g_dialogBox.Focus(FocusState::Programmatic);
     if (g_dispatcher) {
         g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
@@ -6097,7 +6107,7 @@ void RedrawDialog() {
 }
 
 
-// DIALOG LAYER BUILDER
+// DIALOG HOST BUILDER
 // Builds the hidden layer under every dialog, which dims all of Start, keeps
 // pointers from what is under it, and cancels on a tap outside the card or
 // on Escape.
@@ -6654,7 +6664,10 @@ void Inject() {
         }
         g_root.ColumnDefinitions().Append(xc::ColumnDefinition());
         // Before ApplyTheme, which would redraw a card left in a UI that
-        // Start dropped when it rebuilt.
+        // Start dropped when it rebuilt, but after saving what was typed in it.
+        if (g_dialogSpec && g_dialogBox) {
+            g_dialogSpec->text = g_dialogBox.Text();
+        }
         ForgetDialogCard();
         g_dialog = BuildDialogHost();
         xc::Grid::SetColumnSpan(g_dialog, 3);
@@ -6676,6 +6689,8 @@ void Inject() {
         }
 
         frame.Children().Append(g_root);
+        // Escape and Tab cycling work only while focus is in the card.
+        FocusDialog(false);
         g_frameRoot = frame;
         g_injected = true;
         g_uiThread = GetCurrentThreadId();
