@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.7.8
+// @version         0.8.0
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -131,7 +131,9 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdarg>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -148,6 +150,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #undef GetObject
 
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
+#include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Data.Xml.Dom.h>
 #include <winrt/Windows.Devices.Input.h>
@@ -236,6 +239,7 @@ constexpr int kSourceToasts = 2;  // its recent toasts, as toast faces
 constexpr int kSourceBadge = 4;
 constexpr int kSourceFeed = 8;    // an RSS tile's own feed
 constexpr int kSourceMedia = 16;  // its player's track (Now playing)
+constexpr int kSourceRecent = 32; // thumbnails of its recent files (Jump List)
 
 // A feed added to a tile, shown on it while `on`.
 struct TileFeed {
@@ -263,12 +267,18 @@ struct Tile {
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
     bool showName = true;         // the name on its faces (Show name)
     int iconSize = kIconDefault;  // an IconSize
+    // Unix seconds since its app went missing, 0 while installed; see
+    // ReconcileMissingTiles.
+    int64_t missingSince = 0;
 };
 
 struct Group {
     std::wstring name;
     int column = 0;
     std::vector<Tile> tiles;
+    // Tiles of apps that are missing, hidden and kept at their cells until
+    // the app returns or a week passes (ReconcileMissingTiles).
+    std::vector<Tile> missing;
 };
 
 // Values of the appearance choices, each indexing its ChoiceSpec's names.
@@ -762,8 +772,11 @@ void SaveLayout() {
         return;
     }
     auto& groups = g_layout.groups;
+    // A group holding only missing tiles stays, to show them again in place.
     groups.erase(std::remove_if(groups.begin(), groups.end(),
-                                [](Group const& g) { return g.tiles.empty(); }),
+                                [](Group const& g) {
+                                    return g.tiles.empty() && g.missing.empty();
+                                }),
                  groups.end());
     for (auto& g : groups) {
         ArrangeTiles(g.tiles, -1);
@@ -793,7 +806,10 @@ void SaveLayout() {
         jg.SetNamedValue(L"name", wj::JsonValue::CreateStringValue(g.name));
         jg.SetNamedValue(L"column", wj::JsonValue::CreateNumberValue(g.column));
         wj::JsonArray jtiles;
-        for (auto const& t : g.tiles) {
+        // Missing tiles go last, marked, so older versions still load them.
+        auto all = g.tiles;
+        all.insert(all.end(), g.missing.begin(), g.missing.end());
+        for (auto const& t : all) {
             wj::JsonObject jt;
             jt.SetNamedValue(L"id", wj::JsonValue::CreateStringValue(t.id));
             jt.SetNamedValue(L"size", wj::JsonValue::CreateNumberValue(t.size));
@@ -808,8 +824,8 @@ void SaveLayout() {
                 jt.SetNamedValue(L"image", wj::JsonValue::CreateStringValue(t.image));
             }
             if (t.sources >= 0) {
-                jt.SetNamedValue(L"sources",
-                                 wj::JsonValue::CreateNumberValue(t.sources & 15));
+                jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(
+                                                 t.sources & (15 | kSourceRecent)));
                 // Now playing is saved only when off, so the sources of layouts
                 // saved before it existed load with it on (LoadLayout).
                 if (!(t.sources & kSourceMedia) && !t.id.starts_with(L"rss:")) {
@@ -823,6 +839,10 @@ void SaveLayout() {
             if (t.iconSize != kIconDefault) {
                 jt.SetNamedValue(L"iconSize", wj::JsonValue::CreateStringValue(
                                                   kIconSizeKeys[t.iconSize]));
+            }
+            if (t.missingSince) {
+                jt.SetNamedValue(L"missingSince", wj::JsonValue::CreateNumberValue(
+                                                      (double)t.missingSince));
             }
             if (!t.feeds.empty()) {
                 wj::JsonArray jfeeds;
@@ -960,7 +980,8 @@ bool LoadLayout() {
             int sources = (int)jt.GetNamedNumber(L"sources", -1);
             bool nowPlaying = jt.GetNamedBoolean(L"nowPlaying", true);
             t.sources = sources < 0 ? -1
-                                    : (sources & 15) | (nowPlaying ? kSourceMedia : 0);
+                                    : (sources & (15 | kSourceRecent)) |
+                                          (nowPlaying ? kSourceMedia : 0);
             t.showName = jt.GetNamedBoolean(L"showName", true);
             std::wstring iconSize(jt.GetNamedString(L"iconSize", L""));
             for (int i = 0; i < (int)std::size(kIconSizeKeys); i++) {
@@ -972,6 +993,11 @@ bool LoadLayout() {
                 if (!url.empty()) {
                     t.feeds.push_back({url, jf.GetNamedBoolean(L"on", true)});
                 }
+            }
+            t.missingSince = (int64_t)jt.GetNamedNumber(L"missingSince", 0);
+            if (t.missingSince > 0) {
+                g.missing.push_back(std::move(t));
+                continue;
             }
             unplaced |= t.row < 0 || t.col < 0;
             g.tiles.push_back(std::move(t));
@@ -1045,14 +1071,15 @@ void SeedLayout() {
 // the actions the shell offers on an app.
 
 
-// ICON READER
-// Reads a shell item's icon `px` square into `app`'s premultiplied pixels,
-// returning false when the shell has none; runs off the UI thread.
-bool ReadIcon(IShellItem* item, int px, HDC dc, AppEntry& app) {
+// IMAGE READER
+// Reads a shell item's image up to `px` square, as `flags` asks for an icon or
+// a thumbnail, into `app`'s premultiplied pixels, returning false when the
+// shell has none; runs off the UI thread.
+bool ReadImage(IShellItem* item, int px, SIIGBF flags, HDC dc, AppEntry& app) {
     winrt::com_ptr<IShellItemImageFactory> factory;
     HBITMAP hbm = nullptr;
     if (FAILED(item->QueryInterface(IID_PPV_ARGS(factory.put()))) ||
-        FAILED(factory->GetImage({px, px}, SIIGBF_ICONONLY, &hbm))) {
+        FAILED(factory->GetImage({px, px}, flags, &hbm))) {
         return false;
     }
     BITMAP bm{};
@@ -1083,10 +1110,21 @@ bool ReadIcon(IShellItem* item, int px, HDC dc, AppEntry& app) {
 }
 
 
+// ICON READER
+// Reads a shell item's icon `px` square into `app` (ReadImage).
+bool ReadIcon(IShellItem* item, int px, HDC dc, AppEntry& app) {
+    return ReadImage(item, px, SIIGBF_ICONONLY, dc, app);
+}
+
+
 // APP ENUMERATOR
 // Enumerates every app in shell:AppsFolder with its name, id and a kIconPx
-// icon, sorted by name; runs on the worker thread.
-std::vector<AppEntry> EnumerateApps() {
+// icon, sorted by name; runs on the worker thread. Given `known`, it reads
+// icons only for ids not in it or whose package family is in `stale`, and
+// leaves the rest without pixels, which ApplyPendingApps reads as unchanged.
+std::vector<AppEntry> EnumerateApps(
+    std::set<std::wstring> const* known = nullptr,
+    std::set<std::wstring> const& stale = {}) {
     std::vector<AppEntry> apps;
     winrt::com_ptr<IShellItem> folder;
     winrt::com_ptr<IEnumShellItems> items;
@@ -1114,7 +1152,13 @@ std::vector<AppEntry> EnumerateApps() {
             app.id = str;
             CoTaskMemFree(str);
         }
-        ReadIcon(item.get(), kIconPx, dc, app);
+        auto bang = app.id.find(L'!');
+        bool fresh = !known || !known->contains(app.id) ||
+                     (bang != std::wstring::npos &&
+                      stale.contains(app.id.substr(0, bang)));
+        if (fresh) {
+            ReadIcon(item.get(), kIconPx, dc, app);
+        }
         if (!app.name.empty() && !app.id.empty()) {
             apps.push_back(std::move(app));
         }
@@ -1740,6 +1784,913 @@ std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base
         Log(L"[images] %s: no file for %s", family.c_str(), src.c_str());
     }
     return g_appxImages[key] = file.empty() ? L"" : FileUri(file);
+}
+
+
+
+// =============================================================================
+// APP LIST REFRESH
+// =============================================================================
+// Worker side of keeping the app list current: package events, changes to the
+// Start Menu Programs folders and Start opening ask for a re-enumeration.
+
+// What asked for a refresh, as bits of g_appsAsked.
+constexpr int kAskChange = 1;  // a package event, folder change or Uninstall
+constexpr int kAskOpen = 2;    // Start opening, the fallback
+// A burst of changes is waited out until it has been quiet this long, but no
+// longer than the second value.
+constexpr ULONGLONG kAppsQuietMs = 1500;
+constexpr ULONGLONG kAppsMaxWaitMs = 10000;
+// A change is checked once more this much later, as AppsFolder can lag the
+// package event or file change that announced it.
+constexpr ULONGLONG kAppsRecheckMs = 5000;
+
+std::atomic<int> g_appsAsked{0};
+// Wakes the worker's wait early (Wh_ModInit); auto-reset.
+HANDLE g_workerWake = nullptr;
+// Package families updated since the last refresh, whose icons it reads again.
+std::mutex g_staleMutex;
+std::set<std::wstring> g_staleFamilies;
+
+// The watchers WatchApps starts, owned by the worker.
+struct AppWatch {
+    winrt::Windows::ApplicationModel::PackageCatalog catalog{nullptr};
+    winrt::event_token installing{}, uninstalling{}, updating{}, status{};
+    std::vector<HANDLE> folders;  // FindFirstChangeNotification handles
+};
+
+
+// APP REFRESH REQUESTER
+// Requests an app list refresh from the worker for `ask`, a kAsk bit; safe on
+// any thread, and a no-op once the mod is unloading.
+void RequestAppsRefresh(int ask) {
+    if (g_unloading) {
+        return;
+    }
+    g_appsAsked |= ask;
+    if (g_workerWake) {
+        SetEvent(g_workerWake);
+    }
+}
+
+
+// APP WATCHER
+// Watches for installs and uninstalls: package catalog events for packaged
+// apps, and file changes under the user's and all users' Start Menu Programs
+// folders for desktop apps, whose shortcuts AppsFolder lists.
+AppWatch WatchApps() {
+    namespace am = winrt::Windows::ApplicationModel;
+    AppWatch w;
+    try {
+        w.catalog = am::PackageCatalog::OpenForCurrentUser();
+        // Raised on pool threads; RequestAppsRefresh ignores them once unloading.
+        w.installing = w.catalog.PackageInstalling(
+            [](auto&&, am::PackageInstallingEventArgs const& e) {
+                if (e.IsComplete()) RequestAppsRefresh(kAskChange);
+            });
+        w.uninstalling = w.catalog.PackageUninstalling(
+            [](auto&&, am::PackageUninstallingEventArgs const& e) {
+                if (e.IsComplete()) RequestAppsRefresh(kAskChange);
+            });
+        w.updating = w.catalog.PackageUpdating(
+            [](auto&&, am::PackageUpdatingEventArgs const& e) {
+                if (!e.IsComplete() || g_unloading) return;
+                {
+                    std::lock_guard lock(g_staleMutex);
+                    g_staleFamilies.insert(
+                        std::wstring(e.TargetPackage().Id().FamilyName()));
+                }
+                RequestAppsRefresh(kAskChange);
+            });
+        w.status = w.catalog.PackageStatusChanged(
+            [](auto&&, auto&&) { RequestAppsRefresh(kAskChange); });
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[apps] no package events: %08X", e.code().value);
+        w.catalog = nullptr;
+    }
+    for (GUID const& folder : {FOLDERID_Programs, FOLDERID_CommonPrograms}) {
+        PWSTR path = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(folder, 0, nullptr, &path))) {
+            HANDLE h = FindFirstChangeNotificationW(
+                path, TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+            if (h != INVALID_HANDLE_VALUE) {
+                w.folders.push_back(h);
+            } else {
+                Log(L"[apps] cannot watch %s: %u", path, GetLastError());
+            }
+        }
+        CoTaskMemFree(path);
+    }
+    Log(L"[apps] watching %s and %zu Start Menu folders",
+        w.catalog ? L"package events" : L"no package events", w.folders.size());
+    return w;
+}
+
+
+// APP UNWATCHER
+// Stops the watchers WatchApps started.
+void UnwatchApps(AppWatch& w) {
+    try {
+        if (w.catalog) {
+            w.catalog.PackageInstalling(w.installing);
+            w.catalog.PackageUninstalling(w.uninstalling);
+            w.catalog.PackageUpdating(w.updating);
+            w.catalog.PackageStatusChanged(w.status);
+        }
+    } catch (...) {
+    }
+    w.catalog = nullptr;
+    for (HANDLE h : w.folders) {
+        FindCloseChangeNotification(h);
+    }
+    w.folders.clear();
+}
+
+
+// APP LIST REFRESHER
+// Re-enumerates AppsFolder, reading icons only for new or updated apps, and
+// publishes the list for ApplyPendingApps when it differs from `known`, the
+// ids and names last published; returns true when it published.
+bool RefreshApps(std::map<std::wstring, std::wstring>& known) {
+    std::set<std::wstring> stale;
+    {
+        std::lock_guard lock(g_staleMutex);
+        stale.swap(g_staleFamilies);
+    }
+    std::set<std::wstring> ids;
+    for (auto const& [id, name] : known) ids.insert(id);
+    auto apps = EnumerateApps(&ids, stale);
+    // An empty walk is a failed one, which must not empty the list.
+    if (g_unloading || apps.empty()) {
+        return false;
+    }
+    std::map<std::wstring, std::wstring> now;
+    int added = 0, reread = 0;
+    for (auto const& app : apps) {
+        now[app.id] = app.name;
+        bool had = known.contains(app.id);
+        added += !had;
+        reread += had && !app.bgra.empty();
+    }
+    if (now == known && !reread) {
+        return false;
+    }
+    int removed = 0;
+    for (auto const& [id, name] : known) removed += !now.contains(id);
+    Log(L"[apps] refreshed: %zu apps, %d added, %d removed, %d icons read again",
+        apps.size(), added, removed, reread);
+    known = std::move(now);
+
+    std::lock_guard lock(g_pendingMutex);
+    // A list the UI has not taken yet holds the only copy of its new icons.
+    if (g_pendingApps) {
+        std::map<std::wstring, AppEntry*> waiting;
+        for (auto& app : *g_pendingApps) waiting[app.id] = &app;
+        for (auto& app : apps) {
+            auto it = waiting.find(app.id);
+            if (app.bgra.empty() && it != waiting.end() && !it->second->bgra.empty()) {
+                app.w = it->second->w;
+                app.h = it->second->h;
+                app.bgra = std::move(it->second->bgra);
+            }
+        }
+    }
+    g_pendingApps = std::make_shared<std::vector<AppEntry>>(std::move(apps));
+    return true;
+}
+
+
+
+// =============================================================================
+// JUMP LISTS
+// =============================================================================
+// Reads apps' Jump Lists on a thread of their own into g_jumpCache for the
+// menus (AddJumpItems) and Recent files faces, and opens their entries there.
+
+// Shell classes this toolchain's uuid library may lack.
+const CLSID kClsidDestList = {
+    0x77f10cf0, 0x3db5, 0x4966, {0xb5, 0x20, 0xb7, 0xc5, 0x4f, 0xd3, 0x5e, 0xd6}};
+const CLSID kClsidAppDocLists = {
+    0x86bec222, 0x30f2, 0x47e0, {0x9f, 0x25, 0x60, 0xd1, 0x1c, 0xd7, 0x5c, 0x28}};
+const CLSID kClsidActivationManager = {
+    0x45ba127d, 0x10a8, 0x46ea, {0x8a, 0xb7, 0x56, 0xea, 0x90, 0x78, 0x94, 0x3c}};
+
+// The undocumented interfaces behind tasks, pinned items and custom
+// categories, declared up to the last method used as Open-Shell's
+// JumpLists.cpp does; a Windows that changes one also changes its IID, so
+// QueryInterface fails and that part of the list is left out.
+const CLSID kClsidAutoDestList = {
+    0xf0ae1542, 0xf497, 0x484b, {0xa1, 0x75, 0xa2, 0x0d, 0xb0, 0x91, 0x44, 0xba}};
+const IID kIidDestLists[] = {
+    {0x03f1eed2, 0x8676, 0x430b, {0xab, 0xe1, 0x76, 0x5c, 0x1d, 0x8f, 0xe1, 0x47}},  // 7, 8
+    {0xfebd543d, 0x1f7b, 0x4b38, {0x94, 0x0b, 0x59, 0x33, 0xbd, 0x2c, 0xb2, 0x1b}},  // 10240
+    {0x507101cd, 0xf6ad, 0x46c8, {0x8e, 0x20, 0xee, 0xb9, 0xe6, 0xba, 0xc4, 0x7f}},  // 10547+
+};
+const IID kIidAutoDestList = {
+    0xbc10dce3, 0x62f2, 0x4bc6, {0xaf, 0x37, 0xdb, 0x46, 0xed, 0x78, 0x73, 0xc4}};
+const IID kIidAutoDestList10 = {
+    0xe9c5ef8d, 0xfd41, 0x4f72, {0xba, 0x87, 0xeb, 0x03, 0xba, 0xd5, 0x81, 0x7c}};
+
+struct DestCategory {
+    int type;  // 0 custom, 1 known (subType 1 Frequent, 2 Recent), 2 tasks
+    union {
+        wchar_t* name;
+        int subType;
+    };
+    int count;
+    int pad[10];
+};
+
+struct IDestList : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE SetMinItems() = 0;
+    virtual HRESULT STDMETHODCALLTYPE SetApplicationID(LPCWSTR appId) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetSlotCount() = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetCategoryCount(UINT* count) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetCategory(UINT index, int flags,
+                                                  DestCategory* category) = 0;
+    virtual HRESULT STDMETHODCALLTYPE DeleteCategory() = 0;
+    virtual HRESULT STDMETHODCALLTYPE EnumerateCategoryDestinations(
+        UINT index, REFIID riid, void** ppv) = 0;
+};
+
+// List types of GetList: 0 is Pinned.
+struct IAutoDestList : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Initialize(LPCWSTR appId, LPCWSTR lnk,
+                                                 LPCWSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE HasList(BOOL* has) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetList(int type, unsigned max, REFIID riid,
+                                              void** ppv) = 0;
+};
+struct IAutoDestList10 : IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE Initialize(LPCWSTR appId, LPCWSTR lnk,
+                                                 LPCWSTR) = 0;
+    virtual HRESULT STDMETHODCALLTYPE HasList(BOOL* has) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetList(int type, unsigned max,
+                                              unsigned flags, REFIID riid,
+                                              void** ppv) = 0;
+};
+
+// Link and app properties that this toolchain's propkey.h lacks.
+const PROPERTYKEY kPkeyTitle = {
+    {0xF29F85E0, 0x4FF9, 0x1068, {0xAB, 0x91, 0x08, 0x00, 0x2B, 0x27, 0xB3, 0xD9}}, 2};
+const PROPERTYKEY kPkeyLinkArguments = {
+    {0x436F2667, 0x14E2, 0x4FEB, {0xB3, 0x0A, 0x14, 0x6C, 0x53, 0xB5, 0xB6, 0x74}}, 100};
+const PROPERTYKEY kPkeyAppUserModelId = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 5};
+const PROPERTYKEY kPkeyDestListSeparator = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 6};
+const PROPERTYKEY kPkeyHostEnvironment = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 14};
+const PROPERTYKEY kPkeyActivationContext = {
+    {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 20};
+
+// Jump List category kinds; the menu shows them in the order ReadJumpList
+// adds them, and TrimJumpList trims in an order of its own.
+enum JumpKind { kJumpPinned, kJumpCustom, kJumpFrequent, kJumpRecent, kJumpTasks };
+
+struct JumpEntry {
+    std::wstring name;
+    bool file = false;  // a file or folder, else a task or other link
+};
+
+struct JumpCategory {
+    std::wstring name;
+    int kind = kJumpCustom;
+    std::vector<JumpEntry> entries;
+};
+
+// A recent file's face: its name, and its thumbnail, or its icon (`photo`
+// false) when the shell has no thumbnail.
+struct JumpThumb {
+    std::wstring name;
+    bool photo = false;
+    AppEntry image;
+};
+
+// One app's Jump List as the menus and faces use it, without COM objects;
+// `gen` names the objects the jump thread keeps to open its entries.
+struct JumpData {
+    std::vector<JumpCategory> categories;
+    std::vector<std::shared_ptr<JumpThumb const>> thumbs;
+    int gen = 0;
+    ULONGLONG readAt = 0;
+};
+
+// A read of `id`'s Jump List, or, with `launch`, opening one of its entries.
+struct JumpTask {
+    std::wstring id;
+    bool launch = false;
+    int gen = 0;
+    size_t category = 0, entry = 0;
+    wui::Core::CoreDispatcher dispatcher{nullptr};  // closes Start after it
+};
+
+// What the jump thread keeps of one read to open its entries: the objects by
+// category and entry, the AppUserModelID they were read for, and its
+// package's full name for packaged apps.
+struct JumpObjects {
+    int gen = 0;
+    std::wstring appId;
+    std::wstring package;
+    std::vector<std::vector<winrt::com_ptr<IUnknown>>> lists;
+};
+
+// The tallest a menu row can be; MenuFlyouts are clipped at Start's frame.
+constexpr double kMenuRowPx = 40;
+// Jump List rows in a menu, category headers included: what the frame holds
+// less the tile menu's own 5 items, the separator and the flyout's padding.
+constexpr size_t kJumpRows = (size_t)(kStartHeight / kMenuRowPx) - 7;
+// Recent files faces per tile.
+constexpr size_t kThumbMax = 3;
+// How long a read serves the menus before they ask again, and how long a menu
+// waits for that read before it settles for the older one.
+constexpr ULONGLONG kJumpFreshMs = 30000;
+constexpr auto kJumpWait = std::chrono::milliseconds(150);
+// Reads per app whose objects the jump thread keeps, since an open menu may
+// have been built from a read older than the ones that followed it.
+constexpr size_t kJumpKeep = 4;
+
+// g_jumpCv signals both a queued task and a finished read.
+std::mutex g_jumpMutex;
+std::condition_variable g_jumpCv;
+std::map<std::wstring, JumpData> g_jumpCache;
+std::deque<JumpTask> g_jumpQueue;
+// App ids of tiles showing Recent files faces, published by RenderTiles.
+std::set<std::wstring> g_thumbIds;
+// Set when a read changed some tile's Recent files faces (ApplyPendingJump).
+std::atomic<bool> g_thumbsChanged{false};
+// Windows' "Show recently opened items" setting as last read (TrackDocsOn).
+std::atomic<bool> g_trackDocs{true};
+std::thread g_jumpThread;
+
+
+// RECENT ITEMS CHECKER
+// Checks Windows' "Show recently opened items in Start, Jump Lists, and File
+// Explorer" setting and the policy that can force it off.
+bool TrackDocsOn() {
+    DWORD on = 1, policy = 0, size = sizeof(on);
+    // Missing means the default, on.
+    if (SHRegGetValueW(HKEY_CURRENT_USER,
+                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+                       L"Start_TrackDocs", SRRF_RT_REG_DWORD, nullptr, &on,
+                       &size) != ERROR_SUCCESS) {
+        on = 1;
+    }
+    size = sizeof(policy);
+    SHRegGetValueW(HKEY_CURRENT_USER,
+                   L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+                   L"NoRecentDocsHistory", SRRF_RT_REG_DWORD, nullptr, &policy, &size);
+    return on && !policy;
+}
+
+
+// PROPERTY STRING READER
+// Reads a string property from a property store, "" when it has none.
+std::wstring StoreString(IPropertyStore* store, PROPERTYKEY const& key) {
+    std::wstring s;
+    PROPVARIANT v;
+    PropVariantInit(&v);
+    if (store && SUCCEEDED(store->GetValue(key, &v)) && v.vt == VT_LPWSTR &&
+        v.pwszVal) {
+        s = v.pwszVal;
+    }
+    PropVariantClear(&v);
+    return s;
+}
+
+
+// INDIRECT STRING LOADER
+// Loads an "@dll,-id" string, or an "ms-resource:" one from `package` (a
+// package full name), returning other text, or what fails to load, as is.
+std::wstring LoadIndirect(std::wstring const& s, std::wstring const& package) {
+    wchar_t buf[256];
+    // Tries one indirect string.
+    auto load = [&](std::wstring const& indirect) {
+        return SUCCEEDED(SHLoadIndirectString(indirect.c_str(), buf,
+                                              ARRAYSIZE(buf), nullptr));
+    };
+    if (s.starts_with(L"@")) {
+        return load(s) ? std::wstring(buf) : s;
+    }
+    constexpr std::wstring_view kScheme = L"ms-resource:";
+    if (package.empty() || !s.starts_with(kScheme)) {
+        return s;
+    }
+    if (load(L"@{" + package + L"?" + s + L"}")) {
+        return buf;
+    }
+    // A short form names no package and may leave out the Resources folder.
+    // Example: "ms-resource:Pin" in package "Co.App_1.0.0.0_x64__8w" loads
+    // "@{Co.App_1.0.0.0_x64__8w?ms-resource://Co.App/Resources/Pin}".
+    std::wstring rest = s.substr(kScheme.size());
+    if (rest.starts_with(L"//") && !rest.starts_with(L"///")) {
+        return s;
+    }
+    rest.erase(0, rest.find_first_not_of(L'/'));
+    if (rest.find(L'/') == std::wstring::npos) {
+        rest = L"Resources/" + rest;
+    }
+    std::wstring name = package.substr(0, package.find(L'_'));
+    bool ok = load(L"@{" + package + L"?ms-resource://" + name + L"/" + rest + L"}");
+    return ok ? std::wstring(buf) : s;
+}
+
+
+// JUMP APP ID FINDER
+// Finds the AppUserModelID whose Jump List an AppsFolder id has: its item's
+// own, else the id, which is an AUMID for packaged apps and desktop apps with
+// an explicit one, and the known-folder path Windows derives one from if not;
+// fills `package` with a packaged app's package full name.
+std::wstring JumpAppId(std::wstring const& id, std::wstring& package) {
+    std::wstring appId = id;
+    PWSTR str = nullptr;
+    auto item = ParseAppItem(id);
+    if (item && SUCCEEDED(item->GetString(kPkeyAppUserModelId, &str))) {
+        if (*str) appId = str;
+        CoTaskMemFree(str);
+    }
+    if (item && SUCCEEDED(item->GetString(kPkeyPackageFullName, &str))) {
+        package = str;
+        CoTaskMemFree(str);
+    }
+    return appId;
+}
+
+
+// JUMP OBJECT DESCRIBER
+// Describes a Jump List object for the menu, filling its name, whether it is
+// a file, and a key that spots repeats; false for separators and the nameless.
+bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
+                        JumpEntry& entry, std::wstring& key) {
+    PWSTR str = nullptr;
+    winrt::com_ptr<IShellItem> item;
+    if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))) {
+        if (FAILED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) return false;
+        entry.name = str;
+        CoTaskMemFree(str);
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
+            key = Lower(str);
+            CoTaskMemFree(str);
+        }
+        entry.file = true;
+        return true;
+    }
+    winrt::com_ptr<IShellLinkW> link;
+    if (FAILED(unk->QueryInterface(IID_PPV_ARGS(link.put())))) return false;
+    winrt::com_ptr<IPropertyStore> store;
+    link->QueryInterface(IID_PPV_ARGS(store.put()));
+    if (store) {
+        PROPVARIANT v;
+        PropVariantInit(&v);
+        bool separator = SUCCEEDED(store->GetValue(kPkeyDestListSeparator, &v)) &&
+                         v.vt == VT_BOOL && v.boolVal;
+        PropVariantClear(&v);
+        if (separator) return false;
+        entry.name = LoadIndirect(StoreString(store.get(), kPkeyTitle), package);
+    }
+    std::wstring target;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (SUCCEEDED(link->GetIDList(&pidl)) && pidl) {
+        if (entry.name.empty() &&
+            SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_NORMALDISPLAY, &str))) {
+            entry.name = str;
+            CoTaskMemFree(str);
+        }
+        if (SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
+            target = Lower(str);
+            CoTaskMemFree(str);
+        }
+        CoTaskMemFree(pidl);
+    }
+    // A packaged app's links all target the app and differ only in title and
+    // activation context, so a repeat must match in all four.
+    key = entry.name + L"|" + target + L"|" +
+          StoreString(store.get(), kPkeyLinkArguments) + L"|" +
+          StoreString(store.get(), kPkeyActivationContext);
+    return !entry.name.empty();
+}
+
+
+// DOCUMENT LIST READER
+// Reads an app's Recent or Frequent list (an ADLT value) through the
+// documented IApplicationDocumentLists, or null.
+winrt::com_ptr<IObjectArray> ReadDocList(std::wstring const& appId,
+                                         APPDOCLISTTYPE type, UINT max) {
+    winrt::com_ptr<IApplicationDocumentLists> lists;
+    winrt::com_ptr<IObjectArray> list;
+    if (SUCCEEDED(CoCreateInstance(kClsidAppDocLists, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(lists.put()))) &&
+        SUCCEEDED(lists->SetAppID(appId.c_str()))) {
+        lists->GetList(type, max, IID_PPV_ARGS(list.put()));
+    }
+    return list;
+}
+
+
+// PINNED LIST READER
+// Reads the items pinned to an app's Jump List, or null where Windows'
+// automatic destination list answers none of the known IIDs.
+winrt::com_ptr<IObjectArray> ReadPinnedList(std::wstring const& appId) {
+    winrt::com_ptr<IUnknown> unk;
+    winrt::com_ptr<IObjectArray> list;
+    if (FAILED(CoCreateInstance(kClsidAutoDestList, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(unk.put())))) {
+        return list;
+    }
+    // Asked for as Open-Shell asks, an IObjectCollection, which is an array.
+    winrt::com_ptr<IObjectCollection> pinned;
+    winrt::com_ptr<IAutoDestList> v7;
+    winrt::com_ptr<IAutoDestList10> v10;
+    if (SUCCEEDED(unk->QueryInterface(kIidAutoDestList, v7.put_void())) &&
+        SUCCEEDED(v7->Initialize(appId.c_str(), nullptr, nullptr))) {
+        v7->GetList(0, kJumpRows, IID_PPV_ARGS(pinned.put()));
+    } else if (SUCCEEDED(unk->QueryInterface(kIidAutoDestList10, v10.put_void())) &&
+               SUCCEEDED(v10->Initialize(appId.c_str(), nullptr, nullptr))) {
+        v10->GetList(0, kJumpRows, 1, IID_PPV_ARGS(pinned.put()));
+    }
+    list.copy_from(pinned.get());
+    return list;
+}
+
+
+// CUSTOM LIST OPENER
+// Opens the list holding an app's tasks and custom categories, or null.
+winrt::com_ptr<IDestList> OpenCustomList(std::wstring const& appId) {
+    winrt::com_ptr<IUnknown> unk;
+    if (FAILED(CoCreateInstance(kClsidDestList, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(unk.put())))) {
+        return nullptr;
+    }
+    for (IID const& iid : kIidDestLists) {
+        winrt::com_ptr<IDestList> list;
+        if (SUCCEEDED(unk->QueryInterface(iid, list.put_void()))) {
+            return SUCCEEDED(list->SetApplicationID(appId.c_str())) ? list : nullptr;
+        }
+    }
+    return nullptr;
+}
+
+
+// JUMP LIST TRIMMER
+// Trims a Jump List to kJumpRows menu rows, headers included, from the ends of
+// Recent first, then Frequent, custom categories, Pinned and Tasks.
+void TrimJumpList(JumpData& data, JumpObjects& objs) {
+    // Each category, never empty here, also takes a row for its header.
+    size_t rows = 0;
+    for (auto const& c : data.categories) rows += 1 + c.entries.size();
+    for (int kind : {kJumpRecent, kJumpFrequent, kJumpCustom, kJumpPinned, kJumpTasks}) {
+        for (size_t c = data.categories.size(); c-- > 0 && rows > kJumpRows;) {
+            auto& entries = data.categories[c].entries;
+            while (data.categories[c].kind == kind && rows > kJumpRows &&
+                   !entries.empty()) {
+                entries.pop_back();
+                objs.lists[c].pop_back();
+                // A category's last entry takes its header with it.
+                rows -= entries.empty() ? 2 : 1;
+            }
+        }
+    }
+    for (size_t c = data.categories.size(); c-- > 0;) {
+        if (data.categories[c].entries.empty()) {
+            data.categories.erase(data.categories.begin() + c);
+            objs.lists.erase(objs.lists.begin() + c);
+        }
+    }
+}
+
+
+// JUMP LIST READER
+// Reads an app's Jump List in menu order: Pinned, the app's own categories
+// (custom ones, Frequent, Recent) or Windows' default Recent when it set none,
+// then Tasks; leaves out all but Tasks, which holds no files or history,
+// while TrackDocsOn is off.
+JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
+    objs.appId = JumpAppId(id, objs.package);
+    std::wstring const& appId = objs.appId;
+    bool track = TrackDocsOn();
+    g_trackDocs = track;
+    JumpData data;
+    // An item already shown, pinned say, is left out of later categories.
+    std::set<std::wstring> seen;
+    // Adds a category of the objects in `list`, unless it has none.
+    auto add = [&](std::wstring const& name, int kind, IObjectArray* list) {
+        UINT n = 0;
+        if (!list || FAILED(list->GetCount(&n))) return;
+        JumpCategory cat{name, kind, {}};
+        std::vector<winrt::com_ptr<IUnknown>> held;
+        for (UINT i = 0; i < n; i++) {
+            winrt::com_ptr<IUnknown> unk;
+            JumpEntry entry;
+            std::wstring key;
+            if (FAILED(list->GetAt(i, IID_PPV_ARGS(unk.put()))) || !unk ||
+                !DescribeJumpObject(unk.get(), objs.package, entry, key) ||
+                (!key.empty() && !seen.insert(key).second)) {
+                continue;
+            }
+            cat.entries.push_back(std::move(entry));
+            held.push_back(std::move(unk));
+        }
+        if (!cat.entries.empty()) {
+            data.categories.push_back(std::move(cat));
+            objs.lists.push_back(std::move(held));
+        }
+    };
+
+    if (track) {
+        add(L"Pinned", kJumpPinned, ReadPinnedList(appId).get());
+    }
+    auto custom = OpenCustomList(appId);
+    UINT count = 0;
+    if (custom && FAILED(custom->GetCategoryCount(&count))) {
+        count = 0;
+    }
+    int tasks = -1;
+    for (UINT i = 0; i < count; i++) {
+        DestCategory cat{};
+        if (FAILED(custom->GetCategory(i, 1, &cat))) {
+            continue;
+        }
+        if (cat.type == 0 && cat.name) {
+            std::wstring name = LoadIndirect(cat.name, objs.package);
+            CoTaskMemFree(cat.name);
+            winrt::com_ptr<IObjectCollection> list;
+            if (track) {
+                custom->EnumerateCategoryDestinations(i, IID_PPV_ARGS(list.put()));
+                add(name, kJumpCustom, list.get());
+            }
+        } else if (cat.type == 1 && track && (cat.subType == 1 || cat.subType == 2)) {
+            bool frequent = cat.subType == 1;
+            add(frequent ? L"Frequent" : L"Recent", frequent ? kJumpFrequent : kJumpRecent,
+                ReadDocList(appId, frequent ? ADLT_FREQUENT : ADLT_RECENT, 20).get());
+        } else if (cat.type == 2 && tasks < 0) {
+            tasks = (int)i;
+        }
+    }
+    if (count == 0 && track) {
+        add(L"Recent", kJumpRecent, ReadDocList(appId, ADLT_RECENT, 20).get());
+    }
+    if (tasks >= 0) {
+        winrt::com_ptr<IObjectCollection> list;
+        custom->EnumerateCategoryDestinations(tasks, IID_PPV_ARGS(list.put()));
+        add(L"Tasks", kJumpTasks, list.get());
+    }
+    TrimJumpList(data, objs);
+    size_t items = 0;
+    for (auto const& c : data.categories) items += c.entries.size();
+    Log(L"[jumplist] %s -> appid %s: %zu items", id.c_str(), appId.c_str(), items);
+    return data;
+}
+
+
+// RECENT THUMBNAIL READER
+// Reads up to kThumbMax of an app's recent files' thumbnails, or icons where
+// they have none, reusing `cache` (by path) and refilling it with these only.
+std::vector<std::shared_ptr<JumpThumb const>> ReadThumbs(
+    std::wstring const& appId,
+    std::map<std::wstring, std::shared_ptr<JumpThumb const>>& cache) {
+    std::vector<std::shared_ptr<JumpThumb const>> thumbs;
+    std::map<std::wstring, std::shared_ptr<JumpThumb const>> kept;
+    auto list = ReadDocList(appId, ADLT_RECENT, kThumbMax * 2);
+    UINT n = 0;
+    if (!list || FAILED(list->GetCount(&n))) {
+        cache.clear();
+        return thumbs;
+    }
+    HDC dc = GetDC(nullptr);
+    for (UINT i = 0; i < n && thumbs.size() < kThumbMax && !g_unloading; i++) {
+        winrt::com_ptr<IShellItem> item;
+        PWSTR str = nullptr;
+        if (FAILED(list->GetAt(i, IID_PPV_ARGS(item.put()))) ||
+            FAILED(item->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
+            continue;
+        }
+        std::wstring path = str;
+        CoTaskMemFree(str);
+        auto thumb = cache.contains(path) ? cache[path] : nullptr;
+        if (!thumb) {
+            auto t = std::make_shared<JumpThumb>();
+            if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) {
+                t->name = str;
+                CoTaskMemFree(str);
+            }
+            t->photo = ReadImage(item.get(), 256, SIIGBF_THUMBNAILONLY, dc, t->image);
+            if (!t->photo) {
+                ReadIcon(item.get(), kIconPx, dc, t->image);
+            }
+            thumb = t;
+        }
+        kept[path] = thumb;
+        thumbs.push_back(thumb);
+    }
+    ReleaseDC(nullptr, dc);
+    cache = std::move(kept);
+    return thumbs;
+}
+
+
+// JUMP FILE OPENER
+// Opens a Jump List file in the app whose list it is, as the taskbar does:
+// a packaged app is activated for it, a desktop app through its own handler
+// for the file type, and anything else in the file's default app.
+bool OpenJumpFile(std::wstring const& id, std::wstring const& appId,
+                  IShellItem* item) {
+    if (appId.find(L'!') != std::wstring::npos) {
+        winrt::com_ptr<IApplicationActivationManager> manager;
+        winrt::com_ptr<IShellItemArray> items;
+        DWORD pid = 0;
+        if (SUCCEEDED(CoCreateInstance(kClsidActivationManager, nullptr,
+                                       CLSCTX_LOCAL_SERVER, IID_PPV_ARGS(manager.put()))) &&
+            SUCCEEDED(SHCreateShellItemArrayFromShellItem(item, IID_PPV_ARGS(items.put()))) &&
+            SUCCEEDED(manager->ActivateForFile(appId.c_str(), items.get(), L"open", &pid))) {
+            return true;
+        }
+    } else {
+        // The handler whose program is the app's own exe, if it registered one.
+        PWSTR str = nullptr;
+        std::wstring exe, ext;
+        if (auto app = ParseAppItem(id);
+            app && SUCCEEDED(app->GetString(kPkeyLinkTarget, &str))) {
+            exe = str;
+            CoTaskMemFree(str);
+        }
+        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &str))) {
+            ext = PathFindExtensionW(str);
+            CoTaskMemFree(str);
+        }
+        winrt::com_ptr<IEnumAssocHandlers> handlers;
+        if (!exe.empty() && !ext.empty() &&
+            SUCCEEDED(SHAssocEnumHandlers(ext.c_str(), ASSOC_FILTER_NONE, handlers.put()))) {
+            for (;;) {
+                winrt::com_ptr<IAssocHandler> handler;
+                if (handlers->Next(1, handler.put(), nullptr) != S_OK) break;
+                bool mine = false;
+                if (SUCCEEDED(handler->GetName(&str))) {
+                    mine = !_wcsicmp(str, exe.c_str());
+                    CoTaskMemFree(str);
+                }
+                winrt::com_ptr<IDataObject> data;
+                if (mine && SUCCEEDED(item->BindToHandler(nullptr, BHID_DataObject,
+                                                          IID_PPV_ARGS(data.put())))) {
+                    return SUCCEEDED(handler->Invoke(data.get()));
+                }
+            }
+        }
+    }
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    if (FAILED(SHGetIDListFromObject(item, &pidl))) {
+        return false;
+    }
+    SHELLEXECUTEINFOW info{sizeof(info)};
+    info.fMask = SEE_MASK_IDLIST | SEE_MASK_FLAG_LOG_USAGE;
+    info.lpIDList = pidl;
+    info.nShow = SW_SHOWNORMAL;
+    bool ok = ShellExecuteExW(&info);
+    CoTaskMemFree(pidl);
+    return ok;
+}
+
+
+// JUMP LINK INVOKER
+// Invokes a Jump List task or other link through its default verb, as
+// Open-Shell does, or through its packaged app with the activation context
+// the link carries.
+bool InvokeJumpLink(IUnknown* unk) {
+    winrt::com_ptr<IContextMenu> menu;
+    unk->QueryInterface(IID_PPV_ARGS(menu.put()));
+    std::string params;
+    winrt::com_ptr<IPropertyStore> store;
+    unk->QueryInterface(IID_PPV_ARGS(store.put()));
+    std::wstring aumid = StoreString(store.get(), kPkeyAppUserModelId);
+    winrt::com_ptr<IShellItem2> target;
+    ULONG modern = 0;
+    if (!aumid.empty() &&
+        SUCCEEDED(SHCreateItemInKnownFolder(FOLDERID_AppsFolder, 0, aumid.c_str(),
+                                            IID_PPV_ARGS(target.put()))) &&
+        SUCCEEDED(target->GetUInt32(kPkeyHostEnvironment, &modern)) && modern) {
+        winrt::com_ptr<IContextMenu> appMenu;
+        if (SUCCEEDED(target->BindToHandler(nullptr, BHID_SFUIObject,
+                                            IID_PPV_ARGS(appMenu.put())))) {
+            menu = appMenu;
+            params = winrt::to_string(StoreString(store.get(), kPkeyActivationContext));
+        }
+    }
+    if (!menu) {
+        return false;
+    }
+    bool ok = false;
+    HMENU hmenu = CreatePopupMenu();
+    if (SUCCEEDED(menu->QueryContextMenu(hmenu, 0, 1, 1000, CMF_DEFAULTONLY))) {
+        UINT cmd = GetMenuDefaultItem(hmenu, FALSE, 0);
+        if (cmd != (UINT)-1 && cmd > 0) {
+            CMINVOKECOMMANDINFO info{sizeof(info)};
+            info.fMask = CMIC_MASK_FLAG_LOG_USAGE;
+            info.lpVerb = MAKEINTRESOURCEA(cmd - 1);
+            info.lpParameters = params.empty() ? nullptr : params.c_str();
+            info.nShow = SW_SHOWNORMAL;
+            ok = SUCCEEDED(menu->InvokeCommand(&info));
+        }
+    }
+    DestroyMenu(hmenu);
+    return ok;
+}
+
+
+// JUMP ENTRY LAUNCHER
+// Launches the entry a menu click asked for, from whichever kept read its
+// menu was built from, then closes Start on the UI thread.
+void LaunchJumpEntry(JumpTask const& task,
+                     std::map<std::wstring, std::deque<JumpObjects>> const& objects) {
+    if (g_unloading) {
+        return;
+    }
+    JumpObjects const* objs = nullptr;
+    if (auto it = objects.find(task.id); it != objects.end()) {
+        for (auto const& o : it->second) {
+            if (o.gen == task.gen) objs = &o;
+        }
+    }
+    if (!objs || task.category >= objs->lists.size() ||
+        task.entry >= objs->lists[task.category].size()) {
+        Log(L"[jumplist] %s: entry gone, its read is no longer kept", task.id.c_str());
+        return;
+    }
+    IUnknown* unk = objs->lists[task.category][task.entry].get();
+    winrt::com_ptr<IShellItem> item;
+    bool ok = SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))
+                  ? OpenJumpFile(task.id, objs->appId, item.get())
+                  : InvokeJumpLink(unk);
+    Log(L"[jumplist] %s: entry %zu/%zu %s", task.id.c_str(), task.category,
+        task.entry, ok ? L"opened" : L"failed");
+    if (ok && task.dispatcher && !g_unloading) {
+        task.dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
+            if (!g_unloading && g_injected) CloseStart();
+        });
+    }
+}
+
+
+// THE JUMP THREAD
+// Runs the jump thread until the mod unloads: reads Jump Lists into
+// g_jumpCache as asked, with Recent files thumbnails for the tiles in
+// g_thumbIds, and launches entries with the objects only it holds.
+void RunJumpThread() {
+    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    {
+        // The last kJumpKeep reads per app, newest first; scoped, so their COM
+        // objects are released before CoUninitialize.
+        std::map<std::wstring, std::deque<JumpObjects>> objects;
+        std::map<std::wstring, std::map<std::wstring, std::shared_ptr<JumpThumb const>>>
+            thumbCache;
+        int gen = 0;
+        for (;;) {
+            JumpTask task;
+            {
+                std::unique_lock lock(g_jumpMutex);
+                g_jumpCv.wait(lock, [] { return g_unloading || !g_jumpQueue.empty(); });
+                if (g_unloading) break;
+                task = std::move(g_jumpQueue.front());
+                g_jumpQueue.pop_front();
+            }
+            // An exception escaping a std::thread would end Start.
+            try {
+                if (task.launch) {
+                    LaunchJumpEntry(task, objects);
+                    continue;
+                }
+                bool thumbs;
+                {
+                    std::lock_guard lock(g_jumpMutex);
+                    thumbs = g_thumbIds.contains(task.id);
+                }
+                JumpObjects objs;
+                JumpData data = ReadJumpList(task.id, objs);
+                data.gen = objs.gen = ++gen;
+                if (thumbs && g_trackDocs) {
+                    data.thumbs = ReadThumbs(objs.appId, thumbCache[task.id]);
+                } else {
+                    thumbCache.erase(task.id);
+                }
+                data.readAt = GetTickCount64();
+                auto& kept = objects[task.id];
+                kept.push_front(std::move(objs));
+                if (kept.size() > kJumpKeep) kept.pop_back();
+                {
+                    std::lock_guard lock(g_jumpMutex);
+                    auto& cached = g_jumpCache[task.id];
+                    if (cached.thumbs != data.thumbs) g_thumbsChanged = true;
+                    cached = std::move(data);
+                }
+                g_jumpCv.notify_all();
+            } catch (winrt::hresult_error const& e) {
+                Log(L"[jumplist] %s failed: %08X", task.id.c_str(), e.code().value);
+            } catch (...) {
+                Log(L"[jumplist] %s failed: unknown exception", task.id.c_str());
+            }
+        }
+    }
+    if (SUCCEEDED(init)) {
+        CoUninitialize();
+    }
 }
 
 
@@ -4245,8 +5196,12 @@ UIElement BuildRail() {
 // =============================================================================
 // APP MENUS
 // =============================================================================
-// The items the tile menu (BuildTile) and app menu (BuildAppRow) share after
-// their own: a More submenu and Uninstall, laid out as in Windows 10.
+// The items the tile menu (BuildTile) and app menu (BuildAppRow) share: the
+// Jump List before their own, then a More submenu and Uninstall, as in
+// Windows 10.
+
+// How long a tile whose app is missing stays in the layout, hidden.
+constexpr int64_t kMissingDays = 7;
 
 
 // EVERYWHERE UNPINNER
@@ -4258,19 +5213,88 @@ void UnpinEverywhere(std::wstring const& id) {
 }
 
 
+// MISSING TILE RECONCILER
+// Reconciles tiles with the apps in g_names: hides those whose app is
+// missing, shows them again at their cells once it is back, and drops those
+// missing over kMissingDays; saves and returns true when anything changed.
+// Not during a drag, whose tile indices it would shift.
+bool ReconcileMissingTiles() {
+    if (g_names.empty() || g_dragActive || !g_layoutLoaded) {
+        return false;
+    }
+    int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+    auto present = [](Tile const& t) {
+        return t.id.starts_with(L"rss:") || g_names.contains(t.id);
+    };
+    int appTiles = 0, gone = 0;
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            appTiles += !t.id.starts_with(L"rss:");
+            gone += !present(t);
+        }
+    }
+    // A short enumeration, as at sign-in, must not hide most tiles at once.
+    bool hide = gone < 3 || gone * 2 <= appTiles;
+    if (!hide) {
+        Log(L"[apps] %d of %d app tiles look missing, left shown until a later "
+            L"refresh agrees", gone, appTiles);
+        RequestAppsRefresh(kAskChange);
+    }
+    bool changed = false;
+    for (auto& g : g_layout.groups) {
+        for (size_t i = 0; hide && i < g.tiles.size();) {
+            if (present(g.tiles[i])) {
+                i++;
+                continue;
+            }
+            Log(L"[apps] hiding the tile of %s, which is missing", g.tiles[i].id.c_str());
+            g.tiles[i].missingSince = now;
+            g.missing.push_back(std::move(g.tiles[i]));
+            g.tiles.erase(g.tiles.begin() + i);
+            changed = true;
+        }
+        for (size_t i = 0; i < g.missing.size();) {
+            Tile& t = g.missing[i];
+            if (present(t)) {
+                Log(L"[apps] showing the tile of %s again", t.id.c_str());
+                t.missingSince = 0;
+                g.tiles.push_back(std::move(t));
+                // Anchored, so it takes its old cell and pushes any newcomer.
+                ArrangeTiles(g.tiles, (int)g.tiles.size() - 1);
+            } else if (now - t.missingSince > kMissingDays * 86400) {
+                Log(L"[apps] removing the tile of %s, missing for %lld days",
+                    t.id.c_str(), (long long)kMissingDays);
+            } else {
+                i++;
+                continue;
+            }
+            g.missing.erase(g.missing.begin() + i);
+            changed = true;
+        }
+    }
+    if (changed) {
+        SaveLayout();
+    }
+    return changed;
+}
+
+
 // APP FORGETTER
-// Forgets an uninstalled app: drops its app row and unpins its tiles, or,
-// during a drag, queues it for FinishDrag.
+// Forgets an uninstalled app: drops its app row and hides its tiles
+// (ReconcileMissingTiles), or, during a drag, queues it for FinishDrag.
 void ForgetApp(std::wstring const& id) {
-    // Erasing tiles mid-drag would shift the tile indices the drag and its
+    // Hiding tiles mid-drag would shift the tile indices the drag and its
     // drop targets hold.
     if (g_dragActive) {
         g_pendingForget.push_back(id);
         return;
     }
     std::erase_if(g_apps, [&](AppEntry const& a) { return a.id == id; });
+    g_names.erase(id);
     g_appActions.erase(id);
-    UnpinEverywhere(id);
+    ReconcileMissingTiles();
     RenderAppList();
     Commit();
 }
@@ -4303,6 +5327,7 @@ void UninstallPackage(std::wstring const& id) {
                     }
                     if (ok) {
                         ForgetApp(id);
+                        RequestAppsRefresh(kAskChange);
                     } else {
                         Launch(L"ms-settings:appsfeatures");
                     }
@@ -4313,6 +5338,114 @@ void UninstallPackage(std::wstring const& id) {
         Log(L"[uninstall] %s refused: 0x%08X", id.c_str(),
             (unsigned)e.code().value);
         Launch(L"ms-settings:appsfeatures");
+    }
+}
+
+
+// JUMP LIST REQUESTER
+// Asks the jump thread to read the Jump Lists of `ids`, ahead of what it has
+// queued when `first`; RSS tiles are skipped.
+void RequestJumpLists(std::vector<std::wstring> const& ids, bool first) {
+    {
+        std::lock_guard lock(g_jumpMutex);
+        for (auto const& id : ids) {
+            if (id.starts_with(L"rss:")) continue;
+            auto queued = std::find_if(g_jumpQueue.begin(), g_jumpQueue.end(),
+                                       [&](JumpTask const& t) {
+                                           return !t.launch && t.id == id;
+                                       });
+            if (queued != g_jumpQueue.end()) {
+                if (!first) continue;
+                g_jumpQueue.erase(queued);
+            }
+            JumpTask task;
+            task.id = id;
+            if (first) {
+                g_jumpQueue.push_front(std::move(task));
+            } else {
+                g_jumpQueue.push_back(std::move(task));
+            }
+        }
+    }
+    g_jumpCv.notify_all();
+}
+
+
+// JUMP LIST PREFETCHER
+// Asks for every tile's Jump List, so tile menus open with a fresh one.
+void PrefetchJumpLists() {
+    std::vector<std::wstring> ids;
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) ids.push_back(t.id);
+    }
+    RequestJumpLists(ids, false);
+}
+
+
+// JUMP LIST GETTER
+// Gets an app's Jump List from g_jumpCache, asking for a new read when it is
+// older than kJumpFreshMs and waiting up to kJumpWait for it, else settling
+// for the older one; the shell is only ever called on the jump thread.
+JumpData GetJumpList(std::wstring const& id) {
+    ULONGLONG asked = GetTickCount64();
+    {
+        std::lock_guard lock(g_jumpMutex);
+        auto it = g_jumpCache.find(id);
+        if (it != g_jumpCache.end() && asked - it->second.readAt < kJumpFreshMs) {
+            return it->second;
+        }
+    }
+    RequestJumpLists({id}, true);
+    std::unique_lock lock(g_jumpMutex);
+    g_jumpCv.wait_for(lock, kJumpWait, [&] {
+        auto it = g_jumpCache.find(id);
+        return it != g_jumpCache.end() && it->second.readAt >= asked;
+    });
+    auto it = g_jumpCache.find(id);
+    return it != g_jumpCache.end() ? it->second : JumpData{};
+}
+
+
+// JUMP ENTRY OPENER
+// Opens a Jump List entry from a menu click on the jump thread, which holds
+// its object, passing on Start's right to the foreground first.
+void OpenJumpEntry(std::wstring const& id, int gen, size_t category, size_t entry) {
+    if (g_unloading) {
+        return;
+    }
+    AllowSetForegroundWindow(ASFW_ANY);
+    JumpTask task{id, true, gen, category, entry, g_dispatcher};
+    {
+        std::lock_guard lock(g_jumpMutex);
+        g_jumpQueue.push_front(std::move(task));
+    }
+    g_jumpCv.notify_all();
+}
+
+
+// JUMP ITEM ADDER
+// Adds an app's Jump List to `menu`: each category's name as a header that
+// takes no clicks, its entries, then a separator; nothing when it has none.
+void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id) {
+    if (id.starts_with(L"rss:") || g_unloading) {
+        return;
+    }
+    JumpData data = GetJumpList(id);
+    for (size_t c = 0; c < data.categories.size(); c++) {
+        auto const& cat = data.categories[c];
+        xc::MenuFlyoutItem header;
+        header.Text(cat.name);
+        header.IsEnabled(false);
+        menu.Items().Append(header);
+        for (size_t e = 0; e < cat.entries.size(); e++) {
+            int gen = data.gen;
+            menu.Items().Append(MenuItem(cat.entries[e].name.c_str(), [id, gen, c, e] {
+                OpenJumpEntry(id, gen, c, e);
+            }, cat.entries[e].file ? L"\uE8A5" : nullptr));
+        }
+    }
+    if (!data.categories.empty()) {
+        menu.Items().Append(xc::MenuFlyoutSeparator());
     }
 }
 
@@ -4478,6 +5611,9 @@ UIElement BuildAppRow(AppEntry const& app) {
     // Fills the app menu; the shell is asked only on opening, not per row.
     auto fillMenu = [id](xc::MenuFlyout const& menu, bool withApp) {
         menu.Items().Clear();
+        if (withApp) {
+            AddJumpItems(menu, id);
+        }
         bool pinned = false;
         for (auto const& group : g_layout.groups) {
             for (auto const& tile : group.tiles) {
@@ -4961,7 +6097,7 @@ AppLive const* FindLive(std::wstring const& id) {
 // Resolves a tile's live tile sources to kSource bits: its saved choice, else
 // today's default of an RSS tile's own feed, or an app's tile notifications
 // for the tile's size when it has some and its toasts when not, plus badge
-// and Now playing.
+// and Now playing; Recent files is never on by default.
 int TileSources(Tile const& tile) {
     if (tile.id.starts_with(L"rss:")) {
         return tile.sources < 0 ? kSourceFeed : tile.sources & kSourceFeed;
@@ -5357,13 +6493,51 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 }
 
 
+// RECENT FILE FACE MAKER
+// Makes a Recent files face: the file's thumbnail filling it, darkened under
+// white text, or its icon above the name when it has none, and branding.
+xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
+    xc::Grid face;
+    auto stack = ContentStack(true);
+    if (!thumb.image.bgra.empty()) {
+        xc::Image img;
+        img.Source(IconBitmap(thumb.image));
+        if (thumb.photo) {
+            img.Stretch(xm::Stretch::UniformToFill);
+            face.Children().Append(img);
+            xc::Grid shade;
+            shade.Background(Brush(0x73, 0, 0, 0));
+            face.Children().Append(shade);
+            face.RequestedTheme(ElementTheme::Dark);
+        } else {
+            double side = 32 * g_grid.small / 48;
+            img.Width(side);
+            img.Height(side);
+            img.HorizontalAlignment(HorizontalAlignment::Left);
+            img.Margin(ThicknessHelper::FromLengths(0, 0, 0, 4));
+            stack.Children().Append(img);
+        }
+    }
+    AddBranding(face, chrome, true, true);
+    xc::TextBlock name;
+    name.Text(thumb.name);
+    StyleText(name, L"base");
+    name.TextWrapping(TextWrapping::WrapWholeWords);
+    name.TextTrimming(TextTrimming::CharacterEllipsis);
+    name.MaxLines(2);
+    stack.Children().Append(name);
+    face.Children().Append(stack);
+    return face;
+}
+
+
 // FACE BUILDER
 // Builds a tile's faces in flip order from its TileSources and the feeds
 // switched on, filling toastFace (-1 for none), toastFaces and per-face links:
 // the track Now playing, tile notifications for its size (each after its peek
-// image), recent toasts (on Large, one face listing 3), each feed's
-// headlines, then the icon face after any toast or added feed; empty means
-// the tile stays static.
+// image), recent toasts (on Large, one face listing 3), recent files, each
+// feed's headlines, then the icon face after any toast, recent file or
+// added feed; empty means the tile stays static.
 std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
                                              std::vector<std::wstring>& links,
@@ -5480,6 +6654,21 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         }
     }
     toastFaces = toastFace < 0 ? 0 : (int)faces.size() - toastFace;
+
+    // Empty while Windows' recent items setting is off (ReadJumpList).
+    if ((sources & kSourceRecent) && tile.size != 0) {
+        std::vector<std::shared_ptr<JumpThumb const>> thumbs;
+        {
+            std::lock_guard lock(g_jumpMutex);
+            if (auto it = g_jumpCache.find(tile.id); it != g_jumpCache.end()) {
+                thumbs = it->second.thumbs;
+            }
+        }
+        for (auto const& thumb : thumbs) {
+            faces.push_back(RecentFileFace(*thumb, chrome));
+            withIcon = true;
+        }
+    }
 
     if (sources & kSourceFeed) {
         addFeed(tile.id.substr(4));
@@ -6428,9 +7617,9 @@ std::wstring AgeText(int64_t ms) {
 
 
 // SOURCE STATUS DESCRIBER
-// Describes what g_live or g_nowPlaying holds now for an app tile's
-// kSourceMedia, kSourceTile, kSourceToasts or kSourceBadge source, as
-// BuildSourcesMenu shows it.
+// Describes what g_live, g_nowPlaying or g_jumpCache holds now for an app
+// tile's kSourceMedia, kSourceTile, kSourceToasts, kSourceBadge or
+// kSourceRecent source, as BuildSourcesMenu shows it.
 std::wstring SourceStatus(Tile const& tile, int bit) {
     if (bit == kSourceMedia) {
         auto it = g_nowPlaying.find(tile.id);
@@ -6445,6 +7634,20 @@ std::wstring SourceStatus(Tile const& tile, int bit) {
                                  : np.title;
         return (np.state == NowPlaying::Playing ? L"playing: " : L"paused: ") +
                title;
+    }
+    if (bit == kSourceRecent) {
+        if (!g_trackDocs) return L"off in Windows";
+        std::lock_guard lock(g_jumpMutex);
+        auto it = g_jumpCache.find(tile.id);
+        if (it == g_jumpCache.end()) return L"not read yet";
+        // Thumbnails are read only while the source is on, so count Recent.
+        size_t n = it->second.thumbs.size();
+        for (auto const& c : it->second.categories) {
+            if (!n && c.kind == kJumpRecent) n = c.entries.size();
+        }
+        return n == 0 ? std::wstring(L"none")
+               : n == 1 ? std::wstring(L"1 file")
+                        : std::to_wstring(n) + L" files";
     }
     auto live = FindLive(tile.id);
     if (bit == kSourceTile) {
@@ -6542,6 +7745,7 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
         addSource(L"Tile notifications", kSourceTile);
         addSource(L"Notifications", kSourceToasts);
         addSource(L"Badge", kSourceBadge);
+        addSource(L"Recent files", kSourceRecent);
         sub.Items().Append(xc::MenuFlyoutSeparator());
     }
 
@@ -6729,6 +7933,9 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
         Tile const* tile = TileAt(gi, ti, id);
         if (!tile) {
             return;
+        }
+        if (withApp) {
+            AddJumpItems(menu, id);
         }
         menu.Items().Append(MenuItem(L"Unpin from Start", [gi, ti, id] {
             if (TileAt(gi, ti, id)) {
@@ -7044,6 +8251,10 @@ UIElement BuildGroup(int gi) {
     g_groupViews.push_back(std::move(view));
     panel.Children().Append(canvas);
     panel.Children().Append(BuildGapStrip(gi, canvas));
+    // A group left with only missing tiles keeps its place but shows nothing.
+    if (group.tiles.empty()) {
+        panel.Visibility(Visibility::Collapsed);
+    }
     return panel;
 }
 
@@ -7246,6 +8457,25 @@ void RenderTiles() {
         std::lock_guard lock(g_liveMutex);
         g_feedUrls = std::move(urls);
         g_tileApps = std::move(apps);
+    }
+    {
+        // Tiles showing Recent files faces, whose thumbnails the jump thread
+        // reads; one newly on gets a read now.
+        std::set<std::wstring> ids;
+        for (auto const& g : g_layout.groups) {
+            for (auto const& t : g.tiles) {
+                if (t.live && (TileSources(t) & kSourceRecent)) ids.insert(t.id);
+            }
+        }
+        std::vector<std::wstring> added;
+        {
+            std::lock_guard lock(g_jumpMutex);
+            for (auto const& id : ids) {
+                if (!g_thumbIds.contains(id)) added.push_back(id);
+            }
+            g_thumbIds = std::move(ids);
+        }
+        if (!added.empty()) RequestJumpLists(added, false);
     }
     // Before the new group zones, whose drops and insert bars depend on it.
     g_shownColumns = CountShownColumns();
@@ -8694,9 +9924,14 @@ xc::Panel FindFrameRoot() {
 
 
 // APPS APPLIER
-// Applies apps the worker enumerated: builds icons, then redraws the list and
-// tiles, seeding a layout if there is none yet.
+// Applies apps the worker enumerated: builds new icons and keeps the rest,
+// seeds a layout if there is none yet, hides or shows tiles as their apps
+// went or came back (ReconcileMissingTiles), and redraws the list and tiles.
+// During a drag it leaves them pending, as redrawing would end the drag.
 void ApplyPendingApps() {
+    if (g_dragActive) {
+        return;
+    }
     std::shared_ptr<std::vector<AppEntry>> apps;
     {
         std::lock_guard lock(g_pendingMutex);
@@ -8708,23 +9943,51 @@ void ApplyPendingApps() {
     g_apps = std::move(*apps);
     g_appActions.clear();
     g_names.clear();
+    auto old = std::move(g_icons);
     g_icons.clear();
-    g_bigIcons.clear();
-    g_bigIconsAsked.clear();
+    // Ids whose icon was read again, whose sharper icons are stale too.
+    std::set<std::wstring> reread;
     for (auto& app : g_apps) {
         g_names[app.id] = app.name;
-        if (app.bgra.empty()) {
-            continue;
+        if (!app.bgra.empty()) {
+            g_icons.insert_or_assign(app.id, IconBitmap(app));
+            app.bgra = {};
+            reread.insert(app.id);
+        } else if (auto it = old.find(app.id); it != old.end()) {
+            g_icons.emplace(app.id, it->second);
         }
-        g_icons.emplace(app.id, IconBitmap(app));
-        app.bgra = {};
     }
+    std::erase_if(g_bigIcons, [&](auto const& big) {
+        std::wstring id = big.first.substr(0, big.first.rfind(L'@'));
+        return reread.contains(id) || !g_names.contains(id);
+    });
+    std::erase_if(g_bigIconsAsked, [&](std::wstring const& key) {
+        std::wstring id = key.substr(0, key.rfind(L'@'));
+        return reread.contains(id) || !g_names.contains(id);
+    });
     Log(L"[apps] %zu apps, %zu icons", g_apps.size(), g_icons.size());
     if (g_layout.groups.empty() && !LoadLayout()) {
         SeedLayout();
     }
+    ReconcileMissingTiles();
     RenderAppList();
     RenderTiles();
+}
+
+
+// JUMP LIST APPLIER
+// Redraws the tiles when a Jump List read changed some tile's Recent files
+// faces, or, during a drag, once it ends.
+void ApplyPendingJump() {
+    if (!g_thumbsChanged.exchange(false)) {
+        return;
+    }
+    Log(L"[jumplist] recent files changed, redrawing tiles");
+    if (g_dragActive) {
+        g_renderPending = true;
+    } else {
+        RenderTiles();
+    }
 }
 
 
@@ -8735,6 +9998,7 @@ void Inject() {
     try {
         ApplyPendingApps();
         ApplyPendingLive();
+        ApplyPendingJump();
         auto frame = FindFrameRoot();
         if (!frame) {
             return;
@@ -8753,6 +10017,7 @@ void Inject() {
             child.Visibility(Visibility::Collapsed);
         }
         LoadLayout();
+        ReconcileMissingTiles();
         // With no layout yet, the appearance comes from the settings alone.
         if (!g_layoutLoaded) {
             ReconcileAppearance();
@@ -8851,6 +10116,9 @@ void Inject() {
                     g_hiddenAt ? (long long)(now - g_hiddenAt) : -1LL);
                 deactivatedAt = 0;
                 if (opened) {
+                    // The fallback for app changes no watcher reported.
+                    RequestAppsRefresh(kAskOpen);
+                    PrefetchJumpLists();
                     SettleFlips();
                     EndSlide();
                     // Before the entrance, which animates the columns it finds.
@@ -9152,11 +10420,113 @@ void ApplySettings() {
 // A worker enumerates apps and keeps the UI injected while the mod is loaded.
 
 
+// THE WORKER
+// Runs the worker until the mod unloads: enumerates apps, then every 2s
+// fetches due feeds, reads notifications when notificationPollSeconds has
+// passed and re-injects in case Start rebuilt, and refreshes the app list
+// once a burst of changes WatchApps or RequestAppsRefresh reported is over.
+void RunWorker() {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
+    // The ids and names last published, which a refresh compares against.
+    std::map<std::wstring, std::wstring> known;
+    for (auto const& app : *apps) known[app.id] = app.name;
+    {
+        std::lock_guard lock(g_pendingMutex);
+        g_pendingApps = apps;
+    }
+    apps = nullptr;
+    AppWatch watch = WatchApps();
+    std::vector<HANDLE> waits{g_workerWake};
+    waits.insert(waits.end(), watch.folders.begin(), watch.folders.end());
+    LiveSnapshot lastLive;
+    std::string lastSignature;
+    ULONGLONG lastPoll = 0, lastPass = 0;
+    // The refresh asked for: its kAsk bits, when the first and the latest ask
+    // came, and when to check again after a change.
+    int asked = 0;
+    ULONGLONG askedFirst = 0, askedLast = 0, recheckAt = 0;
+    while (!g_unloading) {
+        ULONGLONG now = GetTickCount64();
+        if (int ask = g_appsAsked.exchange(0)) {
+            if (!asked) askedFirst = now;
+            asked |= ask;
+            askedLast = now;
+        }
+        if (recheckAt && now >= recheckAt) {
+            recheckAt = 0;
+            if (!asked) askedFirst = askedLast = now;
+            asked |= kAskOpen;
+        }
+        // Start opening needs no quiet; a burst of changes does.
+        ULONGLONG quiet = (asked & kAskChange) ? kAppsQuietMs : 0;
+        bool published = false;
+        if (asked && (now - askedLast >= quiet || now - askedFirst >= kAppsMaxWaitMs)) {
+            if (asked & kAskChange) recheckAt = now + kAppsRecheckMs;
+            asked = 0;
+            // An exception escaping a std::thread would end Start.
+            try {
+                published = RefreshApps(known);
+            } catch (winrt::hresult_error const& e) {
+                Log(L"[apps] refresh failed: %08X", e.code().value);
+            } catch (...) {
+                Log(L"[apps] refresh failed: unknown exception");
+            }
+        }
+        // A new app list is injected at once, not at the next 2s pass.
+        if (published || !lastPass || now - lastPass >= 2000) {
+            lastPass = now;
+            // Timed rather than counted, so a changed interval applies at once.
+            bool pollDue =
+                !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
+            if (pollDue) {
+                lastPoll = now;
+            }
+            // Feeds are checked every pass, so their refresh and a new RSS
+            // tile's first fetch never wait for the notification poll.
+            try {
+                PollLiveData(lastLive, lastSignature, pollDue);
+            } catch (winrt::hresult_error const& e) {
+                Log(L"[live] poll failed: %08X", e.code().value);
+            } catch (std::exception const& e) {
+                Log(L"[live] poll failed: %S", e.what());
+            } catch (...) {
+                Log(L"[live] poll failed: unknown exception");
+            }
+            if (HWND wnd = FindStartWindow()) {
+                RunFromWindowThread(wnd, Inject);
+            }
+        }
+        ULONGLONG t = GetTickCount64();
+        ULONGLONG timeout = 2000 - std::min<ULONGLONG>(2000, t - lastPass);
+        if (asked) timeout = std::min<ULONGLONG>(timeout, 250);
+        if (recheckAt) timeout = std::min<ULONGLONG>(timeout, recheckAt > t ? recheckAt - t : 0);
+        // Pumps messages too, so COM can call into this apartment while it waits.
+        DWORD r = MsgWaitForMultipleObjects((DWORD)waits.size(), waits.data(), FALSE,
+                                            (DWORD)timeout, QS_ALLINPUT);
+        if (r > WAIT_OBJECT_0 && r < WAIT_OBJECT_0 + waits.size()) {
+            FindNextChangeNotification(waits[r - WAIT_OBJECT_0]);
+            RequestAppsRefresh(kAskChange);
+        } else if (r == WAIT_OBJECT_0 + waits.size()) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        } else if (r == WAIT_FAILED) {
+            // Without its handles the wait would return at once, every pass.
+            Sleep((DWORD)timeout);
+        }
+    }
+    UnwatchApps(watch);
+    CoUninitialize();
+}
+
+
 // THE MOD INITIALIZER
 // Initializes the mod: pins its DLL, loads the settings, then starts the
-// worker that enumerates apps and, every 2s, fetches due feeds, reads
-// notifications when notificationPollSeconds has passed, and re-injects in
-// case Start rebuilt, and the media session watcher (WatchMedia).
+// worker (RunWorker), the jump thread (RunJumpThread) and the media session
+// watcher (WatchMedia).
 BOOL Wh_ModInit() {
     // A pinned DLL that Windhawk loads again keeps its globals from the unload.
     g_unloading = false;
@@ -9170,45 +10540,19 @@ BOOL Wh_ModInit() {
                            GET_MODULE_HANDLE_EX_FLAG_PIN,
                        reinterpret_cast<LPCWSTR>(&Wh_ModInit), &self);
     LoadSettings();
-    g_worker = std::thread([] {
-        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
-        {
-            std::lock_guard lock(g_pendingMutex);
-            g_pendingApps = apps;
-        }
-        LiveSnapshot lastLive;
-        std::string lastSignature;
-        ULONGLONG lastPoll = 0;
-        while (!g_unloading) {
-            // Timed rather than counted, so a changed interval applies at once.
-            ULONGLONG now = GetTickCount64();
-            bool pollDue =
-                !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
-            if (pollDue) {
-                lastPoll = now;
-            }
-            // Feeds are checked every pass, so their refresh and a new RSS
-            // tile's first fetch never wait for the notification poll.
-            // An exception escaping a std::thread would end Start.
-            try {
-                PollLiveData(lastLive, lastSignature, pollDue);
-            } catch (winrt::hresult_error const& e) {
-                Log(L"[live] poll failed: %08X", e.code().value);
-            } catch (std::exception const& e) {
-                Log(L"[live] poll failed: %S", e.what());
-            } catch (...) {
-                Log(L"[live] poll failed: unknown exception");
-            }
-            if (HWND wnd = FindStartWindow()) {
-                RunFromWindowThread(wnd, Inject);
-            }
-            for (int i = 0; i < 20 && !g_unloading; i++) {
-                Sleep(100);
-            }
-        }
-        CoUninitialize();
-    });
+    if (!g_workerWake) {
+        g_workerWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
+    g_appsAsked = 0;
+    {
+        // A reloaded DLL's old reads name objects the old jump thread held.
+        std::lock_guard lock(g_jumpMutex);
+        g_jumpQueue.clear();
+        g_jumpCache.clear();
+        g_thumbIds.clear();
+    }
+    g_worker = std::thread(RunWorker);
+    g_jumpThread = std::thread(RunJumpThread);
     g_mediaThread = std::thread(WatchMedia);
     return TRUE;
 }
@@ -9220,11 +10564,22 @@ BOOL Wh_ModInit() {
 void Wh_ModUninit() {
     Log(L"[uninit] %s", WH_MOD_VERSION);
     g_unloading = true;
+    if (g_workerWake) {
+        SetEvent(g_workerWake);
+    }
+    {
+        // Under the lock, so the jump thread cannot miss the wake-up.
+        std::lock_guard lock(g_jumpMutex);
+    }
+    g_jumpCv.notify_all();
     if (g_worker.joinable()) {
         g_worker.join();
     }
     if (g_mediaThread.joinable()) {
         g_mediaThread.join();
+    }
+    if (g_jumpThread.joinable()) {
+        g_jumpThread.join();
     }
     HWND wnd = FindStartWindow();
     DWORD tid = wnd ? GetWindowThreadProcessId(wnd, nullptr) : 0;
