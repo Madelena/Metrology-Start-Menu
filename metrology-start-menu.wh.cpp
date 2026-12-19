@@ -4065,14 +4065,27 @@ Tile* TileAt(int gi, int ti, std::wstring const& id) {
 
 
 // TILE EDITOR
-// Edits the tile a menu was built for with `edit` and commits, unless the
-// layout has changed under the menu since (TileAt).
+// Edits the tile a menu was built for with `edit` and commits, finding it by
+// id when it has moved since, and logs the edit as dropped once it is unpinned.
 void EditTile(int gi, int ti, std::wstring const& id,
               std::function<void(Tile&)> const& edit) {
-    if (Tile* t = TileAt(gi, ti, id)) {
-        edit(*t);
-        Commit();
+    Tile* t = TileAt(gi, ti, id);
+    // The edit bar submits later than the menu click, after a drag or unpin
+    // may have moved the tile.
+    for (size_t g = 0; !t && g < g_layout.groups.size(); g++) {
+        for (auto& tile : g_layout.groups[g].tiles) {
+            if (tile.id == id) {
+                t = &tile;
+                break;
+            }
+        }
     }
+    if (!t) {
+        Log(L"[tile] %s no longer in the layout, edit dropped", id.c_str());
+        return;
+    }
+    edit(*t);
+    Commit();
 }
 
 
@@ -4347,7 +4360,8 @@ xc::Grid BuildTile(int gi, int ti) {
     chrome->root = winrt::make_weak(t);
     g_chromes.push_back(chrome);
 
-    // The plain icon face, which is also a live tile's first face.
+    // The plain icon face: the static face, and a live tile's last face after
+    // any toast or added feed (BuildLiveFaces).
     xc::Grid iconFace;
     double iconSize = tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40;
     auto icon = TileIcon(*chrome, iconSize, iconSize * 0.8);
