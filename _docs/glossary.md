@@ -41,7 +41,7 @@ The narrow column of buttons on Start's far left.
 
 ## All apps list
 
-The scrolling, alphabetical list of every installed app, between the rail and the tile area. The hamburger button hides it, together with its search box, with the All apps slide; Start then narrows by the list's width. Following the "All" layout option in Windows' Start settings is *(planned, #7)*.
+The scrolling, alphabetical list of every installed app, between the rail and the tile area. It follows installs and uninstalls while Start runs, within a few seconds of the change or at the latest when Start next opens. The hamburger button hides it, together with its search box, with the All apps slide; Start then narrows by the list's width. Following the "All" layout option in Windows' Start settings is *(planned, #7)*.
 
 | Term | Meaning |
 | --- | --- |
@@ -90,6 +90,7 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Show name** | A per-tile switch in Customize, on by default. Off hides the tile's name on the static face and in the branding row of every live face, leaving any logo there. A Small tile shows no name either way. |
 | **Icon size** | A per-tile choice in Customize for the icon on the static face, app or custom: **Default**; **Large**, halfway between Default and Fit tile, either one lifted clear of the name if they would overlap and shrunk to fit above it on a tile too short for both; or **Fit tile**, scaled to fill the face inside a small margin and above the name while it shows. A custom icon fills that whole area, keeping its shape. |
 | **Jump list** | An app's recent and pinned files, plus app-defined tasks. Shown in the tile menu and as thumbnails *(planned, #28)*. |
+| **Missing tile** | A tile whose app is no longer installed, or briefly gone while it updates. It is hidden but kept in the layout, at its cell, with the date it went missing, and shows again in place when the app returns; after 7 days missing it is removed. Uninstalling an app from a menu hides its tiles the same way. A group left with only missing tiles is hidden too. |
 | **Now playing** | The track a music player is playing, as a live tile source *(planned, #30)*. |
 | **Branding** | The small app icon and the app name along the bottom of a live face. The icon is missing today (#23). |
 | **Flip** | The slide from one face to the next, every 6 to 10s. |
@@ -140,7 +141,7 @@ All are right-click menus, also called context menus.
 
 | Term | Meaning |
 | --- | --- |
-| **Layout** | The groups, their tiles with each one's customizations, the column count, the cells across a group, whether the All apps list shows, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Layout** | The groups, their tiles with each one's customizations, missing tiles, the column count, the cells across a group, whether the All apps list shows, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
 | **Seeding** | Building a first layout when none exists. Today from a fixed list of apps; from Windows' Pinned list *(planned, #11)*. |
 | **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
 | **Mod log** | `%TEMP%\metrology-start-menu.log`. |

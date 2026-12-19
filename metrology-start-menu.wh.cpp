@@ -146,6 +146,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #undef GetObject
 
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
+#include <winrt/Windows.ApplicationModel.h>
 #include <winrt/Windows.Data.Json.h>
 #include <winrt/Windows.Data.Xml.Dom.h>
 #include <winrt/Windows.Devices.Input.h>
@@ -257,12 +258,18 @@ struct Tile {
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
     bool showName = true;         // the name on its faces (Show name)
     int iconSize = kIconDefault;  // an IconSize
+    // Unix seconds since its app went missing, 0 while installed; see
+    // ReconcileMissingTiles.
+    int64_t missingSince = 0;
 };
 
 struct Group {
     std::wstring name;
     int column = 0;
     std::vector<Tile> tiles;
+    // Tiles of apps that are missing, hidden and kept at their cells until
+    // the app returns or a week passes (ReconcileMissingTiles).
+    std::vector<Tile> missing;
 };
 
 // Values of the appearance choices, each indexing its ChoiceSpec's names.
@@ -756,8 +763,11 @@ void SaveLayout() {
         return;
     }
     auto& groups = g_layout.groups;
+    // A group holding only missing tiles stays, to show them again in place.
     groups.erase(std::remove_if(groups.begin(), groups.end(),
-                                [](Group const& g) { return g.tiles.empty(); }),
+                                [](Group const& g) {
+                                    return g.tiles.empty() && g.missing.empty();
+                                }),
                  groups.end());
     for (auto& g : groups) {
         ArrangeTiles(g.tiles, -1);
@@ -787,7 +797,10 @@ void SaveLayout() {
         jg.SetNamedValue(L"name", wj::JsonValue::CreateStringValue(g.name));
         jg.SetNamedValue(L"column", wj::JsonValue::CreateNumberValue(g.column));
         wj::JsonArray jtiles;
-        for (auto const& t : g.tiles) {
+        // Missing tiles go last, marked, so older versions still load them.
+        auto all = g.tiles;
+        all.insert(all.end(), g.missing.begin(), g.missing.end());
+        for (auto const& t : all) {
             wj::JsonObject jt;
             jt.SetNamedValue(L"id", wj::JsonValue::CreateStringValue(t.id));
             jt.SetNamedValue(L"size", wj::JsonValue::CreateNumberValue(t.size));
@@ -810,6 +823,10 @@ void SaveLayout() {
             if (t.iconSize != kIconDefault) {
                 jt.SetNamedValue(L"iconSize", wj::JsonValue::CreateStringValue(
                                                   kIconSizeKeys[t.iconSize]));
+            }
+            if (t.missingSince) {
+                jt.SetNamedValue(L"missingSince", wj::JsonValue::CreateNumberValue(
+                                                      (double)t.missingSince));
             }
             if (!t.feeds.empty()) {
                 wj::JsonArray jfeeds;
@@ -958,6 +975,11 @@ bool LoadLayout() {
                     t.feeds.push_back({url, jf.GetNamedBoolean(L"on", true)});
                 }
             }
+            t.missingSince = (int64_t)jt.GetNamedNumber(L"missingSince", 0);
+            if (t.missingSince > 0) {
+                g.missing.push_back(std::move(t));
+                continue;
+            }
             unplaced |= t.row < 0 || t.col < 0;
             g.tiles.push_back(std::move(t));
         }
@@ -1030,14 +1052,15 @@ void SeedLayout() {
 // the actions the shell offers on an app.
 
 
-// ICON READER
-// Reads a shell item's icon `px` square into `app`'s premultiplied pixels,
-// returning false when the shell has none; runs off the UI thread.
-bool ReadIcon(IShellItem* item, int px, HDC dc, AppEntry& app) {
+// IMAGE READER
+// Reads a shell item's image up to `px` square, as `flags` asks for an icon or
+// a thumbnail, into `app`'s premultiplied pixels, returning false when the
+// shell has none; runs off the UI thread.
+bool ReadImage(IShellItem* item, int px, SIIGBF flags, HDC dc, AppEntry& app) {
     winrt::com_ptr<IShellItemImageFactory> factory;
     HBITMAP hbm = nullptr;
     if (FAILED(item->QueryInterface(IID_PPV_ARGS(factory.put()))) ||
-        FAILED(factory->GetImage({px, px}, SIIGBF_ICONONLY, &hbm))) {
+        FAILED(factory->GetImage({px, px}, flags, &hbm))) {
         return false;
     }
     BITMAP bm{};
@@ -1068,10 +1091,21 @@ bool ReadIcon(IShellItem* item, int px, HDC dc, AppEntry& app) {
 }
 
 
+// ICON READER
+// Reads a shell item's icon `px` square into `app` (ReadImage).
+bool ReadIcon(IShellItem* item, int px, HDC dc, AppEntry& app) {
+    return ReadImage(item, px, SIIGBF_ICONONLY, dc, app);
+}
+
+
 // APP ENUMERATOR
 // Enumerates every app in shell:AppsFolder with its name, id and a kIconPx
-// icon, sorted by name; runs on the worker thread.
-std::vector<AppEntry> EnumerateApps() {
+// icon, sorted by name; runs on the worker thread. Given `known`, it reads
+// icons only for ids not in it or whose package family is in `stale`, and
+// leaves the rest without pixels, which ApplyPendingApps reads as unchanged.
+std::vector<AppEntry> EnumerateApps(
+    std::set<std::wstring> const* known = nullptr,
+    std::set<std::wstring> const& stale = {}) {
     std::vector<AppEntry> apps;
     winrt::com_ptr<IShellItem> folder;
     winrt::com_ptr<IEnumShellItems> items;
@@ -1099,7 +1133,13 @@ std::vector<AppEntry> EnumerateApps() {
             app.id = str;
             CoTaskMemFree(str);
         }
-        ReadIcon(item.get(), kIconPx, dc, app);
+        auto bang = app.id.find(L'!');
+        bool fresh = !known || !known->contains(app.id) ||
+                     (bang != std::wstring::npos &&
+                      stale.contains(app.id.substr(0, bang)));
+        if (fresh) {
+            ReadIcon(item.get(), kIconPx, dc, app);
+        }
         if (!app.name.empty() && !app.id.empty()) {
             apps.push_back(std::move(app));
         }
@@ -1721,6 +1761,179 @@ std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base
         Log(L"[images] %s: no file for %s", family.c_str(), src.c_str());
     }
     return g_appxImages[key] = file.empty() ? L"" : FileUri(file);
+}
+
+
+
+// =============================================================================
+// APP LIST REFRESH
+// =============================================================================
+// Worker side of keeping the app list current: package events, changes to the
+// Start Menu Programs folders and Start opening ask for a re-enumeration.
+
+// What asked for a refresh, as bits of g_appsAsked.
+constexpr int kAskChange = 1;  // a package event, folder change or Uninstall
+constexpr int kAskOpen = 2;    // Start opening, the fallback
+// A burst of changes is waited out until it has been quiet this long, but no
+// longer than the second value.
+constexpr ULONGLONG kAppsQuietMs = 1500;
+constexpr ULONGLONG kAppsMaxWaitMs = 10000;
+// A change is checked once more this much later, as AppsFolder can lag the
+// package event or file change that announced it.
+constexpr ULONGLONG kAppsRecheckMs = 5000;
+
+std::atomic<int> g_appsAsked{0};
+// Wakes the worker's wait early (Wh_ModInit); auto-reset.
+HANDLE g_workerWake = nullptr;
+// Package families updated since the last refresh, whose icons it reads again.
+std::mutex g_staleMutex;
+std::set<std::wstring> g_staleFamilies;
+
+// The watchers WatchApps starts, owned by the worker.
+struct AppWatch {
+    winrt::Windows::ApplicationModel::PackageCatalog catalog{nullptr};
+    winrt::event_token installing{}, uninstalling{}, updating{}, status{};
+    std::vector<HANDLE> folders;  // FindFirstChangeNotification handles
+};
+
+
+// APP REFRESH REQUESTER
+// Requests an app list refresh from the worker for `ask`, a kAsk bit; safe on
+// any thread, and a no-op once the mod is unloading.
+void RequestAppsRefresh(int ask) {
+    if (g_unloading) {
+        return;
+    }
+    g_appsAsked |= ask;
+    if (g_workerWake) {
+        SetEvent(g_workerWake);
+    }
+}
+
+
+// APP WATCHER
+// Watches for installs and uninstalls: package catalog events for packaged
+// apps, and file changes under the user's and all users' Start Menu Programs
+// folders for desktop apps, whose shortcuts AppsFolder lists.
+AppWatch WatchApps() {
+    namespace am = winrt::Windows::ApplicationModel;
+    AppWatch w;
+    try {
+        w.catalog = am::PackageCatalog::OpenForCurrentUser();
+        // Raised on pool threads; RequestAppsRefresh ignores them once unloading.
+        w.installing = w.catalog.PackageInstalling(
+            [](auto&&, am::PackageInstallingEventArgs const& e) {
+                if (e.IsComplete()) RequestAppsRefresh(kAskChange);
+            });
+        w.uninstalling = w.catalog.PackageUninstalling(
+            [](auto&&, am::PackageUninstallingEventArgs const& e) {
+                if (e.IsComplete()) RequestAppsRefresh(kAskChange);
+            });
+        w.updating = w.catalog.PackageUpdating(
+            [](auto&&, am::PackageUpdatingEventArgs const& e) {
+                if (!e.IsComplete() || g_unloading) return;
+                {
+                    std::lock_guard lock(g_staleMutex);
+                    g_staleFamilies.insert(
+                        std::wstring(e.TargetPackage().Id().FamilyName()));
+                }
+                RequestAppsRefresh(kAskChange);
+            });
+        w.status = w.catalog.PackageStatusChanged(
+            [](auto&&, auto&&) { RequestAppsRefresh(kAskChange); });
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[apps] no package events: %08X", e.code().value);
+        w.catalog = nullptr;
+    }
+    for (GUID const& folder : {FOLDERID_Programs, FOLDERID_CommonPrograms}) {
+        PWSTR path = nullptr;
+        if (SUCCEEDED(SHGetKnownFolderPath(folder, 0, nullptr, &path))) {
+            HANDLE h = FindFirstChangeNotificationW(
+                path, TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+            if (h != INVALID_HANDLE_VALUE) {
+                w.folders.push_back(h);
+            } else {
+                Log(L"[apps] cannot watch %s: %u", path, GetLastError());
+            }
+        }
+        CoTaskMemFree(path);
+    }
+    Log(L"[apps] watching %s and %zu Start Menu folders",
+        w.catalog ? L"package events" : L"no package events", w.folders.size());
+    return w;
+}
+
+
+// APP UNWATCHER
+// Stops the watchers WatchApps started.
+void UnwatchApps(AppWatch& w) {
+    try {
+        if (w.catalog) {
+            w.catalog.PackageInstalling(w.installing);
+            w.catalog.PackageUninstalling(w.uninstalling);
+            w.catalog.PackageUpdating(w.updating);
+            w.catalog.PackageStatusChanged(w.status);
+        }
+    } catch (...) {
+    }
+    w.catalog = nullptr;
+    for (HANDLE h : w.folders) {
+        FindCloseChangeNotification(h);
+    }
+    w.folders.clear();
+}
+
+
+// APP LIST REFRESHER
+// Re-enumerates AppsFolder, reading icons only for new or updated apps, and
+// publishes the list for ApplyPendingApps when it differs from `known`, the
+// ids and names last published; returns true when it published.
+bool RefreshApps(std::map<std::wstring, std::wstring>& known) {
+    std::set<std::wstring> stale;
+    {
+        std::lock_guard lock(g_staleMutex);
+        stale.swap(g_staleFamilies);
+    }
+    std::set<std::wstring> ids;
+    for (auto const& [id, name] : known) ids.insert(id);
+    auto apps = EnumerateApps(&ids, stale);
+    // An empty walk is a failed one, which must not empty the list.
+    if (g_unloading || apps.empty()) {
+        return false;
+    }
+    std::map<std::wstring, std::wstring> now;
+    int added = 0, reread = 0;
+    for (auto const& app : apps) {
+        now[app.id] = app.name;
+        bool had = known.contains(app.id);
+        added += !had;
+        reread += had && !app.bgra.empty();
+    }
+    if (now == known && !reread) {
+        return false;
+    }
+    int removed = 0;
+    for (auto const& [id, name] : known) removed += !now.contains(id);
+    Log(L"[apps] refreshed: %zu apps, %d added, %d removed, %d icons read again",
+        apps.size(), added, removed, reread);
+    known = std::move(now);
+
+    std::lock_guard lock(g_pendingMutex);
+    // A list the UI has not taken yet holds the only copy of its new icons.
+    if (g_pendingApps) {
+        std::map<std::wstring, AppEntry*> waiting;
+        for (auto& app : *g_pendingApps) waiting[app.id] = &app;
+        for (auto& app : apps) {
+            auto it = waiting.find(app.id);
+            if (app.bgra.empty() && it != waiting.end() && !it->second->bgra.empty()) {
+                app.w = it->second->w;
+                app.h = it->second->h;
+                app.bgra = std::move(it->second->bgra);
+            }
+        }
+    }
+    g_pendingApps = std::make_shared<std::vector<AppEntry>>(std::move(apps));
+    return true;
 }
 
 
@@ -3677,6 +3890,9 @@ UIElement BuildRail() {
 // The items the tile menu (BuildTile) and app menu (BuildAppRow) share after
 // their own: a More submenu and Uninstall, laid out as in Windows 10.
 
+// How long a tile whose app is missing stays in the layout, hidden.
+constexpr int64_t kMissingDays = 7;
+
 
 // EVERYWHERE UNPINNER
 // Unpins every tile for an app from every group, without committing.
@@ -3687,19 +3903,88 @@ void UnpinEverywhere(std::wstring const& id) {
 }
 
 
+// MISSING TILE RECONCILER
+// Reconciles tiles with the apps in g_names: hides those whose app is
+// missing, shows them again at their cells once it is back, and drops those
+// missing over kMissingDays; saves and returns true when anything changed.
+// Not during a drag, whose tile indices it would shift.
+bool ReconcileMissingTiles() {
+    if (g_names.empty() || g_dragActive || !g_layoutLoaded) {
+        return false;
+    }
+    int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+    auto present = [](Tile const& t) {
+        return t.id.starts_with(L"rss:") || g_names.contains(t.id);
+    };
+    int appTiles = 0, gone = 0;
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            appTiles += !t.id.starts_with(L"rss:");
+            gone += !present(t);
+        }
+    }
+    // A short enumeration, as at sign-in, must not hide most tiles at once.
+    bool hide = gone < 3 || gone * 2 <= appTiles;
+    if (!hide) {
+        Log(L"[apps] %d of %d app tiles look missing, left shown until a later "
+            L"refresh agrees", gone, appTiles);
+        RequestAppsRefresh(kAskChange);
+    }
+    bool changed = false;
+    for (auto& g : g_layout.groups) {
+        for (size_t i = 0; hide && i < g.tiles.size();) {
+            if (present(g.tiles[i])) {
+                i++;
+                continue;
+            }
+            Log(L"[apps] hiding the tile of %s, which is missing", g.tiles[i].id.c_str());
+            g.tiles[i].missingSince = now;
+            g.missing.push_back(std::move(g.tiles[i]));
+            g.tiles.erase(g.tiles.begin() + i);
+            changed = true;
+        }
+        for (size_t i = 0; i < g.missing.size();) {
+            Tile& t = g.missing[i];
+            if (present(t)) {
+                Log(L"[apps] showing the tile of %s again", t.id.c_str());
+                t.missingSince = 0;
+                g.tiles.push_back(std::move(t));
+                // Anchored, so it takes its old cell and pushes any newcomer.
+                ArrangeTiles(g.tiles, (int)g.tiles.size() - 1);
+            } else if (now - t.missingSince > kMissingDays * 86400) {
+                Log(L"[apps] removing the tile of %s, missing for %lld days",
+                    t.id.c_str(), (long long)kMissingDays);
+            } else {
+                i++;
+                continue;
+            }
+            g.missing.erase(g.missing.begin() + i);
+            changed = true;
+        }
+    }
+    if (changed) {
+        SaveLayout();
+    }
+    return changed;
+}
+
+
 // APP FORGETTER
-// Forgets an uninstalled app: drops its app row and unpins its tiles, or,
-// during a drag, queues it for FinishDrag.
+// Forgets an uninstalled app: drops its app row and hides its tiles
+// (ReconcileMissingTiles), or, during a drag, queues it for FinishDrag.
 void ForgetApp(std::wstring const& id) {
-    // Erasing tiles mid-drag would shift the tile indices the drag and its
+    // Hiding tiles mid-drag would shift the tile indices the drag and its
     // drop targets hold.
     if (g_dragActive) {
         g_pendingForget.push_back(id);
         return;
     }
     std::erase_if(g_apps, [&](AppEntry const& a) { return a.id == id; });
+    g_names.erase(id);
     g_appActions.erase(id);
-    UnpinEverywhere(id);
+    ReconcileMissingTiles();
     RenderAppList();
     Commit();
 }
@@ -3732,6 +4017,7 @@ void UninstallPackage(std::wstring const& id) {
                     }
                     if (ok) {
                         ForgetApp(id);
+                        RequestAppsRefresh(kAskChange);
                     } else {
                         Launch(L"ms-settings:appsfeatures");
                     }
@@ -6360,6 +6646,10 @@ UIElement BuildGroup(int gi) {
     g_groupViews.push_back(std::move(view));
     panel.Children().Append(canvas);
     panel.Children().Append(BuildGapStrip(gi, canvas));
+    // A group left with only missing tiles keeps its place but shows nothing.
+    if (group.tiles.empty()) {
+        panel.Visibility(Visibility::Collapsed);
+    }
     return panel;
 }
 
@@ -8003,9 +8293,14 @@ xc::Panel FindFrameRoot() {
 
 
 // APPS APPLIER
-// Applies apps the worker enumerated: builds icons, then redraws the list and
-// tiles, seeding a layout if there is none yet.
+// Applies apps the worker enumerated: builds new icons and keeps the rest,
+// seeds a layout if there is none yet, hides or shows tiles as their apps
+// went or came back (ReconcileMissingTiles), and redraws the list and tiles.
+// During a drag it leaves them pending, as redrawing would end the drag.
 void ApplyPendingApps() {
+    if (g_dragActive) {
+        return;
+    }
     std::shared_ptr<std::vector<AppEntry>> apps;
     {
         std::lock_guard lock(g_pendingMutex);
@@ -8017,24 +8312,37 @@ void ApplyPendingApps() {
     g_apps = std::move(*apps);
     g_appActions.clear();
     g_names.clear();
+    auto old = std::move(g_icons);
     g_icons.clear();
-    g_bigIcons.clear();
-    g_bigIconsAsked.clear();
+    // Ids whose icon was read again, whose sharper icons are stale too.
+    std::set<std::wstring> reread;
     for (auto& app : g_apps) {
         g_names[app.id] = app.name;
-        if (app.bgra.empty()) {
-            continue;
+        if (!app.bgra.empty()) {
+            g_icons.insert_or_assign(app.id, IconBitmap(app));
+            app.bgra = {};
+            reread.insert(app.id);
+        } else if (auto it = old.find(app.id); it != old.end()) {
+            g_icons.emplace(app.id, it->second);
         }
-        g_icons.emplace(app.id, IconBitmap(app));
-        app.bgra = {};
     }
+    std::erase_if(g_bigIcons, [&](auto const& big) {
+        std::wstring id = big.first.substr(0, big.first.rfind(L'@'));
+        return reread.contains(id) || !g_names.contains(id);
+    });
+    std::erase_if(g_bigIconsAsked, [&](std::wstring const& key) {
+        std::wstring id = key.substr(0, key.rfind(L'@'));
+        return reread.contains(id) || !g_names.contains(id);
+    });
     Log(L"[apps] %zu apps, %zu icons", g_apps.size(), g_icons.size());
     if (g_layout.groups.empty() && !LoadLayout()) {
         SeedLayout();
     }
+    ReconcileMissingTiles();
     RenderAppList();
     RenderTiles();
 }
+
 
 
 // THE INJECTOR
@@ -8062,6 +8370,7 @@ void Inject() {
             child.Visibility(Visibility::Collapsed);
         }
         LoadLayout();
+        ReconcileMissingTiles();
         // With no layout yet, the appearance comes from the settings alone.
         if (!g_layoutLoaded) {
             ReconcileAppearance();
@@ -8160,6 +8469,8 @@ void Inject() {
                     g_hiddenAt ? (long long)(now - g_hiddenAt) : -1LL);
                 deactivatedAt = 0;
                 if (opened) {
+                    // The fallback for app changes no watcher reported.
+                    RequestAppsRefresh(kAskOpen);
                     SettleFlips();
                     EndSlide();
                     // Before the entrance, which animates the columns it finds.
@@ -8461,11 +8772,112 @@ void ApplySettings() {
 // A worker enumerates apps and keeps the UI injected while the mod is loaded.
 
 
+// THE WORKER
+// Runs the worker until the mod unloads: enumerates apps, then every 2s
+// fetches due feeds, reads notifications when notificationPollSeconds has
+// passed and re-injects in case Start rebuilt, and refreshes the app list
+// once a burst of changes WatchApps or RequestAppsRefresh reported is over.
+void RunWorker() {
+    CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
+    // The ids and names last published, which a refresh compares against.
+    std::map<std::wstring, std::wstring> known;
+    for (auto const& app : *apps) known[app.id] = app.name;
+    {
+        std::lock_guard lock(g_pendingMutex);
+        g_pendingApps = apps;
+    }
+    apps = nullptr;
+    AppWatch watch = WatchApps();
+    std::vector<HANDLE> waits{g_workerWake};
+    waits.insert(waits.end(), watch.folders.begin(), watch.folders.end());
+    LiveSnapshot lastLive;
+    std::string lastSignature;
+    ULONGLONG lastPoll = 0, lastPass = 0;
+    // The refresh asked for: its kAsk bits, when the first and the latest ask
+    // came, and when to check again after a change.
+    int asked = 0;
+    ULONGLONG askedFirst = 0, askedLast = 0, recheckAt = 0;
+    while (!g_unloading) {
+        ULONGLONG now = GetTickCount64();
+        if (int ask = g_appsAsked.exchange(0)) {
+            if (!asked) askedFirst = now;
+            asked |= ask;
+            askedLast = now;
+        }
+        if (recheckAt && now >= recheckAt) {
+            recheckAt = 0;
+            if (!asked) askedFirst = askedLast = now;
+            asked |= kAskOpen;
+        }
+        // Start opening needs no quiet; a burst of changes does.
+        ULONGLONG quiet = (asked & kAskChange) ? kAppsQuietMs : 0;
+        bool published = false;
+        if (asked && (now - askedLast >= quiet || now - askedFirst >= kAppsMaxWaitMs)) {
+            if (asked & kAskChange) recheckAt = now + kAppsRecheckMs;
+            asked = 0;
+            // An exception escaping a std::thread would end Start.
+            try {
+                published = RefreshApps(known);
+            } catch (winrt::hresult_error const& e) {
+                Log(L"[apps] refresh failed: %08X", e.code().value);
+            } catch (...) {
+                Log(L"[apps] refresh failed: unknown exception");
+            }
+        }
+        // A new app list is injected at once, not at the next 2s pass.
+        if (published || !lastPass || now - lastPass >= 2000) {
+            lastPass = now;
+            // Timed rather than counted, so a changed interval applies at once.
+            bool pollDue =
+                !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
+            if (pollDue) {
+                lastPoll = now;
+            }
+            // Feeds are checked every pass, so their refresh and a new RSS
+            // tile's first fetch never wait for the notification poll.
+            try {
+                PollLiveData(lastLive, lastSignature, pollDue);
+            } catch (winrt::hresult_error const& e) {
+                Log(L"[live] poll failed: %08X", e.code().value);
+            } catch (std::exception const& e) {
+                Log(L"[live] poll failed: %S", e.what());
+            } catch (...) {
+                Log(L"[live] poll failed: unknown exception");
+            }
+            if (HWND wnd = FindStartWindow()) {
+                RunFromWindowThread(wnd, Inject);
+            }
+        }
+        ULONGLONG t = GetTickCount64();
+        ULONGLONG timeout = 2000 - std::min<ULONGLONG>(2000, t - lastPass);
+        if (asked) timeout = std::min<ULONGLONG>(timeout, 250);
+        if (recheckAt) timeout = std::min<ULONGLONG>(timeout, recheckAt > t ? recheckAt - t : 0);
+        // Pumps messages too, so COM can call into this apartment while it waits.
+        DWORD r = MsgWaitForMultipleObjects((DWORD)waits.size(), waits.data(), FALSE,
+                                            (DWORD)timeout, QS_ALLINPUT);
+        if (r > WAIT_OBJECT_0 && r < WAIT_OBJECT_0 + waits.size()) {
+            FindNextChangeNotification(waits[r - WAIT_OBJECT_0]);
+            RequestAppsRefresh(kAskChange);
+        } else if (r == WAIT_OBJECT_0 + waits.size()) {
+            MSG msg;
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        } else if (r == WAIT_FAILED) {
+            // Without its handles the wait would return at once, every pass.
+            Sleep((DWORD)timeout);
+        }
+    }
+    UnwatchApps(watch);
+    CoUninitialize();
+}
+
+
 // THE MOD INITIALIZER
 // Initializes the mod: pins its DLL, loads the settings, then starts the
-// worker that enumerates apps and, every 2s, fetches due feeds, reads
-// notifications when notificationPollSeconds has passed, and re-injects in
-// case Start rebuilt.
+// worker (RunWorker).
 BOOL Wh_ModInit() {
     // A pinned DLL that Windhawk loads again keeps its globals from the unload.
     g_unloading = false;
@@ -8479,45 +8891,11 @@ BOOL Wh_ModInit() {
                            GET_MODULE_HANDLE_EX_FLAG_PIN,
                        reinterpret_cast<LPCWSTR>(&Wh_ModInit), &self);
     LoadSettings();
-    g_worker = std::thread([] {
-        CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-        auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
-        {
-            std::lock_guard lock(g_pendingMutex);
-            g_pendingApps = apps;
-        }
-        LiveSnapshot lastLive;
-        std::string lastSignature;
-        ULONGLONG lastPoll = 0;
-        while (!g_unloading) {
-            // Timed rather than counted, so a changed interval applies at once.
-            ULONGLONG now = GetTickCount64();
-            bool pollDue =
-                !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
-            if (pollDue) {
-                lastPoll = now;
-            }
-            // Feeds are checked every pass, so their refresh and a new RSS
-            // tile's first fetch never wait for the notification poll.
-            // An exception escaping a std::thread would end Start.
-            try {
-                PollLiveData(lastLive, lastSignature, pollDue);
-            } catch (winrt::hresult_error const& e) {
-                Log(L"[live] poll failed: %08X", e.code().value);
-            } catch (std::exception const& e) {
-                Log(L"[live] poll failed: %S", e.what());
-            } catch (...) {
-                Log(L"[live] poll failed: unknown exception");
-            }
-            if (HWND wnd = FindStartWindow()) {
-                RunFromWindowThread(wnd, Inject);
-            }
-            for (int i = 0; i < 20 && !g_unloading; i++) {
-                Sleep(100);
-            }
-        }
-        CoUninitialize();
-    });
+    if (!g_workerWake) {
+        g_workerWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
+    g_appsAsked = 0;
+    g_worker = std::thread(RunWorker);
     return TRUE;
 }
 
@@ -8527,6 +8905,9 @@ BOOL Wh_ModInit() {
 void Wh_ModUninit() {
     Log(L"[uninit] %s", WH_MOD_VERSION);
     g_unloading = true;
+    if (g_workerWake) {
+        SetEvent(g_workerWake);
+    }
     if (g_worker.joinable()) {
         g_worker.join();
     }
