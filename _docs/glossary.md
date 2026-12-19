@@ -85,7 +85,9 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Live tile source** | Where a tile's live faces come from: tile notifications, notifications (toasts), badge, or RSS feeds, checked per tile in the **Live tile sources** submenu. Faces flip in that order, with the icon face after any toast or added feed. A tile never changed there keeps the default: tile notifications for its size, else toasts, plus the badge; an RSS tile shows its own feed. |
 | **Source status** | What Start holds for each source as the Live tile sources submenu opens, shown beside it whether the source is checked or not: for tile notifications, how many are queued for the tile's size, or "none" ("none for Small" when only other sizes have some); for notifications, how many recent toasts and how long ago the newest arrived; for the badge, its count or glyph name; for a feed, after its title, its item count and how long ago it last fetched successfully, or "failed" or "not fetched yet". |
 | **Custom name** | A name given to a tile, shown in place of the app's or feed's name on every face and in its tooltip. |
-| **Custom icon** | An image file or http(s) URL that replaces a tile's icon, at icon size, on the static face and in every branding row. |
+| **Custom icon** | An image file or http(s) URL that replaces a tile's icon, at the tile's icon size, on the static face and in every branding row. |
+| **Show name** | A per-tile switch in Customize, on by default. Off hides the tile's name on the static face and in the branding row of every live face, leaving any logo there. A Small tile shows no name either way. |
+| **Icon size** | A per-tile choice in Customize for the icon on the static face, app or custom: **Default**; **Large**, 1.5 times Default, lifted clear of the name if they would overlap; or **Fit tile**, scaled to fill the face inside a small margin and above the name while it shows. A custom icon fills that whole area, keeping its shape. |
 | **Jump list** | An app's recent and pinned files, plus app-defined tasks. Shown in the tile menu and as thumbnails *(planned, #28)*. |
 | **Now playing** | The track a music player is playing, as a live tile source *(planned, #30)*. |
 | **Branding** | The small app icon and the app name along the bottom of a live face. The icon is missing today (#23). |
@@ -103,7 +105,7 @@ All are right-click menus, also called context menus.
 
 | Term | Opens on | Holds today |
 | --- | --- | --- |
-| **Tile menu** | a tile | Unpin from Start, Resize, Customize (Rename, Change icon, and a reset for each), More (Turn live tile on/off, Live tile sources) |
+| **Tile menu** | a tile | Unpin from Start, Resize, Customize (Rename, Change icon, and a reset for each; Show name; Icon size), More (Turn live tile on/off, Live tile sources) |
 | **App menu** | an app row | Pin to Start |
 | **Tile area menu** | empty tile area | 1 to 4 columns, Theme, Tile style and Background submenus, Add RSS feed tile |
 | **Account menu** | Account button (left click) | Lock, Sign out |
@@ -137,7 +139,7 @@ All are right-click menus, also called context menus.
 
 | Term | Meaning |
 | --- | --- |
-| **Layout** | The groups, their tiles, the column count, the cells across a group, whether the All apps list shows, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Layout** | The groups, their tiles with each one's customizations, the column count, the cells across a group, whether the All apps list shows, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
 | **Seeding** | Building a first layout when none exists. Today from a fixed list of apps; from Windows' Pinned list *(planned, #11)*. |
 | **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
 | **Mod log** | `%TEMP%\metrology-start-menu.log`. |

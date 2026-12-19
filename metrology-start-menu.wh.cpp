@@ -197,9 +197,12 @@ constexpr wchar_t kIconFont[] = L"Segoe Fluent Icons,Segoe MDL2 Assets";
 constexpr double kRailWidth = 48;
 constexpr double kListWidth = 280;
 constexpr double kStartHeight = 680;
-// The side of every app icon bitmap; tile icons never draw larger (BuildTile),
-// so a Large tile's icon stops growing past a 64px tileSize.
+// The side of every app icon bitmap enumerated; an icon drawn larger is
+// fetched again at a bigger size (AppImage).
 constexpr int kIconPx = 96;
+// Sides an icon is fetched again at, the largest also the cap, so that
+// nearby sizes share one bitmap.
+constexpr int kBigIconPx[] = {128, 192, 256};
 
 // Tile sizes in cells, indexed by Tile::size.
 constexpr int kSpanCols[] = {1, 2, 4, 4};  // Small, Medium, Wide, Large
@@ -226,6 +229,12 @@ struct TileFeed {
     bool on = true;
 };
 
+// Values of Tile::iconSize, indexing the names layout.json and the Icon size
+// submenu use for them.
+enum IconSize { kIconDefault, kIconLarge, kIconFit };
+constexpr wchar_t const* kIconSizeKeys[] = {L"default", L"large", L"fit"};
+constexpr wchar_t const* kIconSizeNames[] = {L"Default", L"Large", L"Fit tile"};
+
 // An id starting with "rss:" is a feed tile; anything else is an AppsFolder id.
 // Row and col are the top-left cell, -1 until ArrangeTiles places the tile.
 struct Tile {
@@ -238,6 +247,8 @@ struct Tile {
     std::wstring image;  // custom icon as a web or file URI, empty for none
     int sources = -1;    // kSource bits, -1 for the default (TileSources)
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
+    bool showName = true;         // the name on its faces (Show name)
+    int iconSize = kIconDefault;  // an IconSize
 };
 
 struct Group {
@@ -361,6 +372,13 @@ bool g_layoutLoaded = false;
 DragState g_drag;
 std::vector<AppEntry> g_apps;
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_icons;
+// Icons fetched again at a kBigIconPx side, keyed "id@side" (BigIconKey); the
+// keys ever queued, so a failed fetch is not retried; and the queue.
+std::map<std::wstring, xm::Imaging::WriteableBitmap> g_bigIcons;
+std::set<std::wstring> g_bigIconsAsked;
+std::vector<std::pair<std::wstring, int>> g_bigIconQueue;
+// Physical pixels per XAML pixel, read when the tiles render.
+double g_iconScale = 1;
 std::map<std::wstring, std::wstring> g_names;
 // Strong, like every reference the mod keeps to an element without event
 // handlers: XAML drops such an element's WinRT wrapper while the element
@@ -445,6 +463,7 @@ DispatcherTimer g_closeTimer{nullptr};
 
 
 void RenderTiles();
+void RedrawTiles();
 void RenderAppList();
 void FitStart();
 void ShowAllApps(bool show);
@@ -771,6 +790,13 @@ void SaveLayout() {
             if (t.sources >= 0) {
                 jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(t.sources));
             }
+            if (!t.showName) {
+                jt.SetNamedValue(L"showName", wj::JsonValue::CreateBooleanValue(false));
+            }
+            if (t.iconSize != kIconDefault) {
+                jt.SetNamedValue(L"iconSize", wj::JsonValue::CreateStringValue(
+                                                  kIconSizeKeys[t.iconSize]));
+            }
             if (!t.feeds.empty()) {
                 wj::JsonArray jfeeds;
                 for (auto const& f : t.feeds) {
@@ -906,6 +932,11 @@ bool LoadLayout() {
             t.image = jt.GetNamedString(L"image", L"");
             int sources = (int)jt.GetNamedNumber(L"sources", -1);
             t.sources = sources < 0 ? -1 : sources & 15;
+            t.showName = jt.GetNamedBoolean(L"showName", true);
+            std::wstring iconSize(jt.GetNamedString(L"iconSize", L""));
+            for (int i = 0; i < (int)std::size(kIconSizeKeys); i++) {
+                if (iconSize == kIconSizeKeys[i]) t.iconSize = i;
+            }
             for (auto const& fv : jt.GetNamedArray(L"feeds", wj::JsonArray())) {
                 auto jf = fv.GetObject();
                 std::wstring url(jf.GetNamedString(L"url", L""));
@@ -985,8 +1016,46 @@ void SeedLayout() {
 // the actions the shell offers on an app.
 
 
+// ICON READER
+// Reads a shell item's icon `px` square into `app`'s premultiplied pixels,
+// returning false when the shell has none; runs off the UI thread.
+bool ReadIcon(IShellItem* item, int px, HDC dc, AppEntry& app) {
+    winrt::com_ptr<IShellItemImageFactory> factory;
+    HBITMAP hbm = nullptr;
+    if (FAILED(item->QueryInterface(IID_PPV_ARGS(factory.put()))) ||
+        FAILED(factory->GetImage({px, px}, SIIGBF_ICONONLY, &hbm))) {
+        return false;
+    }
+    BITMAP bm{};
+    GetObjectW(hbm, sizeof(bm), &bm);
+    BITMAPINFO bi{};
+    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), bm.bmWidth,
+                    -bm.bmHeight, 1, 32, BI_RGB};
+    app.w = bm.bmWidth;
+    app.h = bm.bmHeight;
+    app.bgra.resize((size_t)app.w * app.h * 4);
+    GetDIBits(dc, hbm, 0, app.h, app.bgra.data(), &bi, DIB_RGB_COLORS);
+    DeleteObject(hbm);
+
+    // XAML wants premultiplied alpha; an icon with no alpha at all
+    // is opaque rather than invisible.
+    bool hasAlpha = false;
+    for (size_t i = 3; i < app.bgra.size(); i += 4) {
+        hasAlpha |= app.bgra[i] != 0;
+    }
+    for (size_t i = 0; i < app.bgra.size(); i += 4) {
+        uint8_t a = hasAlpha ? app.bgra[i + 3] : 255;
+        for (int c = 0; c < 3; c++) {
+            app.bgra[i + c] = (uint8_t)(app.bgra[i + c] * a / 255);
+        }
+        app.bgra[i + 3] = a;
+    }
+    return true;
+}
+
+
 // APP ENUMERATOR
-// Enumerates every app in shell:AppsFolder with its name, id and a 48px
+// Enumerates every app in shell:AppsFolder with its name, id and a kIconPx
 // icon, sorted by name; runs on the worker thread.
 std::vector<AppEntry> EnumerateApps() {
     std::vector<AppEntry> apps;
@@ -1016,35 +1085,7 @@ std::vector<AppEntry> EnumerateApps() {
             app.id = str;
             CoTaskMemFree(str);
         }
-        HBITMAP hbm = nullptr;
-        if (auto factory = item.try_as<IShellItemImageFactory>();
-            factory && SUCCEEDED(factory->GetImage({kIconPx, kIconPx},
-                                                   SIIGBF_ICONONLY, &hbm))) {
-            BITMAP bm{};
-            GetObjectW(hbm, sizeof(bm), &bm);
-            BITMAPINFO bi{};
-            bi.bmiHeader = {sizeof(BITMAPINFOHEADER), bm.bmWidth,
-                            -bm.bmHeight, 1, 32, BI_RGB};
-            app.w = bm.bmWidth;
-            app.h = bm.bmHeight;
-            app.bgra.resize((size_t)app.w * app.h * 4);
-            GetDIBits(dc, hbm, 0, app.h, app.bgra.data(), &bi, DIB_RGB_COLORS);
-            DeleteObject(hbm);
-
-            // XAML wants premultiplied alpha; an icon with no alpha at all
-            // is opaque rather than invisible.
-            bool hasAlpha = false;
-            for (size_t i = 3; i < app.bgra.size(); i += 4) {
-                hasAlpha |= app.bgra[i] != 0;
-            }
-            for (size_t i = 0; i < app.bgra.size(); i += 4) {
-                uint8_t a = hasAlpha ? app.bgra[i + 3] : 255;
-                for (int c = 0; c < 3; c++) {
-                    app.bgra[i + c] = (uint8_t)(app.bgra[i + c] * a / 255);
-                }
-                app.bgra[i + 3] = a;
-            }
-        }
+        ReadIcon(item.get(), kIconPx, dc, app);
         if (!app.name.empty() && !app.id.empty()) {
             apps.push_back(std::move(app));
         }
@@ -2266,14 +2307,121 @@ xc::FontIcon Glyph(wchar_t const* glyph, double size = 16) {
 }
 
 
+// ICON BITMAP MAKER
+// Makes a bitmap from the pixels ReadIcon read into `app`.
+xm::Imaging::WriteableBitmap IconBitmap(AppEntry const& app) {
+    xm::Imaging::WriteableBitmap bmp(app.w, app.h);
+    memcpy(bmp.PixelBuffer().data(), app.bgra.data(), app.bgra.size());
+    bmp.Invalidate();
+    return bmp;
+}
+
+
+// BIG ICON KEY BUILDER
+// Builds the g_bigIcons key of app `id`'s icon fetched `px` square.
+std::wstring BigIconKey(std::wstring const& id, int px) {
+    return id + L"@" + std::to_wstring(px);
+}
+
+
+// BIG ICON FETCHER
+// Fetches every queued big icon on a thread of its own, then adds them to
+// g_bigIcons on the UI thread and redraws the tiles that wanted them.
+void FetchBigIcons() {
+    auto dispatcher = g_dispatcher;
+    if (g_unloading || !dispatcher || g_bigIconQueue.empty()) {
+        return;
+    }
+    auto queue = std::move(g_bigIconQueue);
+    g_bigIconQueue.clear();
+    std::thread([queue, dispatcher]() mutable {
+        // An exception escaping a std::thread would end Start.
+        try {
+            HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+            // Uninitializes last, after every WinRT call and release below.
+            struct ComScope {
+                bool on;
+                ~ComScope() {
+                    if (on) CoUninitialize();
+                }
+            } com{SUCCEEDED(init)};
+            // Moved to a local so it is released inside the apartment.
+            auto disp = std::move(dispatcher);
+            auto icons = std::make_shared<std::vector<AppEntry>>();
+            HDC dc = GetDC(nullptr);
+            for (auto const& [id, px] : queue) {
+                if (g_unloading) break;
+                winrt::com_ptr<IShellItem> item;
+                AppEntry icon;
+                icon.id = BigIconKey(id, px);
+                if (SUCCEEDED(SHCreateItemFromParsingName(
+                        (L"shell:AppsFolder\\" + id).c_str(), nullptr,
+                        IID_PPV_ARGS(item.put()))) &&
+                    ReadIcon(item.get(), px, dc, icon)) {
+                    icons->push_back(std::move(icon));
+                } else {
+                    Log(L"[apps] no %dpx icon for %s", px, id.c_str());
+                }
+            }
+            ReleaseDC(nullptr, dc);
+            if (g_unloading) {
+                return;
+            }
+            disp.RunAsync(wui::Core::CoreDispatcherPriority::Low, [icons] {
+                if (g_unloading || !g_injected) {
+                    return;
+                }
+                for (auto const& icon : *icons) {
+                    g_bigIcons.insert_or_assign(icon.id, IconBitmap(icon));
+                }
+                Log(L"[apps] fetched %zu big icons", icons->size());
+                if (!icons->empty()) {
+                    RedrawTiles();
+                }
+            });
+        } catch (...) {
+            if (!g_unloading) {
+                Log(L"[apps] big icon thread threw");
+            }
+        }
+    }).detach();
+}
+
+
 // APP IMAGE MAKER
 // Makes an Image showing the app's icon, empty until icons have loaded.
-xc::Image AppImage(std::wstring const& id, double size) {
+// Past kIconPx physical pixels, with `sharpen`, it shows the icon stretched
+// while a sharper one is fetched once (FetchBigIcons) for the tiles' redraw.
+xc::Image AppImage(std::wstring const& id, double size, bool sharpen = false) {
     xc::Image img;
     img.Width(size);
     img.Height(size);
-    if (auto it = g_icons.find(id); it != g_icons.end()) {
-        img.Source(it->second);
+    auto it = g_icons.find(id);
+    if (it == g_icons.end()) {
+        return img;
+    }
+    img.Source(it->second);
+    int need = (int)std::ceil(size * g_iconScale);
+    if (!sharpen || need <= kIconPx) {
+        return img;
+    }
+    int px = kBigIconPx[std::size(kBigIconPx) - 1];
+    for (int side : kBigIconPx) {
+        if (side >= need) {
+            px = side;
+            break;
+        }
+    }
+    std::wstring key = BigIconKey(id, px);
+    if (auto big = g_bigIcons.find(key); big != g_bigIcons.end()) {
+        img.Source(big->second);
+    } else if (g_bigIconsAsked.insert(key).second) {
+        // Fetched once the render that asked has finished, all in one batch.
+        if (g_bigIconQueue.empty() && g_dispatcher) {
+            g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low,
+                                  [] { FetchBigIcons(); });
+        }
+        g_bigIconQueue.emplace_back(id, px);
     }
     return img;
 }
@@ -3520,6 +3668,7 @@ struct TileChrome : std::enable_shared_from_this<TileChrome> {
     std::wstring image;  // Tile::image, the custom icon
     int size = 1;
     bool live = false;
+    bool showName = true;  // Tile::showName, which AddBranding obeys
     bool badgeOn = true;  // the Badge source is on
     winrt::weak_ref<xc::Grid> root;
     winrt::weak_ref<FrameworkElement> shown;  // the face on screen (MatchBadge)
@@ -3798,12 +3947,14 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 
 
 // LOGO OVERLAYER
-// Overlays `appLogo`, `size` square, with a notification's logo or a custom
-// icon from web or file URI `src` once it loads, cropped to fill (to a circle
-// when `circle`) or fitted whole when `fit`; else returns `appLogo` alone.
+// Overlays `appLogo` with a notification's logo or a custom icon from web or
+// file URI `src` once it loads, `size` wide and `height` (0 for `size`) tall,
+// cropped to fill (to a circle when `circle`) or fitted whole when `fit`;
+// else returns `appLogo` alone.
 FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
                              std::wstring const& src, bool circle,
-                             double size = kBrandLogo, bool fit = false) {
+                             double size = kBrandLogo, bool fit = false,
+                             double height = 0) {
     if (!(src.starts_with(L"http") || src.starts_with(L"file:"))) {
         return appLogo;
     }
@@ -3821,7 +3972,7 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
         // A Border, since its CornerRadius crops the brush and Clip cannot.
         xc::Border image;
         image.Width(size);
-        image.Height(size);
+        image.Height(height > 0 ? height : size);
         image.CornerRadius(
             CornerRadiusHelper::FromUniformRadius(circle ? size / 2 : 0));
         image.Background(brush);
@@ -3849,8 +4000,10 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
 
 // TILE ICON MAKER
 // Makes a tile's icon `size` square, the app's icon or an RSS tile's feed
-// glyph at `glyphSize`, overlaid by the tile's custom icon once that loads.
-FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize) {
+// glyph at `glyphSize`, overlaid by the tile's custom icon once that loads,
+// fitted to `boxW` by `boxH` when given (Fit tile), else to `size` square.
+FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize,
+                          double boxW = 0, double boxH = 0) {
     FrameworkElement icon{nullptr};
     if (chrome.id.starts_with(L"rss:")) {
         xc::Grid box;
@@ -3862,19 +4015,21 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
         box.Children().Append(g);
         icon = box;
     } else {
-        // Past its bitmap's size, an icon would only go soft.
-        icon = AppImage(chrome.id, std::min(size, (double)kIconPx));
+        icon = AppImage(chrome.id, size, true);
     }
-    return OverlayLogo(icon, chrome.image, false, size, true);
+    return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH)
+                    : OverlayLogo(icon, chrome.image, false, size, true);
 }
 
 
 // BRANDING ADDER
 // Adds a branding row, the name then the small TileIcon at the bottom right
 // (left of any badge), to `face` on Medium and larger tiles, registered with
-// `chrome`; `logoSrc` overlays that icon (OverlayLogo).
+// `chrome`; `logoSrc` overlays that icon (OverlayLogo). The name is left out
+// while the tile's Show name is off.
 void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
                  std::wstring const& logoSrc = {}, bool logoCircle = false) {
+    name = name && chrome.showName;
     if (chrome.size == 0 || (!name && !logo)) {
         return;
     }
@@ -4020,7 +4175,9 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
             }
             auto face = FaceFrame(b.background, b.overlay, chrome,
                                   b.brandName, b.brandLogo);
-            bool hasRow = branded && (b.brandName || b.brandLogo);
+            // As AddBranding decides it, so a hidden name leaves no gap.
+            bool hasRow = branded &&
+                          ((b.brandName && chrome.showName) || b.brandLogo);
             auto stack = ContentStack(hasRow);
             // With no branding row, only a badge in that strip needs room.
             if (branded && !hasRow) {
@@ -4895,7 +5052,8 @@ void DropRepeatFeeds(Tile& t) {
 
 // CUSTOMIZE MENU BUILDER
 // Builds the tile menu's Customize submenu: rename the tile or change its
-// icon in a dialog, where blank text resets, and reset either once set.
+// icon in a dialog, where blank text resets, reset either once set, and the
+// Show name and Icon size choices.
 xc::MenuFlyoutSubItem BuildCustomizeMenu(int gi, int ti, Tile const& tile) {
     std::wstring id = tile.id;
     xc::MenuFlyoutSubItem sub;
@@ -4958,6 +5116,28 @@ xc::MenuFlyoutSubItem BuildCustomizeMenu(int gi, int ti, Tile const& tile) {
     if (!tile.image.empty()) {
         sub.Items().Append(MenuItem(L"Reset icon", resetIcon, L"\uE7A7"));
     }
+    sub.Items().Append(xc::MenuFlyoutSeparator());
+    xc::ToggleMenuFlyoutItem showName;
+    showName.Text(L"Show name");
+    showName.IsChecked(tile.showName);
+    showName.Click([gi, ti, id](auto&&, auto&&) {
+        EditTile(gi, ti, id, [](Tile& t) { t.showName = !t.showName; });
+    });
+    sub.Items().Append(showName);
+    xc::MenuFlyoutSubItem iconSize;
+    iconSize.Text(L"Icon size");
+    for (int v = 0; v < (int)std::size(kIconSizeNames); v++) {
+        xc::ToggleMenuFlyoutItem item;
+        item.Text(kIconSizeNames[v]);
+        item.IsChecked(tile.iconSize == v);
+        item.Click([gi, ti, id, v, was = tile.iconSize](auto&&, auto&&) {
+            if (v != was) {
+                EditTile(gi, ti, id, [v](Tile& t) { t.iconSize = v; });
+            }
+        });
+        iconSize.Items().Append(item);
+    }
+    sub.Items().Append(iconSize);
     return sub;
 }
 
@@ -5185,6 +5365,7 @@ xc::Grid BuildTile(int gi, int ti) {
     chrome->image = tile.image;
     chrome->size = tile.size;
     chrome->live = tile.live;
+    chrome->showName = tile.showName;
     chrome->badgeOn = TileSources(tile) & kSourceBadge;
     chrome->root = winrt::make_weak(t);
     g_chromes.push_back(chrome);
@@ -5192,10 +5373,26 @@ xc::Grid BuildTile(int gi, int ti) {
     // The plain icon face: the static face, and a live tile's last face after
     // any toast or added feed (BuildLiveFaces).
     xc::Grid iconFace;
-    // Sized for a 48px Small tile, and scaled with the tileSize setting.
-    double iconSize = (tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40) *
-                      g_grid.small / 48;
-    auto icon = TileIcon(*chrome, iconSize, iconSize * 0.8);
+    double scale = g_grid.small / 48;
+    // The strip AddBranding keeps for the name, which a Small tile never shows.
+    double nameRoom = tile.showName && tile.size != 0 ? kBrandRoom : 0;
+    FrameworkElement icon{nullptr};
+    if (tile.iconSize == kIconFit) {
+        double m = (tile.size == 0 ? 4 : 8) * scale;
+        double boxW = w - 2 * m;
+        double boxH = h - m - std::max(m, nameRoom);
+        double side = std::min(boxW, boxH);
+        icon = TileIcon(*chrome, side, side * 0.8, boxW, boxH);
+        icon.Margin(ThicknessHelper::FromLengths(m, m, m, std::max(m, nameRoom)));
+    } else {
+        // Sized for a 48px Small tile, and scaled with the tileSize setting.
+        double side = (tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40) * scale *
+                      (tile.iconSize == kIconLarge ? 1.5 : 1);
+        icon = TileIcon(*chrome, side, side * 0.8);
+        // Centered on the tile, but lifted clear of the name strip if needed.
+        double lift = std::max(0.0, (h + side) / 2 - (h - nameRoom));
+        icon.Margin(ThicknessHelper::FromLengths(0, 0, 0, 2 * lift));
+    }
     icon.HorizontalAlignment(HorizontalAlignment::Center);
     icon.VerticalAlignment(VerticalAlignment::Center);
     iconFace.Children().Append(icon);
@@ -5673,6 +5870,9 @@ void RenderTiles() {
     DetachTileCallbacks();
     g_chromes.clear();
     g_toastsRendered = g_settings.toasts;
+    HWND wnd = FindStartWindow();
+    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
+    g_iconScale = (dpi ? dpi : GetDpiForSystem()) / 96.0;
     g_newGroupZones.clear();
     g_groupViews.clear();
     g_previewGroup = -1;
@@ -7105,15 +7305,14 @@ void ApplyPendingApps() {
     g_appActions.clear();
     g_names.clear();
     g_icons.clear();
+    g_bigIcons.clear();
+    g_bigIconsAsked.clear();
     for (auto& app : g_apps) {
         g_names[app.id] = app.name;
         if (app.bgra.empty()) {
             continue;
         }
-        xm::Imaging::WriteableBitmap bmp(app.w, app.h);
-        memcpy(bmp.PixelBuffer().data(), app.bgra.data(), app.bgra.size());
-        bmp.Invalidate();
-        g_icons.emplace(app.id, bmp);
+        g_icons.emplace(app.id, IconBitmap(app));
         app.bgra = {};
     }
     Log(L"[apps] %zu apps, %zu icons", g_apps.size(), g_icons.size());
@@ -7339,6 +7538,9 @@ void Remove() {
     g_frameRoot = nullptr;
     g_letterHeaders.clear();
     g_icons.clear();
+    g_bigIcons.clear();
+    g_bigIconsAsked.clear();
+    g_bigIconQueue.clear();
     g_tileShadows[0] = g_tileShadows[1] = nullptr;
     g_root = nullptr;
     g_dragSource = nullptr;
