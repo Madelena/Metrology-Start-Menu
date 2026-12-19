@@ -3264,10 +3264,8 @@ void EndSlide() {
 
 
 // SLIDE STEPPER
-// Steps a running slide to where Windows' decelerate easing puts it this
-// frame, and ends it once its time is up.
-// CompositionTarget::Rendering calls it before each frame's layout, which is
-// what keeps the backdrop and frame clips in step with the width.
+// Steps a running slide to its exponential ease-out position for this frame,
+// and ends it once its time is up.
 void StepSlide() {
     if (!g_root) {
         EndSlide();
@@ -3314,6 +3312,8 @@ void SlideAllApps() {
         g_appColumn.Visibility(Visibility::Visible);
     }
     if (!g_slideToken) {
+        // Rendering runs before each frame's layout, so the backdrop and frame
+        // clips resize in the same frame as the list.
         g_slideToken = xm::CompositionTarget::Rendering(
             [](auto&&, auto&&) { StepSlide(); });
     }
