@@ -3106,7 +3106,8 @@ struct TileReveal {
     wc::SpriteVisual surface{nullptr};
     wc::CompositionRadialGradientBrush surfaceLight{nullptr};
     wc::CompositionRadialGradientBrush borderLight{nullptr};
-    bool reached = false;  // in reach at the last move; the next updates it
+    // In reach at the last move, so the next move still aims it as it leaves.
+    bool reached = false;
 };
 // One per tile, rebuilt with the tiles and cleared by ForgetReveal.
 std::vector<TileReveal> g_reveals;
@@ -3120,6 +3121,11 @@ bool g_revealLit = false;
 // Pointer moves seen on the tile area, which tell LeaveReveal's deferred
 // check that the pointer came back.
 uint32_t g_revealMoves = 0;
+// The pointer's last position over the tile area in window coordinates, kept
+// across rebuilds for RelightReveal and cleared by DimReveal.
+std::optional<wf::Point> g_revealPointer;
+// RelightReveal's one-shot wait for the rebuilt tiles' first layout.
+FrameworkElement::LayoutUpdated_revoker g_revealRelight;
 
 
 // SCALAR FADER
@@ -3158,9 +3164,11 @@ void AddReveal(xc::Grid const& tile, int gi, Tile const& t) {
         float w = (float)(kSpanCols[t.size] * g_grid.cell - g_grid.gap);
         float h = (float)(kSpanRows[t.size] * g_grid.cell - g_grid.gap);
         float reach = kRevealReach * (float)(g_grid.small / 48);
-        // White in the dark theme, black in the light one, as Windows 10 lit.
+        // White on a dark tile, black on a light one, as Windows 10 lit: a
+        // Metro tile is dark in both themes (BuildTile), a Fluent one follows.
+        bool white = g_dark || !fluent;
+        uint8_t c = white ? 0xFF : 0;
         auto gradient = [&](uint8_t inner, uint8_t outer) {
-            uint8_t c = g_dark ? 0xFF : 0;
             auto brush = compositor.CreateRadialGradientBrush();
             brush.MappingMode(wc::CompositionMappingMode::Absolute);
             brush.EllipseRadius({reach, reach});
@@ -3176,7 +3184,7 @@ void AddReveal(xc::Grid const& tile, int gi, Tile const& t) {
         r.rect = {(float)(t.col * g_grid.cell + g_grid.gap / 2),
                   (float)(t.row * g_grid.cell + g_grid.gap / 2), w, h};
         // The outer stop lights the whole tile a little past the spot.
-        r.surfaceLight = g_dark ? gradient(0x40, 0x1A) : gradient(0x26, 0x0F);
+        r.surfaceLight = white ? gradient(0x40, 0x1A) : gradient(0x26, 0x0F);
         r.surface = compositor.CreateSpriteVisual();
         r.surface.Size({w, h});
         r.surface.Brush(r.surfaceLight);
@@ -3193,7 +3201,7 @@ void AddReveal(xc::Grid const& tile, int gi, Tile const& t) {
         edge.Size({w - stroke, h - stroke});
         float radius = fluent ? kTileRadius - stroke / 2 : 0;
         edge.CornerRadius({radius, radius});
-        r.borderLight = g_dark ? gradient(0x8C, 0) : gradient(0x59, 0);
+        r.borderLight = white ? gradient(0x8C, 0) : gradient(0x59, 0);
         auto shape = compositor.CreateSpriteShape(edge);
         shape.StrokeBrush(r.borderLight);
         shape.StrokeThickness(stroke);
@@ -3211,6 +3219,8 @@ void AddReveal(xc::Grid const& tile, int gi, Tile const& t) {
         xc::Grid layer;
         layer.IsHitTestVisible(false);
         Hosting::ElementCompositionPreview::SetElementChildVisual(layer, lights);
+        // Above children appended later too, like SetBadge's new badge.
+        xc::Canvas::SetZIndex(layer, 1);
         tile.Children().Append(layer);
         g_reveals.push_back(std::move(r));
     } catch (winrt::hresult_error const& e) {
@@ -3256,6 +3266,7 @@ void PressReveal(bool pressed) {
 // Dims every Reveal light until the pointer next moves over the tile area,
 // fading them unless `animate` is false.
 void DimReveal(bool animate) {
+    g_revealPointer.reset();
     if (!g_revealLevel) {
         return;
     }
@@ -3274,12 +3285,11 @@ void DimReveal(bool animate) {
 }
 
 
-// REVEAL TRACKER
-// Tracks the pointer over the tile area: moves the lights of the tiles within
-// reach, and of those just left behind, lights the hovered tile's surface,
-// and brings the border lights up after DimReveal.
-void TrackReveal(xi::PointerRoutedEventArgs const& e) {
-    g_revealMoves++;
+// REVEAL AIMER
+// Aims the lights at a pointer position in window coordinates: moves those of
+// the tiles within reach, and of those just left behind, lights the hovered
+// tile's surface, and brings the border lights up after DimReveal.
+void AimReveal(wf::Point window) {
     if (g_unloading || g_dragActive || g_reveals.empty() || !g_revealLevel) {
         return;
     }
@@ -3299,7 +3309,15 @@ void TrackReveal(xi::PointerRoutedEventArgs const& e) {
             if (!canvas) {
                 continue;
             }
-            p = e.GetCurrentPoint(canvas).Position();
+            try {
+                auto toCanvas = canvas.TransformToVisual(nullptr).Inverse();
+                if (!toCanvas) {
+                    continue;
+                }
+                p = toCanvas.TransformPoint(window);
+            } catch (winrt::hresult_error const&) {
+                continue;
+            }
         }
         float right = r.rect.X + r.rect.Width, bottom = r.rect.Y + r.rect.Height;
         float dx = std::max({r.rect.X - p->X, 0.0f, p->X - right});
@@ -3321,6 +3339,38 @@ void TrackReveal(xi::PointerRoutedEventArgs const& e) {
         g_revealLit = true;
         FadeScalar(g_revealLevel, L"Level", 1, 150);
     }
+}
+
+
+// REVEAL TRACKER
+// Tracks a pointer move over the tile area, aiming the lights at it and
+// keeping it for RelightReveal.
+void TrackReveal(xi::PointerRoutedEventArgs const& e) {
+    g_revealMoves++;
+    // Not kept during a drag, so the drop's rebuild stays dark (DimReveal).
+    if (g_unloading || g_dragActive) {
+        return;
+    }
+    g_revealPointer = e.GetCurrentPoint(nullptr).Position();
+    AimReveal(*g_revealPointer);
+}
+
+
+// REVEAL RELIGHTER
+// Relights tiles RenderTiles just rebuilt under a resting pointer, once their
+// first layout places them, so a live redraw does not leave them dark.
+void RelightReveal() {
+    if (!g_revealPointer || g_dragActive || !g_tileColumns) {
+        g_revealRelight.revoke();
+        return;
+    }
+    g_revealRelight = g_tileColumns.LayoutUpdated(
+        winrt::auto_revoke, [](auto&&, auto&&) {
+            g_revealRelight.revoke();
+            if (!g_unloading && g_injected && g_revealPointer) {
+                AimReveal(*g_revealPointer);
+            }
+        });
 }
 
 
@@ -3346,7 +3396,9 @@ void LeaveReveal() {
 // tiles and the scroll viewer mark handled.
 void WatchReveal(UIElement const& area) {
     using Handler = void (*)(xi::PointerRoutedEventArgs const&);
+    // Adds a handler that also sees events tiles and the scroll viewer handled.
     auto watch = [&](RoutedEvent const& event, Handler handler) {
+        // Drops events raised after the mod began unloading.
         auto relay = [handler](auto&&, xi::PointerRoutedEventArgs const& e) {
             if (!g_unloading) handler(e);
         };
@@ -3368,8 +3420,9 @@ void WatchReveal(UIElement const& area) {
 
 // REVEAL FORGETTER
 // Forgets every tile's lights, for RenderTiles and Remove, which replace or
-// drop the tiles they are on.
+// drop the tiles they are on, but keeps the pointer for RelightReveal.
 void ForgetReveal() {
+    g_revealRelight.revoke();
     g_reveals.clear();
     g_revealLevel = nullptr;
     g_revealHover = -1;
@@ -6356,6 +6409,7 @@ void RenderTiles() {
         }
     }
     FitStart();
+    RelightReveal();
 }
 
 
