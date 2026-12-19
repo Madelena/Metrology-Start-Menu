@@ -10,11 +10,28 @@
 // @compilerOptions -lole32 -loleaut32 -lruntimeobject -lshell32 -luuid -lgdi32 -lpowrprof -luser32 -lshlwapi -lwinhttp -ldwmapi
 // ==/WindhawkMod==
 
+// ==WindhawkModReadme==
+/*
+# Metrology Start Menu
+
+A Windows 10 style Start menu for Windows 11: tile groups in columns, four
+tile sizes, drag and drop, live tiles and RSS tiles.
+
+- The All apps list is shown or hidden with the hamburger button at the top
+  left of Start. When it is hidden, Start narrows and the tiles take its
+  place.
+- Tile sizes, live tiles, group columns and RSS tiles are changed from the
+  right-click menus in Start.
+- Group columns, the refresh, poll and flip intervals, recent toasts and the
+  entrance animation are also on this mod's Settings tab.
+*/
+// ==/WindhawkModReadme==
+
 // ==WindhawkModSettings==
 /*
 - columnCount: 2
   $name: Group columns
-  $description: Number of group columns in the tile area, 1 to 4. A choice made in the tile area menu holds until this value next changes.
+  $description: Number of group columns in the tile area, 1 to 4. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start.
   #! $min: 1
   #! $max: 4
 - feedRefreshMinutes: 15
@@ -164,6 +181,7 @@ struct Group {
 struct Layout {
     int columns = 2;
     int columnsSetting = 0;  // columnCount last seen; see ReconcileColumns
+    bool allApps = true;     // All apps list shown; see ShowAllApps
     std::vector<Group> groups;
 };
 
@@ -229,6 +247,9 @@ wui::ViewManagement::UISettings g_uiSettings{nullptr};
 winrt::event_token g_colorToken{};
 winrt::event_token g_activatedToken{};
 xc::Grid g_root{nullptr};
+// The search box and list together, collapsed when the list is hidden.
+FrameworkElement g_appColumn{nullptr};
+xc::Button g_hamburger{nullptr};
 xc::StackPanel g_appList{nullptr};
 xc::ScrollViewer g_appScroll{nullptr};
 xc::Grid g_jumpOverlay{nullptr};
@@ -247,6 +268,8 @@ DispatcherTimer g_closeTimer{nullptr};
 
 void RenderTiles();
 void RenderAppList();
+void FitStart();
+void ShowAllApps(bool show);
 void UpdateBadges();
 HWND FindStartWindow();
 std::wstring DescribeForeground();
@@ -465,6 +488,8 @@ void SaveLayout() {
                        wj::JsonValue::CreateNumberValue(g_layout.columns));
     root.SetNamedValue(L"columnsSetting",
                        wj::JsonValue::CreateNumberValue(g_layout.columnsSetting));
+    root.SetNamedValue(L"allApps",
+                       wj::JsonValue::CreateBooleanValue(g_layout.allApps));
     wj::JsonArray jgroups;
     for (auto const& g : groups) {
         wj::JsonObject jg;
@@ -540,6 +565,7 @@ bool LoadLayout() {
     layout.columns = std::clamp(
         (int)root.GetNamedNumber(L"columns", 2), 1, 4);
     layout.columnsSetting = (int)root.GetNamedNumber(L"columnsSetting", 0);
+    layout.allApps = root.GetNamedBoolean(L"allApps", true);
     bool unplaced = false;
     for (auto const& gv : root.GetNamedArray(L"groups", wj::JsonArray())) {
         auto jg = gv.GetObject();
@@ -595,7 +621,10 @@ void SeedLayout() {
     for (size_t i = 0; g.tiles.size() < 6 && i < g_apps.size(); i++) {
         g.tiles.push_back({g_apps[i].id, 1, true});
     }
+    // Keeps a hamburger click made before the first layout existed.
+    bool allApps = g_layout.allApps;
     g_layout = Layout{};
+    g_layout.allApps = allApps;
     g_layout.columns = g_layout.columnsSetting = g_settings.columns;
     g_layout.groups.push_back(std::move(g));
     g_layoutLoaded = true;
@@ -2360,7 +2389,8 @@ void EnableDrag(UIElement const& el) {
 // =============================================================================
 // LEFT RAIL
 // =============================================================================
-// The narrow column of user, folder, settings and power buttons.
+// The narrow column of buttons: the hamburger button at the top, and the
+// account, folder, settings and power buttons docked to the bottom.
 
 
 // RAIL BUTTON BUILDER
@@ -2400,10 +2430,19 @@ xc::MenuFlyoutItem MenuItem(wchar_t const* text, std::function<void()> onClick,
 
 
 // THE RAIL BUILDER
-// Builds the rail, with its buttons docked to the bottom as in Windows 10.
+// Builds the rail: the hamburger button on top, the rest docked to the bottom
+// as in Windows 10.
 UIElement BuildRail() {
+    xc::Grid frame;
+    // FitStart sets the tooltip, which names what a click will do.
+    g_hamburger = RailButton(L"\uE700", L"",
+                             [] { ShowAllApps(!g_layout.allApps); });
+    g_hamburger.VerticalAlignment(VerticalAlignment::Top);
+    frame.Children().Append(g_hamburger);
+
     xc::StackPanel rail;
     rail.VerticalAlignment(VerticalAlignment::Bottom);
+    frame.Children().Append(rail);
 
     xc::MenuFlyout user;
     user.Items().Append(MenuItem(L"Lock", [] { LockWorkStation(); }));
@@ -2425,7 +2464,7 @@ UIElement BuildRail() {
                    [] { Launch(L"shell:My Pictures"); }));
     add(RailButton(L"", L"Settings", [] { Launch(L"ms-settings:"); }));
     add(RailButton(L"", L"Power", nullptr, power));
-    return rail;
+    return frame;
 }
 
 
@@ -2786,7 +2825,52 @@ UIElement BuildAppColumn() {
     g_jumpOverlay = BuildJumpOverlay();
     xc::Grid::SetRow(g_jumpOverlay, 1);
     col.Children().Append(g_jumpOverlay);
+    g_appColumn = col;
     return col;
+}
+
+
+// START FITTER
+// Fits Start to the layout: shows or hides the All apps list column as
+// g_layout.allApps says, and sets Start's width to the rail, that column and
+// the group columns.
+void FitStart() {
+    // Inject builds the root's columns before anything calls this.
+    if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
+        return;
+    }
+    bool shown = g_layout.allApps;
+    // Zero rather than Auto, so the column cannot grow back to fit anything.
+    g_root.ColumnDefinitions().GetAt(1).Width(
+        GridLengthHelper::FromPixels(shown ? kListWidth : 0));
+    if (g_appColumn) {
+        g_appColumn.Visibility(shown ? Visibility::Visible
+                                     : Visibility::Collapsed);
+    }
+    if (g_hamburger) {
+        xc::ToolTipService::SetToolTip(
+            g_hamburger,
+            winrt::box_value(shown ? L"Hide all apps" : L"Show all apps"));
+    }
+    g_root.Width(kRailWidth + (shown ? kListWidth : 0) + 24 +
+                 g_layout.columns * (kGroupWidth + 32));
+}
+
+
+// ALL APPS SHOWER
+// Shows or hides the All apps list as `show` says and saves the choice in the
+// layout; the hamburger button calls it, and so will Start settings (#7).
+void ShowAllApps(bool show) {
+    if (g_layout.allApps == show) {
+        return;
+    }
+    g_layout.allApps = show;
+    Log(L"[apps] All apps list %s", show ? L"shown" : L"hidden");
+    // Before a layout exists, SeedLayout carries the choice into the first save.
+    if (g_layoutLoaded) {
+        SaveLayout();
+    }
+    FitStart();
 }
 
 
@@ -4413,7 +4497,7 @@ UIElement BuildNewGroupZone(int column) {
 
 
 // THE TILE RENDERER
-// Renders every group into its column, then sizes Start to fit the columns.
+// Renders every group into its column, then fits Start to them (FitStart).
 void RenderTiles() {
     if (!g_tileColumns) {
         return;
@@ -4460,10 +4544,7 @@ void RenderTiles() {
         int c = std::clamp(g_layout.groups[gi].column, 0, cols - 1);
         columns[c].Children().Append(BuildGroup(gi));
     }
-    if (g_root) {
-        g_root.Width(kRailWidth + kListWidth + 24 +
-                     cols * (kGroupWidth + 32));
-    }
+    FitStart();
 }
 
 
@@ -5072,6 +5153,8 @@ void Remove() {
     g_feedBar = nullptr;
     g_dragSource = nullptr;
     g_tintLayer = nullptr;
+    g_appColumn = nullptr;
+    g_hamburger = nullptr;
     g_appList = nullptr;
     g_appScroll = nullptr;
     g_jumpOverlay = nullptr;

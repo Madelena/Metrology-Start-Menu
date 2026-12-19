@@ -31,12 +31,12 @@ The narrow column of buttons on Start's far left.
 | **Folder buttons** | Documents and Pictures today. Later the folders chosen in Windows' Start settings *(planned, #7)*. |
 | **Settings button** | Opens Windows Settings. |
 | **Power button** | Opens the power menu: Sleep, Shut down, Restart. |
-| **Hamburger button** | Top of the rail. It shows and hides the All apps list *(planned, #10)*. |
+| **Hamburger button** | Top of the rail. It shows and hides the All apps list. Its tooltip says which a click will do. |
 
 
 ## All apps list
 
-The scrolling, alphabetical list of every installed app, between the rail and the tile area.
+The scrolling, alphabetical list of every installed app, between the rail and the tile area. The hamburger button hides it, together with its search box; Start then narrows by the list's width. Following the "All" layout option in Windows' Start settings is *(planned, #7)*.
 
 | Term | Meaning |
 | --- | --- |
@@ -49,7 +49,7 @@ The scrolling, alphabetical list of every installed app, between the rail and th
 
 ## Tile area
 
-Everything to the right of the All apps list: the scrolling surface that holds the groups.
+Everything to the right of the All apps list, or of the rail while the list is hidden: the scrolling surface that holds the groups.
 
 | Term | Meaning |
 | --- | --- |
@@ -116,6 +116,7 @@ All are right-click menus, also called context menus.
 | **Drop** | Release a drag:<br>- on a tile, to put the dragged tile there<br>- on the new group zone, to start a group<br>- on another group, or the gap above it, to move a group in front of it<br>- below a column's last group, to move a group to the end of that column |
 | **Reorder** | Change the order of tiles in a group, or of groups in a group column, by dragging. |
 | **Rename group** | Edit a group name in place. |
+| **Show or hide All apps** | Toggle the All apps list with the hamburger button. The choice is saved in the layout. |
 | **Commit** | Save the layout and redraw the tile area. During a drag, the redraw waits until the drag ends. |
 
 
@@ -123,7 +124,7 @@ All are right-click menus, also called context menus.
 
 | Term | Meaning |
 | --- | --- |
-| **Layout** | The groups, their tiles and the column count, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Layout** | The groups, their tiles, the column count and whether the All apps list shows, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
 | **Seeding** | Building a first layout when none exists. Today from a fixed list of apps; from Windows' Pinned list *(planned, #11)*. |
 | **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
 | **Mod log** | `%TEMP%\metrology-start-menu.log`. |
