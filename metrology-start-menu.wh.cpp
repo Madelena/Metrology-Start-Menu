@@ -2026,7 +2026,8 @@ const PROPERTYKEY kPkeyHostEnvironment = {
 const PROPERTYKEY kPkeyActivationContext = {
     {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 20};
 
-// Categories in menu order, which is also the reverse of TrimJumpList's.
+// Jump List category kinds; the menu shows them in the order ReadJumpList
+// adds them, and TrimJumpList trims in an order of its own.
 enum JumpKind { kJumpPinned, kJumpCustom, kJumpFrequent, kJumpRecent, kJumpTasks };
 
 struct JumpEntry {
@@ -2067,21 +2068,29 @@ struct JumpTask {
 };
 
 // What the jump thread keeps of one read to open its entries: the objects by
-// category and entry, and the AppUserModelID they were read for.
+// category and entry, the AppUserModelID they were read for, and its
+// package's full name for packaged apps.
 struct JumpObjects {
     int gen = 0;
     std::wstring appId;
+    std::wstring package;
     std::vector<std::vector<winrt::com_ptr<IUnknown>>> lists;
 };
 
-// Entries in a menu, all categories together, since the MenuFlyout is clipped
-// at Start's frame; Recent files faces per tile.
-constexpr size_t kJumpMax = 10;
+// The tallest a menu row can be; MenuFlyouts are clipped at Start's frame.
+constexpr double kMenuRowPx = 40;
+// Jump List rows in a menu, category headers included: what the frame holds
+// less the tile menu's own 5 items, the separator and the flyout's padding.
+constexpr size_t kJumpRows = (size_t)(kStartHeight / kMenuRowPx) - 7;
+// Recent files faces per tile.
 constexpr size_t kThumbMax = 3;
 // How long a read serves the menus before they ask again, and how long a menu
 // waits for that read before it settles for the older one.
 constexpr ULONGLONG kJumpFreshMs = 30000;
 constexpr auto kJumpWait = std::chrono::milliseconds(150);
+// Reads per app whose objects the jump thread keeps, since an open menu may
+// have been built from a read older than the ones that followed it.
+constexpr size_t kJumpKeep = 4;
 
 // g_jumpCv signals both a queued task and a finished read.
 std::mutex g_jumpMutex;
@@ -2133,27 +2142,57 @@ std::wstring StoreString(IPropertyStore* store, PROPERTYKEY const& key) {
 
 
 // INDIRECT STRING LOADER
-// Loads an "@dll,-id" or "ms-resource:" string, returning other text as is.
-std::wstring LoadIndirect(std::wstring const& s) {
+// Loads an "@dll,-id" string, or an "ms-resource:" one from `package` (a
+// package full name), returning other text, or what fails to load, as is.
+std::wstring LoadIndirect(std::wstring const& s, std::wstring const& package) {
     wchar_t buf[256];
-    if (s.starts_with(L"@") && SUCCEEDED(SHLoadIndirectString(s.c_str(), buf,
-                                                              ARRAYSIZE(buf), nullptr))) {
+    // Tries one indirect string.
+    auto load = [&](std::wstring const& indirect) {
+        return SUCCEEDED(SHLoadIndirectString(indirect.c_str(), buf,
+                                              ARRAYSIZE(buf), nullptr));
+    };
+    if (s.starts_with(L"@")) {
+        return load(s) ? std::wstring(buf) : s;
+    }
+    constexpr std::wstring_view kScheme = L"ms-resource:";
+    if (package.empty() || !s.starts_with(kScheme)) {
+        return s;
+    }
+    if (load(L"@{" + package + L"?" + s + L"}")) {
         return buf;
     }
-    return s;
+    // A short form names no package and may leave out the Resources folder.
+    // Example: "ms-resource:Pin" in package "Co.App_1.0.0.0_x64__8w" loads
+    // "@{Co.App_1.0.0.0_x64__8w?ms-resource://Co.App/Resources/Pin}".
+    std::wstring rest = s.substr(kScheme.size());
+    if (rest.starts_with(L"//") && !rest.starts_with(L"///")) {
+        return s;
+    }
+    rest.erase(0, rest.find_first_not_of(L'/'));
+    if (rest.find(L'/') == std::wstring::npos) {
+        rest = L"Resources/" + rest;
+    }
+    std::wstring name = package.substr(0, package.find(L'_'));
+    bool ok = load(L"@{" + package + L"?ms-resource://" + name + L"/" + rest + L"}");
+    return ok ? std::wstring(buf) : s;
 }
 
 
 // JUMP APP ID FINDER
 // Finds the AppUserModelID whose Jump List an AppsFolder id has: its item's
 // own, else the id, which is an AUMID for packaged apps and desktop apps with
-// an explicit one, and the known-folder path Windows derives one from if not.
-std::wstring JumpAppId(std::wstring const& id) {
+// an explicit one, and the known-folder path Windows derives one from if not;
+// fills `package` with a packaged app's package full name.
+std::wstring JumpAppId(std::wstring const& id, std::wstring& package) {
     std::wstring appId = id;
     PWSTR str = nullptr;
-    if (auto item = ParseAppItem(id);
-        item && SUCCEEDED(item->GetString(kPkeyAppUserModelId, &str))) {
+    auto item = ParseAppItem(id);
+    if (item && SUCCEEDED(item->GetString(kPkeyAppUserModelId, &str))) {
         if (*str) appId = str;
+        CoTaskMemFree(str);
+    }
+    if (item && SUCCEEDED(item->GetString(kPkeyPackageFullName, &str))) {
+        package = str;
         CoTaskMemFree(str);
     }
     return appId;
@@ -2163,7 +2202,8 @@ std::wstring JumpAppId(std::wstring const& id) {
 // JUMP OBJECT DESCRIBER
 // Describes a Jump List object for the menu, filling its name, whether it is
 // a file, and a key that spots repeats; false for separators and the nameless.
-bool DescribeJumpObject(IUnknown* unk, JumpEntry& entry, std::wstring& key) {
+bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
+                        JumpEntry& entry, std::wstring& key) {
     PWSTR str = nullptr;
     winrt::com_ptr<IShellItem> item;
     if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))) {
@@ -2188,8 +2228,9 @@ bool DescribeJumpObject(IUnknown* unk, JumpEntry& entry, std::wstring& key) {
                          v.vt == VT_BOOL && v.boolVal;
         PropVariantClear(&v);
         if (separator) return false;
-        entry.name = LoadIndirect(StoreString(store.get(), kPkeyTitle));
+        entry.name = LoadIndirect(StoreString(store.get(), kPkeyTitle), package);
     }
+    std::wstring target;
     PIDLIST_ABSOLUTE pidl = nullptr;
     if (SUCCEEDED(link->GetIDList(&pidl)) && pidl) {
         if (entry.name.empty() &&
@@ -2198,12 +2239,16 @@ bool DescribeJumpObject(IUnknown* unk, JumpEntry& entry, std::wstring& key) {
             CoTaskMemFree(str);
         }
         if (SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
-            key = Lower(str);
+            target = Lower(str);
             CoTaskMemFree(str);
         }
         CoTaskMemFree(pidl);
     }
-    key += L"|" + StoreString(store.get(), kPkeyLinkArguments);
+    // A packaged app's links all target the app and differ only in title and
+    // activation context, so a repeat must match in all four.
+    key = entry.name + L"|" + target + L"|" +
+          StoreString(store.get(), kPkeyLinkArguments) + L"|" +
+          StoreString(store.get(), kPkeyActivationContext);
     return !entry.name.empty();
 }
 
@@ -2240,10 +2285,10 @@ winrt::com_ptr<IObjectArray> ReadPinnedList(std::wstring const& appId) {
     winrt::com_ptr<IAutoDestList10> v10;
     if (SUCCEEDED(unk->QueryInterface(kIidAutoDestList, v7.put_void())) &&
         SUCCEEDED(v7->Initialize(appId.c_str(), nullptr, nullptr))) {
-        v7->GetList(0, kJumpMax, IID_PPV_ARGS(pinned.put()));
+        v7->GetList(0, kJumpRows, IID_PPV_ARGS(pinned.put()));
     } else if (SUCCEEDED(unk->QueryInterface(kIidAutoDestList10, v10.put_void())) &&
                SUCCEEDED(v10->Initialize(appId.c_str(), nullptr, nullptr))) {
-        v10->GetList(0, kJumpMax, 1, IID_PPV_ARGS(pinned.put()));
+        v10->GetList(0, kJumpRows, 1, IID_PPV_ARGS(pinned.put()));
     }
     list.copy_from(pinned.get());
     return list;
@@ -2269,19 +2314,21 @@ winrt::com_ptr<IDestList> OpenCustomList(std::wstring const& appId) {
 
 
 // JUMP LIST TRIMMER
-// Trims a Jump List to kJumpMax entries, from the ends of Recent first, then
-// Frequent, custom categories, Pinned and Tasks, dropping emptied categories.
+// Trims a Jump List to kJumpRows menu rows, headers included, from the ends of
+// Recent first, then Frequent, custom categories, Pinned and Tasks.
 void TrimJumpList(JumpData& data, JumpObjects& objs) {
-    size_t total = 0;
-    for (auto const& c : data.categories) total += c.entries.size();
+    // Each category, never empty here, also takes a row for its header.
+    size_t rows = 0;
+    for (auto const& c : data.categories) rows += 1 + c.entries.size();
     for (int kind : {kJumpRecent, kJumpFrequent, kJumpCustom, kJumpPinned, kJumpTasks}) {
-        for (size_t c = data.categories.size(); c-- > 0 && total > kJumpMax;) {
+        for (size_t c = data.categories.size(); c-- > 0 && rows > kJumpRows;) {
             auto& entries = data.categories[c].entries;
-            while (data.categories[c].kind == kind && total > kJumpMax &&
+            while (data.categories[c].kind == kind && rows > kJumpRows &&
                    !entries.empty()) {
                 entries.pop_back();
                 objs.lists[c].pop_back();
-                total--;
+                // A category's last entry takes its header with it.
+                rows -= entries.empty() ? 2 : 1;
             }
         }
     }
@@ -2297,9 +2344,10 @@ void TrimJumpList(JumpData& data, JumpObjects& objs) {
 // JUMP LIST READER
 // Reads an app's Jump List in menu order: Pinned, the app's own categories
 // (custom ones, Frequent, Recent) or Windows' default Recent when it set none,
-// then Tasks; leaves out all but Pinned and Tasks while TrackDocsOn is off.
+// then Tasks; leaves out all but Tasks, which holds no files or history,
+// while TrackDocsOn is off.
 JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
-    objs.appId = JumpAppId(id);
+    objs.appId = JumpAppId(id, objs.package);
     std::wstring const& appId = objs.appId;
     bool track = TrackDocsOn();
     g_trackDocs = track;
@@ -2317,7 +2365,7 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
             JumpEntry entry;
             std::wstring key;
             if (FAILED(list->GetAt(i, IID_PPV_ARGS(unk.put()))) || !unk ||
-                !DescribeJumpObject(unk.get(), entry, key) ||
+                !DescribeJumpObject(unk.get(), objs.package, entry, key) ||
                 (!key.empty() && !seen.insert(key).second)) {
                 continue;
             }
@@ -2330,7 +2378,9 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
         }
     };
 
-    add(L"Pinned", kJumpPinned, ReadPinnedList(appId).get());
+    if (track) {
+        add(L"Pinned", kJumpPinned, ReadPinnedList(appId).get());
+    }
     auto custom = OpenCustomList(appId);
     UINT count = 0;
     if (custom && FAILED(custom->GetCategoryCount(&count))) {
@@ -2343,7 +2393,7 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
             continue;
         }
         if (cat.type == 0 && cat.name) {
-            std::wstring name = LoadIndirect(cat.name);
+            std::wstring name = LoadIndirect(cat.name, objs.package);
             CoTaskMemFree(cat.name);
             winrt::com_ptr<IObjectCollection> list;
             if (track) {
@@ -2528,21 +2578,28 @@ bool InvokeJumpLink(IUnknown* unk) {
 
 
 // JUMP ENTRY LAUNCHER
-// Launches the entry a menu click asked for, if the read it came from is
-// still the latest, then closes Start on the UI thread.
+// Launches the entry a menu click asked for, from whichever kept read its
+// menu was built from, then closes Start on the UI thread.
 void LaunchJumpEntry(JumpTask const& task,
-                     std::map<std::wstring, JumpObjects> const& objects) {
-    auto it = objects.find(task.id);
-    if (it == objects.end() || it->second.gen != task.gen ||
-        task.category >= it->second.lists.size() ||
-        task.entry >= it->second.lists[task.category].size()) {
-        Log(L"[jumplist] %s: entry gone, the list was read again", task.id.c_str());
+                     std::map<std::wstring, std::deque<JumpObjects>> const& objects) {
+    if (g_unloading) {
         return;
     }
-    IUnknown* unk = it->second.lists[task.category][task.entry].get();
+    JumpObjects const* objs = nullptr;
+    if (auto it = objects.find(task.id); it != objects.end()) {
+        for (auto const& o : it->second) {
+            if (o.gen == task.gen) objs = &o;
+        }
+    }
+    if (!objs || task.category >= objs->lists.size() ||
+        task.entry >= objs->lists[task.category].size()) {
+        Log(L"[jumplist] %s: entry gone, its read is no longer kept", task.id.c_str());
+        return;
+    }
+    IUnknown* unk = objs->lists[task.category][task.entry].get();
     winrt::com_ptr<IShellItem> item;
     bool ok = SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))
-                  ? OpenJumpFile(task.id, it->second.appId, item.get())
+                  ? OpenJumpFile(task.id, objs->appId, item.get())
                   : InvokeJumpLink(unk);
     Log(L"[jumplist] %s: entry %zu/%zu %s", task.id.c_str(), task.category,
         task.entry, ok ? L"opened" : L"failed");
@@ -2561,8 +2618,9 @@ void LaunchJumpEntry(JumpTask const& task,
 void RunJumpThread() {
     HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     {
-        // Scoped, so its COM objects are released before CoUninitialize.
-        std::map<std::wstring, JumpObjects> objects;
+        // The last kJumpKeep reads per app, newest first; scoped, so their COM
+        // objects are released before CoUninitialize.
+        std::map<std::wstring, std::deque<JumpObjects>> objects;
         std::map<std::wstring, std::map<std::wstring, std::shared_ptr<JumpThumb const>>>
             thumbCache;
         int gen = 0;
@@ -2595,7 +2653,9 @@ void RunJumpThread() {
                     thumbCache.erase(task.id);
                 }
                 data.readAt = GetTickCount64();
-                objects[task.id] = std::move(objs);
+                auto& kept = objects[task.id];
+                kept.push_front(std::move(objs));
+                if (kept.size() > kJumpKeep) kept.pop_back();
                 {
                     std::lock_guard lock(g_jumpMutex);
                     auto& cached = g_jumpCache[task.id];
