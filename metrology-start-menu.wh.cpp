@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.6.5
+// @version         0.6.6
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -203,8 +203,12 @@ DragState g_drag;
 std::vector<AppEntry> g_apps;
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_icons;
 std::map<std::wstring, std::wstring> g_names;
-std::vector<std::pair<winrt::weak_ref<UIElement>, Visibility>> g_hidden;
-winrt::weak_ref<xc::Panel> g_frameRoot;
+// Strong, like every reference the mod keeps to an element without event
+// handlers: XAML drops such an element's WinRT wrapper while the element
+// stays on screen, and a weak reference to it then resolves to null.
+std::vector<std::pair<UIElement, Visibility>> g_hidden;
+// Start's FrameRoot, strong so Remove can always detach g_root (see g_hidden).
+xc::Panel g_frameRoot{nullptr};
 wui::Core::CoreDispatcher g_dispatcher{nullptr};
 bool g_dark = true;
 // Tint drawn over the composition blur in RenderBackdrop; null when the
@@ -218,6 +222,8 @@ xc::StackPanel g_appList{nullptr};
 xc::ScrollViewer g_appScroll{nullptr};
 xc::Grid g_jumpOverlay{nullptr};
 xc::StackPanel g_tileColumns{nullptr};
+// The feed bar above the tiles, built once by BuildFeedBar.
+xc::Grid g_feedBar{nullptr};
 std::map<wchar_t, FrameworkElement> g_letterHeaders;
 std::wstring g_filter;
 // Ticks of the last hide signal and of the last close CloseStart or its late
@@ -1971,7 +1977,8 @@ constexpr double kZoneOpen = 56;
 // as a thin strip until a dwell opens it (TrackDragHover).
 struct NewGroupZoneView {
     winrt::weak_ref<xc::Grid> zone;
-    winrt::weak_ref<xc::TextBlock> label;
+    // Strong, since it has no event handlers (see g_hidden).
+    xc::TextBlock label{nullptr};
     bool open = false;
     double target = 0;
     xa::Storyboard grow{nullptr};
@@ -1987,8 +1994,9 @@ struct GroupView {
     // reuses to get there.
     std::vector<std::pair<double, double>> offsets;
     std::vector<xa::Storyboard> slides;
-    // The drop slot: the outlined empty square where a drop would land.
-    winrt::weak_ref<xc::Border> slot;
+    // The drop slot: the outlined empty square where a drop would land;
+    // strong, since it has no event handlers (see g_hidden).
+    xc::Border slot{nullptr};
     // Rows the home layout reaches, and EndRow of it, where spare rows start.
     int rows = 0;
     int endRow = 0;
@@ -2065,7 +2073,7 @@ void ToggleNewGroupZones(bool show) {
             continue;
         }
         AnimateHeight(zone, view.grow, view.target, kSpareStrip, false);
-        if (auto label = view.label.get()) {
+        if (auto label = view.label) {
             label.Opacity(0);
         }
         zone.Visibility(show ? Visibility::Visible : Visibility::Collapsed);
@@ -2166,7 +2174,7 @@ void ToggleSpareArea(int area, bool open) {
         AnimateHeight(zone, view.grow, view.target, open ? kZoneOpen : kSpareStrip,
                       true);
     }
-    if (auto label = view.label.get()) {
+    if (auto label = view.label) {
         label.Opacity(open ? 0.35 : 0);
         if (open) {
             LogPlacement(label, L"new group zone label");
@@ -2834,6 +2842,9 @@ struct TileChrome {
 LiveSnapshot g_live;
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
+// Tile elements that only an image-load handler reaches, held strongly (see
+// g_hidden) until RenderTiles replaces them.
+std::vector<wf::IInspectable> g_held;
 DispatcherTimer g_flipTimer{nullptr};
 // Flips since Start last opened, counted by Flip and reset by SettleFlips.
 int g_flipCount = 0;
@@ -3046,6 +3057,8 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
         image.Background(brush);
         // Transparent rather than collapsed, so that the brush still loads.
         image.Opacity(0);
+        g_held.push_back(image);
+        g_held.push_back(appLogo);
         brush.ImageOpened([weakImage = winrt::make_weak(image),
                            weakLogo = winrt::make_weak(appLogo)](auto&&, auto&&) {
             if (auto i = weakImage.get()) i.Opacity(1);
@@ -3128,6 +3141,7 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
         // plain face rather than a darkened blank one.
         shade.Visibility(Visibility::Collapsed);
         face.Children().Append(shade);
+        g_held.push_back(shade);
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
             bitmap.ImageOpened([weak = winrt::make_weak(shade)](auto&&, auto&&) {
                 if (auto s = weak.get()) s.Visibility(Visibility::Visible);
@@ -3699,7 +3713,7 @@ void PreviewDrop(int gi, int row, int col) {
         }
     }
     Tile const& landed = tiles[anchor];
-    if (auto slot = view.slot.get()) {
+    if (auto slot = view.slot) {
         // The whole cell span, so its outline runs in the 2px tile margin
         // around the tile-sized drag visual, which hid one drawn tile-sized.
         slot.Width(kSpanCols[landed.size] * kCell);
@@ -3736,7 +3750,7 @@ void ClearDropPreview(bool animate) {
     auto& view = g_groupViews[gi];
     view.shown = view.rows;
     Log(L"[drag] preview of group %d cleared", gi);
-    if (auto slot = view.slot.get()) {
+    if (auto slot = view.slot) {
         slot.Visibility(Visibility::Collapsed);
     }
     if (!animate) {
@@ -4177,7 +4191,7 @@ UIElement BuildGroup(int gi) {
     slot.Visibility(Visibility::Collapsed);
     xc::Canvas::SetZIndex(slot, 1);
     canvas.Children().Append(slot);
-    view.slot = winrt::make_weak(slot);
+    view.slot = slot;
     for (int ti = 0; ti < (int)group.tiles.size(); ti++) {
         auto t = BuildTile(gi, ti);
         canvas.Children().Append(t);
@@ -4213,7 +4227,7 @@ UIElement BuildNewGroupZone(int column) {
     t.HorizontalAlignment(HorizontalAlignment::Center);
     zone.Children().Append(t);
     view.zone = winrt::make_weak(zone);
-    view.label = winrt::make_weak(t);
+    view.label = t;
     g_newGroupZones.push_back(std::move(view));
     // Accepted while closed so a pointer held still as it opens, which raises
     // no DragOver, still gets its drop; Drop ignores it until it has opened.
@@ -4243,6 +4257,7 @@ void RenderTiles() {
     g_tileColumns.Children().Clear();
     g_flips.clear();
     g_chromes.clear();
+    g_held.clear();
     g_newGroupZones.clear();
     g_groupViews.clear();
     g_previewGroup = -1;
@@ -4297,9 +4312,9 @@ xc::Grid BuildFeedBar() {
     url.PlaceholderText(L"RSS or Atom feed URL");
     bar.Children().Append(url);
 
-    auto weakBar = winrt::make_weak(bar);
-    auto close = [weakBar] {
-        if (auto b = weakBar.get()) b.Visibility(Visibility::Collapsed);
+    g_feedBar = bar;
+    auto close = [] {
+        if (g_feedBar) g_feedBar.Visibility(Visibility::Collapsed);
     };
     auto add = [url, close] {
         std::wstring u(url.Text());
@@ -4366,12 +4381,10 @@ UIElement BuildTileArea() {
             }));
     }
     menu.Items().Append(xc::MenuFlyoutSeparator());
-    auto weakBar = winrt::make_weak(bar);
-    menu.Items().Append(MenuItem(L"Add RSS feed tile...", [weakBar] {
-        auto b = weakBar.get();
-        if (!b) return;
-        b.Visibility(Visibility::Visible);
-        b.Children().GetAt(0).as<xc::TextBox>().Focus(FocusState::Programmatic);
+    menu.Items().Append(MenuItem(L"Add RSS feed tile...", [] {
+        if (!g_feedBar) return;
+        g_feedBar.Visibility(Visibility::Visible);
+        g_feedBar.Children().GetAt(0).as<xc::TextBox>().Focus(FocusState::Programmatic);
     }));
     scroll.ContextFlyout(menu);
     RenderTiles();
@@ -4731,7 +4744,7 @@ void Inject() {
         g_dispatcher = Window::Current().Dispatcher();
         g_hidden.clear();
         for (auto const& child : frame.Children()) {
-            g_hidden.emplace_back(winrt::make_weak(child), child.Visibility());
+            g_hidden.emplace_back(child, child.Visibility());
             child.Visibility(Visibility::Collapsed);
         }
         LoadLayout();
@@ -4760,7 +4773,7 @@ void Inject() {
         g_root.Children().Append(tiles);
 
         frame.Children().Append(g_root);
-        g_frameRoot = winrt::make_weak(frame);
+        g_frameRoot = frame;
         g_injected = true;
 
         g_flipTimer = DispatcherTimer();
@@ -4827,16 +4840,14 @@ void Inject() {
 // Removes the mod's UI and restores Start's own children.
 void Remove() {
     try {
-        if (auto frame = g_frameRoot.get()) {
+        if (auto frame = g_frameRoot) {
             uint32_t index;
             if (g_root && frame.Children().IndexOf(g_root, index)) {
                 frame.Children().RemoveAt(index);
             }
         }
-        for (auto& [weak, vis] : g_hidden) {
-            if (auto el = weak.get()) {
-                el.Visibility(vis);
-            }
+        for (auto& [el, vis] : g_hidden) {
+            el.Visibility(vis);
         }
     } catch (...) {
     }
@@ -4862,15 +4873,18 @@ void Remove() {
     g_activatedToken = {};
     g_flips.clear();
     g_chromes.clear();
+    g_held.clear();
     // Both hold Storyboards, which must be released here on the UI thread.
     g_newGroupZones.clear();
     g_groupViews.clear();
     g_previewGroup = -1;
     g_hoverArea = -1;
     g_hidden.clear();
+    g_frameRoot = nullptr;
     g_letterHeaders.clear();
     g_icons.clear();
     g_root = nullptr;
+    g_feedBar = nullptr;
     g_tintLayer = nullptr;
     g_appList = nullptr;
     g_appScroll = nullptr;
