@@ -22,7 +22,10 @@ Terms marked *(planned, #n)* describe something that does not exist yet; the iss
 | **Icon preview** | The square in the Change icon dialog: the tile's icon on its fill, with the typed or browsed image over it once that loads. |
 | **Entrance animation** | Each group column rises and fades in, staggered left to right. It plays when Start opens after being out of focus for more than 1s. |
 | **All apps slide** | The All apps list sliding out to the left as the hamburger button hides it, Start narrowing and the tile area moving left with it, or the reverse as it shows. About 280ms, decelerating; a click mid-slide reverses it from where it is. Start always opens with the list already in place. |
-| **Full screen mode** | Start covering the screen above the taskbar *(planned, #20)*. |
+| **Full screen mode** | Start covering the screen above the taskbar, as Windows 10's "Use Start full screen" did, square-cornered in either tile style, turned on and off by the Full screen setting or the tile area menu. The tile area shows the layout's group columns, as many as fit across the screen, from the left after the rail. The All apps list is not beside the tiles but in the **All apps view**, which replaces them, opened from the rail; Start always opens on the tiles. Start position and resize grips do not apply. |
+| **Start position** | Where Start opens, on the screen whose taskbar opened it, set by the Start position setting:<br>- **Start button** (the default): Start's left edge meets the Start button's, wherever the taskbar alignment puts it, as in Windows 10, moved left only as far as Start must to stay on the screen<br>- **Windows default:** where Windows 11 puts its own Start<br>- **Fixed position:** left, center or right, and bottom, middle or top |
+| **Edge padding** | The space Start keeps from the screen's edges and the taskbar with Start button and Fixed position, a setting. 0 by default, flush as in Windows 10. |
+| **Resize grip** | A strip 6px thick along each edge of Start that is free to move, away from the sides its Start position anchors it to: the top and right edges for a Start at the bottom left, the top and both sides for a centered one, and the corners between them. With Start button, a Start pushed back from the screen's edge is anchored to that edge instead, and one with no room left to grow away from the button has grips on both sides. While a grip is dragged, the opposite edge stays still; Start settles at its Start position when the grip is let go. The pointer over it shows resize arrows. None in full screen mode. |
 
 
 ## Left rail
@@ -36,7 +39,9 @@ The narrow column of buttons on Start's far left.
 | **Folder buttons** | Documents and Pictures today. Later the folders chosen in Windows' Start settings *(planned, #7)*. |
 | **Settings button** | Opens Windows Settings. |
 | **Power button** | Opens the power menu: Sleep, Shut down, Restart. |
-| **Hamburger button** | Top of the rail. It shows and hides the All apps list. Its tooltip says which a click will do. |
+| **Mobile device button** | Above the Account button, shown only while Windows offers its own mobile device toggle, which the mod hides with the rest of Windows' Start. It shows or hides the mobile device panel through that toggle, so Windows keeps the choice. |
+| **Hamburger button** | Top of the rail. It shows and hides the All apps list, or in full screen mode switches between the tiles and the All apps view. Its tooltip says which a click will do. |
+| **Pinned tiles and All apps buttons** | Under the hamburger button in full screen mode only, as in Windows 10: they show the tiles or the All apps view. |
 
 
 ## All apps list
@@ -58,7 +63,7 @@ Everything to the right of the All apps list, or of the rail while the list is h
 
 | Term | Meaning |
 | --- | --- |
-| **Group column** | A vertical stack of groups. The layout asks for 1 to 6, set by the Group columns setting or the tile area menu, and the tile area shows as many of those as fit across the monitor Start opens on, beside the rail and the All apps list. Not to be confused with a cell column inside a group. |
+| **Group column** | A vertical stack of groups. The layout asks for 1 to 6, set by the Group columns setting, the tile area menu or resizing Start's width, and the tile area shows as many of those as fit across the monitor Start opens on, beside the rail and the All apps list. Not to be confused with a cell column inside a group. |
 | **Folded columns** | Group columns the layout asks for that do not fit on the monitor Start opened on. Their groups show at the end of the last column that fits, by column and then in layout order, and take drags and drops as usual. The layout keeps their column numbers, so a wider monitor shows them in place again. Only the columns shown have a new group zone and insert bars. |
 | **Group** | A named set of tiles within a group column. |
 | **Group header** | The row above a group: the group name, and the drag handle at its right. |
@@ -90,7 +95,7 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Custom icon** | An image file or http(s) URL that replaces a tile's icon, at the tile's icon size, on the static face and in every branding row. |
 | **Show name** | A per-tile switch in Customize, on by default. Off hides the tile's name on the static face and in the branding row of every live face, leaving any logo there. A Small tile shows no name either way. |
 | **Icon size** | A per-tile choice in Customize for the icon on the static face, app or custom: **Default**; **Large**, halfway between Default and Fit tile, either one lifted clear of the name if they would overlap and shrunk to fit above it on a tile too short for both; or **Fit tile**, scaled to fill the face inside a small margin and above the name while it shows. A custom icon fills that whole area, keeping its shape. |
-| **Jump List** | An app's Jump List as its taskbar button shows it, in categories: **Pinned**, the app's own custom categories, **Frequent** and **Recent** (Recent alone for an app that defines none), then **Tasks**. It heads the tile menu and the app menu, each category under its name as a header that takes no clicks, then a separator; at most 10 rows, headers included, so the menu fits Start's frame, trimmed from Recent first, then Frequent, custom categories, Pinned and Tasks. Clicking an entry opens it in that app, as the taskbar would. While Windows' "Show recently opened items in Start, Jump Lists, and File Explorer" setting is off, only Tasks show, since every other category holds files or history. Its recent files are also a live tile source. |
+| **Jump List** | An app's Jump List as its taskbar button shows it, in categories: **Pinned**, the app's own custom categories, **Frequent** and **Recent** (Recent alone for an app that defines none), then **Tasks**. It heads the tile menu and the app menu, each category under its name as a header that takes no clicks, then a separator; at most as many rows as Start's height holds, headers included, 10 at the default height, so the menu fits Start's frame, trimmed from Recent first, then Frequent, custom categories, Pinned and Tasks. Clicking an entry opens it in that app, as the taskbar would. While Windows' "Show recently opened items in Start, Jump Lists, and File Explorer" setting is off, only Tasks show, since every other category holds files or history. Its recent files are also a live tile source. |
 | **Missing tile** | A tile whose app is no longer installed, or briefly gone while it updates. It is hidden but kept in the layout, at its cell, with the date it went missing, and shows again in place when the app returns; after 7 days missing it is removed. Uninstalling an app from a menu hides its tiles the same way. A group left with only missing tiles is hidden too. |
 | **Now playing** | The track a music player is playing, as a live tile source, from Windows' media sessions (the ones its volume flyout's media controls show). A session maps to the tile with the same id, else the same package, else, for a desktop player that reports an exe such as `Spotify.exe`, the tile that starts that exe or is named for it. The face stays while the track is paused and goes when the player stops or closes. There are no play or pause controls, as on Windows 10. |
 | **Branding** | The small app icon and the app name along the bottom of a live face. The icon is missing today (#23). |
@@ -110,7 +115,7 @@ All are right-click menus, also called context menus.
 | --- | --- | --- |
 | **Tile menu** | a tile | The Jump List, then Unpin from Start, Resize, Customize (Rename, Change icon, and a reset for each; Show name; Icon size), More (Turn live tile on/off, Live tile sources) |
 | **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More, Uninstall |
-| **Tile area menu** | empty tile area | 1 to 6 columns, Theme, Tile style and Background submenus, Add RSS feed tile |
+| **Tile area menu** | empty tile area | 1 to 6 columns, Full screen, Theme, Tile style and Background submenus, Add RSS feed tile |
 | **Account menu** | Account button (left click) | Lock, Sign out |
 | **Power menu** | Power button (left click) | Sleep, Shut down, Restart |
 
@@ -127,6 +132,7 @@ All are right-click menus, also called context menus.
 | **Resize** | Change a tile's size from the tile menu. |
 | **Drag** | Press on a tile, an app row or a drag handle and move 12px or more; a shorter move counts as a click. |
 | **Drop** | Release a drag:<br>- on a tile, to put the dragged tile there<br>- on the new group zone, to start a group<br>- on another group, or the gap above it, to move a group in front of it<br>- below a column's last group, to move a group to the end of that column |
+| **Resize Start** | Drag a resize grip. The height follows the pointer freely, from 400px up to the screen's height above the taskbar. The width stops only at whole group columns, as many as fit, and sets the column count as the tile area menu does. Both are saved in the layout, once for all monitors; a shorter monitor shows Start only as tall as it holds, without changing the saved height. Not to be confused with Resize, which sizes a tile. |
 | **Reorder** | Change the order of tiles in a group, or of groups in a group column, by dragging. |
 | **Reflow** | What changing tiles per group (6 or 8 cells) does to every group: its tiles pack into the new width in reading order, Small tiles that share a 2x2 block moving together. |
 | **Rename group** | Edit a group name in place. |
@@ -142,7 +148,7 @@ All are right-click menus, also called context menus.
 
 | Term | Meaning |
 | --- | --- |
-| **Layout** | The groups, their tiles with each one's customizations, missing tiles, the column count, the cells across a group, whether the All apps list shows, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Layout** | The groups, their tiles with each one's customizations, missing tiles, the column count, the cells across a group, Start's height once resized, whether the All apps list shows, full screen mode, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
 | **Seeding** | Building a first layout when none exists. Today from a fixed list of apps; from Windows' Pinned list *(planned, #11)*. |
 | **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
 | **Mod log** | `%TEMP%\metrology-start-menu.log`. Lines starting `[media]` say which tile each media session maps to, for example `[media] session Spotify.exe -> tile <id>`, or `none`. |
@@ -157,6 +163,6 @@ Windows' Start content, which the mod hides. Use these names when referring to W
 | --- | --- |
 | **Pinned section** | Windows 11's grid of pinned apps. Kept in sync with the first group *(planned, #11)*. |
 | **Recommended section** | Windows 11's recent files and apps. The mod does not show it. |
-| **Mobile device panel** | The Phone Link panel at Start's side, controlled by "Show mobile device in Start". Kept on the right *(planned, #8)*. |
+| **Mobile device panel** | The Phone Link panel at Start's side, controlled by "Show mobile device in Start". The mod keeps Windows' own panel to the right of Start, as tall as Start, showing only when Windows would show it, and hides it in full screen mode; group columns fit beside it. An experiment (#8). |
 | **Windows search** | The search panel Windows 11 shows when you type in Start. Sized and placed to match Start *(planned, #27)*. |
 | **Start settings** | Settings > Personalization > Start, which the mod should follow *(planned, #7)*. |

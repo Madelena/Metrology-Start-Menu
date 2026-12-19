@@ -54,9 +54,9 @@ A mod cannot write its own Windhawk settings, so a setting that a right-click
 menu also changes can disagree with the menu. The menu choice is saved in
 layout.json with the setting value last seen, and wins until the setting
 next changes. `ReconcileColumns` applies this to the group column count, and
-`ReconcileAppearance` to the theme, tile style and background, which, having
-no older menu choice to keep, take the setting the first time they see it;
-give any new one the same rule.
+`ReconcileAppearance` to the theme, tile style, background and full screen
+mode, which, having no older menu choice to keep, take the setting the first
+time they see it; give any new one the same rule.
 
 ## Design rules
 
@@ -126,6 +126,7 @@ update breaks something.
   | --- | --- |
   | "deduced return type" on `begin` | include `winrt/Windows.Foundation.Collections.h` |
   | "deduced return type" on `Position` | include `winrt/Windows.UI.Input.h` |
+  | "deduced return type" on `Toggle` | include `winrt/Windows.UI.Xaml.Automation.Provider.h` |
   | undefined `FOLDERID_*` | link `-luuid` |
 
 ## Known gaps
@@ -134,7 +135,7 @@ update breaks something.
   only in `resources.pri` are not resolved, and `lang-` qualified variants are
   not matched to the display language.
 - There is no touch dragging.
-- The Windhawk settings page can show a column count, theme, tile style or
-  background that a menu choice has since overridden (see "Settings that also
-  have a menu"). Setting it back to the value it shows changes nothing; pick a
-  different value, or use the menu.
+- The Windhawk settings page can show a column count, theme, tile style,
+  background or full screen mode that a menu choice has since overridden
+  (see "Settings that also have a menu"). Setting it back to the value it
+  shows changes nothing; pick a different value, or use the menu.
