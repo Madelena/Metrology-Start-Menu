@@ -1686,6 +1686,7 @@ struct Feed {
     std::wstring title;
     std::vector<FeedItem> items;
     ULONGLONG fetched = 0;
+    ULONGLONG parsed = 0;  // tick of the last fetch that parsed, 0 if none yet
 };
 
 struct LiveSnapshot {
@@ -2066,7 +2067,7 @@ std::wstring ChildValue(wx::IXmlNode const& parent, wchar_t const* local,
 
 // FEED FETCHER
 // Fetches and parses an RSS or Atom feed into its title and newest 5 items;
-// the returned feed has no items when either step fails.
+// the returned feed has no items and no `parsed` time when either step fails.
 Feed FetchFeed(std::wstring const& url) {
     Feed feed;
     feed.fetched = GetTickCount64();
@@ -2104,6 +2105,7 @@ Feed FetchFeed(std::wstring const& url) {
             feed.items.push_back(std::move(item));
             if (feed.items.size() >= 5) break;
         }
+        feed.parsed = feed.fetched;
         Log(L"[rss] %s: %zu items", url.c_str(), feed.items.size());
     } catch (winrt::hresult_error const& e) {
         Log(L"[rss] %s: parse failed %08X", url.c_str(), e.code().value);
@@ -2179,6 +2181,9 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
         auto it = last.feeds.find(url);
         bool due = FeedDue(last, url);
         Feed feed = due ? FetchFeed(url) : it->second;
+        if (!feed.parsed && it != last.feeds.end()) {
+            feed.parsed = it->second.parsed;
+        }
         // A failed refresh keeps the old headlines until the next one is due.
         if (due && feed.items.empty() && it != last.feeds.end() &&
             !it->second.items.empty()) {
@@ -2190,7 +2195,11 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
         snap->feeds[url] = std::move(feed);
     }
 
-    std::string signature = winrt::to_string(LiveFingerprint(*snap, true));
+    // Parse times publish too, for FeedStatus, but stay out of LiveFingerprint
+    // so ApplyPendingLive takes them as a badge-only change, with no redraw.
+    std::wstring sig = LiveFingerprint(*snap, true);
+    for (auto const& [url, f] : snap->feeds) sig += std::to_wstring(f.parsed) + L";";
+    std::string signature = winrt::to_string(sig);
     last = *snap;
     if (signature == lastSignature) {
         return;
@@ -4755,10 +4764,66 @@ xc::MenuFlyoutSubItem BuildCustomizeMenu(int gi, int ti, Tile const& tile) {
 }
 
 
+// AGE FORMATTER
+// Formats an age in milliseconds as "just now" or minutes, hours or days ago.
+std::wstring AgeText(int64_t ms) {
+    int64_t min = std::max<int64_t>(ms, 0) / 60000;
+    if (min < 1) return L"just now";
+    if (min < 60) return std::to_wstring(min) + L"m ago";
+    if (min < 48 * 60) return std::to_wstring(min / 60) + L"h ago";
+    return std::to_wstring(min / 1440) + L"d ago";
+}
+
+
+// SOURCE STATUS DESCRIBER
+// Describes what g_live holds now for an app tile's kSourceTile,
+// kSourceToasts or kSourceBadge source, as BuildSourcesMenu shows it.
+std::wstring SourceStatus(Tile const& tile, int bit) {
+    auto live = FindLive(tile.id);
+    if (bit == kSourceTile) {
+        size_t n = live ? live->tiles[tile.size].size() : 0;
+        if (n) return std::to_wstring(n) + L" queued";
+        // Content for another size would show after a resize, so say so.
+        bool other = live && std::any_of(live->tiles.begin(), live->tiles.end(),
+                                         [](auto const& q) { return !q.empty(); });
+        return other ? std::wstring(L"none for ") + kSizeNames[tile.size] : L"none";
+    }
+    if (bit == kSourceToasts) {
+        auto recent = RecentToasts(tile.id);
+        if (recent.empty()) return L"none";
+        FILETIME ft;
+        GetSystemTimeAsFileTime(&ft);
+        int64_t now = ((int64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+        // Arrivals are FILETIMEs, in 100ns units.
+        return std::to_wstring(recent.size()) + L", newest " +
+               AgeText((now - recent[0]->arrival) / 10000);
+    }
+    std::wstring badge = live ? live->badge : L"";
+    // The values MakeBadge draws nothing for.
+    return badge.empty() || badge == L"0" || badge == L"none" ? L"none" : badge;
+}
+
+
+// FEED STATUS DESCRIBER
+// Describes what g_live holds now for a feed: its item count and the age of
+// its last fetch that parsed, else failed or not fetched yet.
+std::wstring FeedStatus(std::wstring const& url) {
+    auto it = g_live.feeds.find(url);
+    if (it == g_live.feeds.end()) return L"not fetched yet";
+    Feed const& f = it->second;
+    if (!f.parsed) return L"failed";
+    size_t n = f.items.size();
+    std::wstring count = n == 0   ? std::wstring(L"no items")
+                         : n == 1 ? std::wstring(L"1 item")
+                                  : std::to_wstring(n) + L" items";
+    return count + L", " + AgeText((int64_t)(GetTickCount64() - f.parsed));
+}
+
+
 // LIVE SOURCE MENU BUILDER
 // Builds the Live tile sources submenu, disabled while live tile is off: a
-// check per source the tile offers, a submenu per feed to show, edit or
-// remove it, and Add RSS feed.
+// check per source the tile offers with its status from g_live, a submenu per
+// feed to show, edit or remove it, and Add RSS feed.
 xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     std::wstring id = tile.id;
     bool isFeed = id.starts_with(L"rss:");
@@ -4773,6 +4838,9 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     auto addSource = [&](wchar_t const* text, int bit) {
         xc::ToggleMenuFlyoutItem item;
         item.Text(text);
+        // The accelerator text column is the menu's only right-aligned,
+        // secondary-colored text, and needs no accelerator to show.
+        item.KeyboardAcceleratorTextOverride(SourceStatus(tile, bit));
         item.IsChecked(sources & bit);
         item.Click([gi, ti, id, bit](auto&&, auto&&) {
             EditTile(gi, ti, id, [bit](Tile& t) { t.sources = TileSources(t) ^ bit; });
@@ -4790,7 +4858,8 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     // unpinning removes.
     auto addFeed = [&](std::wstring const& url, bool on, bool own) {
         xc::MenuFlyoutSubItem feed;
-        feed.Text(FeedTitle(url));
+        // A submenu item has no accelerator column, so its status goes inline.
+        feed.Text(FeedTitle(url) + L" (" + FeedStatus(url) + L")");
         if (on) feed.Icon(Glyph(L"\uE73E"));
         xc::ToggleMenuFlyoutItem show;
         show.Text(L"Show on tile");
