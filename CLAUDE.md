@@ -90,8 +90,10 @@ update breaks something.
 
 - **AcrylicBrush:** a `HostBackdrop` AcrylicBrush turns solid whenever Start
   loses focus, which happens on every launch and every drag. The backdrop is
-  therefore a composition `CreateHostBackdropBrush` visual with a tint layer
-  over it (`BuildBackdrop`).
+  therefore a composition visual with a tint layer over it (`BuildBackdrop`).
+  Its acrylic is a `CreateBackdropBrush` blurred and saturated by composition
+  effects (`BackdropEffectBrush`): a `CreateHostBackdropBrush` showed nothing
+  of the desktop behind Start, only the tint.
 - **PlaneProjection:** XAML hit-tests through a PlaneProjection, so tilting a
   pressed tile with one starts phantom drags. The tilt sets the composition
   visual's `TransformMatrix` instead (`AddTilt`).

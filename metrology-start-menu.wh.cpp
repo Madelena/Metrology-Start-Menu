@@ -101,7 +101,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
     - fluent: Fluent
 - background: acrylic
   $name: Background
-  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. A choice made in the tile area menu holds until this value next changes. Default: Acrylic.
+  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. Both show as flat color while Windows' Transparency effects is off. A choice made in the tile area menu holds until this value next changes. Default: Acrylic.
   $options:
     - acrylic: Acrylic
     - mica: Mica
@@ -149,6 +149,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Foundation.Numerics.h>
 #include <winrt/Windows.Foundation.h>
+#include <winrt/Windows.Graphics.Effects.h>
 #include <winrt/Windows.Management.Deployment.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.System.h>
@@ -370,17 +371,20 @@ bool g_dark = true;
 xc::Grid g_tintLayer{nullptr};
 // The composition backdrop under g_tintLayer: its XAML host, its sprite, and
 // the Backdrop the sprite was last asked to show, -1 before the first, and
-// shows, which differs when Mica fell back to acrylic.
+// shows, which differs when Mica fell back to acrylic or Transparency effects,
+// as last read, is off.
 xc::Grid g_blurHost{nullptr};
 wc::SpriteVisual g_backdropSprite{nullptr};
 int g_backdropAsked = -1;
 int g_backdropShown = kAcrylic;
+bool g_backdropTransparency = true;
 // Rounded clips of the window frame in Fluent style, on g_root's visual and
 // on g_backdropSprite, resized with g_root; null in Metro style.
 wc::CompositionRoundedRectangleGeometry g_frameClip{nullptr};
 wc::CompositionRoundedRectangleGeometry g_backdropClip{nullptr};
 wui::ViewManagement::UISettings g_uiSettings{nullptr};
 winrt::event_token g_colorToken{};
+winrt::event_token g_effectsToken{};
 winrt::event_token g_activatedToken{};
 xc::Grid g_root{nullptr};
 // The search box and list together, collapsed when the list is hidden.
@@ -2303,6 +2307,16 @@ void AddTilt(xc::Grid const& el) {
 // Corner radii in Fluent style, Windows 11's control and window values.
 constexpr float kTileRadius = 4;
 constexpr float kFrameRadius = 8;
+// A Fluent tile's drop shadow (TileShadow), in px: its blur's standard
+// deviation, its drop, how far its bitmap reaches past the tile (3 deviations
+// plus the drop), and the bitmap's unstretched corner, which must hold the
+// rounded corner's blur.
+constexpr float kShadowSigma = 2;
+constexpr float kShadowDrop = 1.5f;
+constexpr int kShadowReach = 8;
+constexpr int kShadowCorner = kShadowReach + (int)kTileRadius + 6;
+// The shadow bitmap per theme, light then dark, made once (TileShadow).
+xm::Imaging::WriteableBitmap g_tileShadows[2] = {nullptr, nullptr};
 
 
 // CORNER ROUNDER
@@ -2324,6 +2338,97 @@ wc::CompositionRoundedRectangleGeometry RoundCorners(wc::Visual const& visual,
     geometry.Size({size.Width, size.Height});
     visual.Clip(compositor.CreateGeometricClip(geometry));
     return geometry;
+}
+
+
+// TILE SHADOW MAKER
+// Makes the nine-grid bitmap of a Fluent tile's soft drop shadow, to stretch
+// kShadowReach px past the tile on every side; it is empty over the tile
+// itself, so the translucent fill never darkens.
+xm::Imaging::WriteableBitmap TileShadow() {
+    auto& cached = g_tileShadows[g_dark ? 1 : 0];
+    if (cached) {
+        return cached;
+    }
+    constexpr int n = kShadowCorner * 2 + 1;
+    constexpr float lo = kShadowReach, hi = n - kShadowReach, r = kTileRadius;
+    // Coverage of the rounded tile by pixel (x, y) moved up by `drop`, from
+    // 4x4 samples, so the corners and the fractional drop are antialiased.
+    auto cover = [&](int x, int y, float drop) {
+        int hits = 0;
+        for (int i = 0; i < 16; i++) {
+            float px = x + (i % 4 + 0.5f) / 4, py = y - drop + (i / 4 + 0.5f) / 4;
+            float dx = std::max({lo + r - px, 0.0f, px - (hi - r)});
+            float dy = std::max({lo + r - py, 0.0f, py - (hi - r)});
+            hits += px >= lo && px <= hi && py >= lo && py <= hi &&
+                    dx * dx + dy * dy <= r * r;
+        }
+        return hits / 16.0f;
+    };
+    constexpr int k = 6;
+    float weights[k * 2 + 1], sum = 0;
+    for (int i = -k; i <= k; i++) {
+        sum += weights[i + k] = expf(-i * i / (2 * kShadowSigma * kShadowSigma));
+    }
+    std::vector<float> dropped(n * n), across(n * n, 0), down(n * n, 0);
+    for (int i = 0; i < n * n; i++) {
+        dropped[i] = cover(i % n, i / n, kShadowDrop);
+    }
+    // A separable Gaussian blur: across the rows, then down the columns.
+    for (int y = 0; y < n; y++) {
+        for (int x = 0; x < n; x++) {
+            for (int i = -k; i <= k; i++) {
+                if (x + i >= 0 && x + i < n) {
+                    across[y * n + x] += dropped[y * n + x + i] * weights[i + k] / sum;
+                }
+            }
+        }
+    }
+    for (int y = 0; y < n; y++) {
+        for (int x = 0; x < n; x++) {
+            for (int i = -k; i <= k; i++) {
+                if (y + i >= 0 && y + i < n) {
+                    down[y * n + x] += across[(y + i) * n + x] * weights[i + k] / sum;
+                }
+            }
+        }
+    }
+    // Dark themes need a deeper shadow to read against a dark backdrop.
+    float opacity = g_dark ? 0.4f : 0.16f;
+    xm::Imaging::WriteableBitmap bmp(n, n);
+    uint8_t* bgra = bmp.PixelBuffer().data();
+    for (int i = 0; i < n * n; i++) {
+        float alpha = opacity * down[i] * (1 - cover(i % n, i / n, 0));
+        // Premultiplied black: only the alpha byte is set.
+        bgra[i * 4 + 0] = bgra[i * 4 + 1] = bgra[i * 4 + 2] = 0;
+        bgra[i * 4 + 3] = (uint8_t)std::lround(std::clamp(alpha, 0.0f, 1.0f) * 255);
+    }
+    bmp.Invalidate();
+    cached = bmp;
+    return bmp;
+}
+
+
+// TILE ELEVATION ADDER
+// Adds a Fluent tile's elevation, as Windows 11 draws a card: a soft drop
+// shadow beneath its faces and a faint 1px stroke above them.
+// The shadow reaches past the tile, so the tile's own visual must stay
+// unclipped; AttachLiveFaces rounds the faces instead.
+void AddElevation(xc::Grid const& tile) {
+    xc::Image shadow;
+    shadow.Source(TileShadow());
+    shadow.Stretch(xm::Stretch::Fill);
+    shadow.NineGrid(ThicknessHelper::FromUniformLength(kShadowCorner));
+    shadow.Margin(ThicknessHelper::FromUniformLength(-kShadowReach));
+    shadow.IsHitTestVisible(false);
+    tile.Children().InsertAt(0, shadow);
+    xc::Border stroke;
+    stroke.BorderThickness(ThicknessHelper::FromUniformLength(1));
+    stroke.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
+    stroke.BorderBrush(g_dark ? Brush(0x17, 0xFF, 0xFF, 0xFF)
+                              : Brush(0x12, 0x00, 0x00, 0x00));
+    stroke.IsHitTestVisible(false);
+    tile.Children().Append(stroke);
 }
 
 
@@ -4062,9 +4167,9 @@ void SettleFlips() {
 
 
 // LIVE FACE ATTACHER
-// Attaches a tile's live faces inside a clipped host, adds its badge, and
-// registers it with the flip timer; returns the flip state, or nullptr when
-// the tile is static.
+// Attaches a tile's live faces inside a clipped host, rounded in Fluent
+// style, adds its badge, and registers it with the flip timer; returns the
+// flip state, or nullptr when the tile is static.
 std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const& tile,
                                            std::shared_ptr<TileChrome> const& chrome,
                                            FrameworkElement const& iconFace) {
@@ -4078,9 +4183,19 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
                            : std::vector<FrameworkElement>{};
 
     xc::Grid host;
-    xm::RectangleGeometry clip;
-    clip.Rect({0, 0, (float)w, (float)h});
-    host.Clip(clip);
+    if (g_layout.tileStyle.value == kFluent) {
+        // Here, not on the tile, whose shadow reaches past it (AddElevation).
+        try {
+            RoundCorners(Hosting::ElementCompositionPreview::GetElementVisual(host),
+                         kTileRadius, {(float)w, (float)h});
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[theme] rounding a tile failed: %08X", e.code().value);
+        }
+    } else {
+        xm::RectangleGeometry clip;
+        clip.Rect({0, 0, (float)w, (float)h});
+        host.Clip(clip);
+    }
     chrome->shown = winrt::make_weak(faces.empty() ? iconFace : faces[0]);
     if (faces.empty()) {
         host.Children().Append(iconFace);
@@ -4746,9 +4861,9 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
 
 
 // TILE BUILDER
-// Builds one tile at its cell on the group canvas: the tile style's fill and
-// corners (TileBrushes), icon, label, tap to launch, drag to move, and the
-// tile menu on right-click.
+// Builds one tile at its cell on the group canvas: the tile style's fill,
+// corners and elevation (TileBrushes, AddElevation), icon, label, tap to
+// launch, drag to move, and the tile menu on right-click.
 xc::Grid BuildTile(int gi, int ti) {
     Tile const& tile = g_layout.groups[gi].tiles[ti];
 
@@ -4762,15 +4877,10 @@ xc::Grid BuildTile(int gi, int ti) {
     xc::Canvas::SetTop(t, tile.row * g_grid.cell);
     // Moved by PreviewDrop during a drag.
     t.RenderTransform(xm::TranslateTransform());
-    if (g_layout.tileStyle.value == kFluent) {
-        // Rounds the fill, while the clip rounds the faces and images on it.
+    bool fluent = g_layout.tileStyle.value == kFluent;
+    if (fluent) {
+        // Rounds the fill; AttachLiveFaces rounds the faces and images on it.
         t.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
-        try {
-            RoundCorners(Hosting::ElementCompositionPreview::GetElementVisual(t),
-                         kTileRadius, {(float)w, (float)h});
-        } catch (winrt::hresult_error const& e) {
-            Log(L"[theme] rounding a tile failed: %08X", e.code().value);
-        }
     } else {
         // Tiles keep white text on the accent fill in both themes, as in
         // Windows 10; a Fluent tile's text follows the theme like its fill.
@@ -4805,6 +4915,9 @@ xc::Grid BuildTile(int gi, int ti) {
     iconFace.Children().Append(icon);
     AddBranding(iconFace, *chrome, true, false);
     auto flip = AttachLiveFaces(t, tile, chrome, iconFace);
+    if (fluent) {
+        AddElevation(t);
+    }
     xc::ToolTipService::SetToolTip(t, winrt::box_value(name));
 
     std::wstring id = tile.id;
@@ -5483,6 +5596,147 @@ UIElement BuildTileArea() {
 
 
 // =============================================================================
+// COMPOSITION EFFECTS
+// =============================================================================
+// Direct2D effects described for Windows.UI.Composition's effect factory,
+// which blur and saturate the acrylic backdrop (BackdropEffectBrush).
+
+
+// Composition reads an effect graph through this interface, declared here
+// because MinGW ships no windows.graphics.effects.interop.h. The mapping
+// argument is a GRAPHICS_EFFECT_PROPERTY_MAPPING, an int-sized enum.
+struct IGraphicsEffectD2D1Interop : ::IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE GetEffectId(GUID* id) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(LPCWSTR name,
+                                                              UINT* index,
+                                                              int* mapping) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetProperty(UINT index, void** value) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetSource(UINT index, void** source) = 0;
+    virtual HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) = 0;
+};
+
+template <>
+inline constexpr winrt::guid winrt::impl::guid_v<IGraphicsEffectD2D1Interop>{
+    0x2FC57384, 0xA068, 0x44D7, {0xA3, 0x31, 0x30, 0x98, 0x2F, 0xCF, 0x71, 0x77}};
+
+// Effect CLSIDs from d2d1effects.h, copied so no D2D library is linked.
+constexpr GUID kGaussianBlurId = {
+    0x1FEB6D69, 0x2FE6, 0x4AC9, {0x8C, 0x58, 0x1D, 0x7F, 0x93, 0xE7, 0xA6, 0xA5}};
+constexpr GUID kColorMatrixId = {
+    0x921F03D6, 0x641C, 0x47DF, {0x85, 0x2D, 0xB4, 0xBB, 0x61, 0x53, 0xAE, 0x11}};
+
+
+// One Direct2D effect: its CLSID, its properties in D2D's index order, and
+// its inputs. Nothing is animated, so no property is mapped by name.
+struct D2DEffect
+    : winrt::implements<D2DEffect, winrt::Windows::Graphics::Effects::IGraphicsEffect,
+                        winrt::Windows::Graphics::Effects::IGraphicsEffectSource,
+                        IGraphicsEffectD2D1Interop> {
+    GUID id{};
+    std::vector<wf::IPropertyValue> props;
+    std::vector<winrt::Windows::Graphics::Effects::IGraphicsEffectSource> sources;
+    winrt::hstring name;
+
+    winrt::hstring Name() { return name; }
+    void Name(winrt::hstring const& value) { name = value; }
+
+    HRESULT STDMETHODCALLTYPE GetEffectId(GUID* out) noexcept override {
+        *out = id;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetNamedPropertyMapping(LPCWSTR, UINT*,
+                                                      int*) noexcept override {
+        return E_INVALIDARG;
+    }
+    HRESULT STDMETHODCALLTYPE GetPropertyCount(UINT* count) noexcept override {
+        *count = (UINT)props.size();
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetProperty(UINT index, void** value) noexcept override {
+        if (index >= props.size()) {
+            return E_BOUNDS;
+        }
+        winrt::copy_to_abi(props[index], *value);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetSource(UINT index, void** source) noexcept override {
+        if (index >= sources.size()) {
+            return E_BOUNDS;
+        }
+        winrt::copy_to_abi(sources[index], *source);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetSourceCount(UINT* count) noexcept override {
+        *count = (UINT)sources.size();
+        return S_OK;
+    }
+};
+
+
+// EFFECT MAKER
+// Makes a D2DEffect of CLSID `id` over `source`, with property values in
+// D2D's index order, returned as an effect source to chain or to compile.
+winrt::Windows::Graphics::Effects::IGraphicsEffectSource MakeEffect(
+    GUID const& id, std::vector<wf::IInspectable> const& props,
+    winrt::Windows::Graphics::Effects::IGraphicsEffectSource const& source) {
+    auto effect = winrt::make_self<D2DEffect>();
+    effect->id = id;
+    for (auto const& p : props) {
+        effect->props.push_back(p.as<wf::IPropertyValue>());
+    }
+    effect->sources.push_back(source);
+    return effect.as<winrt::Windows::Graphics::Effects::IGraphicsEffectSource>();
+}
+
+
+// Windows' acrylic recipe, minus its luminosity and noise layers: a 30px
+// Gaussian blur of what is behind, saturated by 125%.
+constexpr float kAcrylicBlur = 30;
+constexpr float kAcrylicSaturation = 1.25f;
+
+
+// BACKDROP EFFECT BRUSH MAKER
+// Makes acrylic's brush: what lies behind Start, from a backdrop brush,
+// blurred and saturated (kAcrylicBlur, kAcrylicSaturation).
+// A host backdrop brush showed only the tint in Start, while the Windows 11
+// Start Menu Styler's blur, a backdrop brush with the same effects, works.
+wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
+    using wf::PropertyValue;
+    wc::CompositionEffectSourceParameter backdrop(L"backdrop");
+    // Optimization 1 is balanced; border mode 1 is hard, so edges stay opaque.
+    auto blur = MakeEffect(kGaussianBlurId,
+                           {PropertyValue::CreateSingle(kAcrylicBlur),
+                            PropertyValue::CreateUInt32(1),
+                            PropertyValue::CreateUInt32(1)},
+                           backdrop);
+    // Rows are the input R, G, B, A and offset; columns the output R, G, B, A.
+    // Each output mixes the input's Rec. 709 luminance with its own channel.
+    float s = kAcrylicSaturation;
+    float luma[3] = {0.2126f, 0.7152f, 0.0722f};
+    std::array<float, 20> m{};
+    for (int in = 0; in < 3; in++) {
+        for (int out = 0; out < 3; out++) {
+            m[in * 4 + out] = luma[in] * (1 - s) + (in == out ? s : 0);
+        }
+    }
+    m[15] = 1;
+    // Alpha mode 1 is premultiplied; clamping keeps saturated colours in range.
+    auto saturate = MakeEffect(kColorMatrixId,
+                               {PropertyValue::CreateSingleArray(m),
+                                PropertyValue::CreateUInt32(1),
+                                PropertyValue::CreateBoolean(true)},
+                               blur);
+    auto factory = compositor.CreateEffectFactory(
+        saturate.as<winrt::Windows::Graphics::Effects::IGraphicsEffect>());
+    auto brush = factory.CreateBrush();
+    brush.SetSourceParameter(L"backdrop", compositor.CreateBackdropBrush());
+    return brush;
+}
+
+
+
+// =============================================================================
 // THEME AND MOTION
 // =============================================================================
 // Applies the theme, tile style and background, follows Windows' accent and,
@@ -5520,20 +5774,72 @@ void DropBackdrop() {
 }
 
 
+// TRANSPARENCY CHECKER
+// Checks whether Windows' Transparency effects setting is on; acrylic and
+// Mica show as Flat color while it is off, as Windows' own materials do.
+bool IsTransparencyOn() {
+    try {
+        return wui::ViewManagement::UISettings().AdvancedEffectsEnabled();
+    } catch (winrt::hresult_error const&) {
+        return true;
+    }
+}
+
+
+// BACKDROP CONTEXT LOGGER
+// Logs what can stop a backdrop from showing what is behind Start: the
+// CoreWindow's styles and DWM backdrop attributes, Transparency effects, and
+// energy saver.
+void LogBackdropContext() {
+    HWND wnd = FindStartWindow();
+    LONG_PTR exStyle = wnd ? GetWindowLongPtrW(wnd, GWL_EXSTYLE) : 0;
+    // 38 is DWMWA_SYSTEMBACKDROP_TYPE and 17 DWMWA_USE_HOSTBACKDROPBRUSH,
+    // both newer than MinGW's dwmapi.h; -1 means the read failed.
+    int systemBackdrop = -1;
+    BOOL hostBrush = -1;
+    HRESULT typeHr = wnd ? DwmGetWindowAttribute(wnd, (DWMWINDOWATTRIBUTE)38,
+                                                 &systemBackdrop, sizeof systemBackdrop)
+                         : E_HANDLE;
+    HRESULT hostHr = wnd ? DwmGetWindowAttribute(wnd, (DWMWINDOWATTRIBUTE)17,
+                                                 &hostBrush, sizeof hostBrush)
+                         : E_HANDLE;
+    DWORD enable = 99, saver = 99, size = sizeof(DWORD);
+    SHRegGetValueW(HKEY_CURRENT_USER,
+                   L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
+                   L"EnableTransparency", SRRF_RT_REG_DWORD, nullptr, &enable, &size);
+    size = sizeof(DWORD);
+    // 1 is on and 2 off; Windows 11 24H2's power APIs can miss "always on".
+    SHRegGetValueW(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Control\\Power",
+                   L"EnergySaverState", SRRF_RT_REG_DWORD, nullptr, &saver, &size);
+    SYSTEM_POWER_STATUS power{};
+    GetSystemPowerStatus(&power);
+    Log(L"[backdrop] window %p exstyle %08llX, DWM system backdrop %d (%08X), "
+        L"host backdrop brush %d (%08X)",
+        wnd, (unsigned long long)exStyle, systemBackdrop, typeHr, (int)hostBrush,
+        hostHr);
+    Log(L"[backdrop] transparency effects %s (registry %lu), energy saver state "
+        L"%lu, saver flag %d",
+        IsTransparencyOn() ? L"on" : L"off", enable, saver,
+        (int)power.SystemStatusFlag);
+}
+
+
 // BACKDROP SWITCHER
 // Switches the backdrop sprite to show `kind`, returning the Backdrop it
-// shows: acrylic where Windows lacks Mica's blurred wallpaper brush.
+// shows: acrylic where Windows lacks Mica's blurred wallpaper brush, and Flat
+// color while Transparency effects is off.
 // On failure it drops the composition backdrop (DropBackdrop) and returns
 // what ApplyTheme's XAML fallback shows.
 int SwitchBackdrop(int kind) {
-    if (kind == g_backdropAsked) {
+    bool transparency = IsTransparencyOn();
+    if (kind == g_backdropAsked && transparency == g_backdropTransparency) {
         return g_backdropShown;
     }
     try {
         auto compositor = g_backdropSprite.Compositor();
         wc::CompositionBrush brush{nullptr};
-        int shown = kind;
-        if (kind == kMica) {
+        int shown = transparency ? kind : kFlat;
+        if (shown == kMica) {
             // Windows 11 only; older builds lack the interface.
             if (auto wallpaper = compositor.try_as<
                     wc::ICompositorWithBlurredWallpaperBackdropBrush>()) {
@@ -5545,20 +5851,26 @@ int SwitchBackdrop(int kind) {
             }
         }
         if (shown == kAcrylic) {
-            brush = compositor.CreateHostBackdropBrush();
+            brush = BackdropEffectBrush(compositor);
         }
         // Flat needs no brush, and a collapsed host costs DWM no blur.
         g_backdropSprite.Brush(brush);
         g_blurHost.Visibility(shown == kFlat ? Visibility::Collapsed
                                              : Visibility::Visible);
         g_backdropAsked = kind;
+        g_backdropTransparency = transparency;
         g_backdropShown = shown;
-        Log(L"[backdrop] showing %s", kChoices[2].names[shown]);
+        Log(L"[backdrop] asked %s, showing %s (%s), transparency effects %s",
+            kChoices[2].names[kind], kChoices[2].names[shown],
+            shown == kAcrylic ? L"backdrop brush, blurred and saturated"
+            : shown == kMica  ? L"blurred wallpaper brush"
+                              : L"no brush",
+            transparency ? L"on" : L"off");
     } catch (winrt::hresult_error const& e) {
         Log(L"[backdrop] switching to %s failed, using XAML acrylic: %08X",
             kChoices[2].names[kind], e.code().value);
         DropBackdrop();
-        g_backdropShown = kind == kFlat ? kFlat : kAcrylic;
+        g_backdropShown = kind == kFlat || !transparency ? kFlat : kAcrylic;
     }
     return g_backdropShown;
 }
@@ -5572,6 +5884,7 @@ int SwitchBackdrop(int kind) {
 // Start on every launch and drag; the composition brush has no such policy.
 void BuildBackdrop() {
     DropBackdrop();
+    LogBackdropContext();
     try {
         int span = (int)g_root.ColumnDefinitions().Size();
         xc::Grid blurHost;
@@ -5583,6 +5896,7 @@ void BuildBackdrop() {
         blurHost.SizeChanged([sprite](auto&&, SizeChangedEventArgs const& e) {
             auto size = e.NewSize();
             sprite.Size({size.Width, size.Height});
+            Log(L"[backdrop] sprite %.0fx%.0f", size.Width, size.Height);
         });
 
         xc::Grid tint;
@@ -5654,7 +5968,7 @@ void ApplyTheme() {
         if (shown == kMica) {
             tint.A = g_dark ? 0xCC : 0x80;
         } else if (shown == kAcrylic) {
-            tint.A = g_dark ? 0xBF : 0x99;
+            tint.A = g_dark ? 0xA6 : 0x99;
         }
         g_tintLayer.Background(xm::SolidColorBrush(tint));
     } else if (shown == kFlat) {
@@ -5713,8 +6027,9 @@ void ChooseAppearance(int choice, int value) {
 
 
 // THEME CHANGE HANDLER
-// Re-themes and redraws when Windows' mode or accent changes; UISettings
-// raises this off the UI thread, so it hops onto Start's dispatcher.
+// Re-themes and redraws when Windows' mode, accent or Transparency effects
+// changes; UISettings raises this off the UI thread, so it hops onto Start's
+// dispatcher.
 // With Light or Dark chosen, IsDarkMode ignores the mode, so only the accent,
 // which Metro tiles read when drawn, changes anything.
 void OnColorValuesChanged() {
@@ -6042,6 +6357,9 @@ void Inject() {
         g_uiSettings = wui::ViewManagement::UISettings();
         g_colorToken = g_uiSettings.ColorValuesChanged(
             [](auto&&, auto&&) { OnColorValuesChanged(); });
+        // Re-themes too, as acrylic and Mica follow Transparency effects.
+        g_effectsToken = g_uiSettings.AdvancedEffectsEnabledChanged(
+            [](auto&&, auto&&) { OnColorValuesChanged(); });
         // Start is also re-activated by clicks inside it, so only the first
         // activation after Start was hidden counts as an opening.
         WatchOpenings();
@@ -6129,6 +6447,7 @@ void Remove() {
     }
     try {
         if (g_uiSettings) g_uiSettings.ColorValuesChanged(g_colorToken);
+        if (g_uiSettings) g_uiSettings.AdvancedEffectsEnabledChanged(g_effectsToken);
         if (g_activatedToken) Window::Current().Activated(g_activatedToken);
     } catch (...) {
     }
@@ -6147,6 +6466,7 @@ void Remove() {
     g_frameRoot = nullptr;
     g_letterHeaders.clear();
     g_icons.clear();
+    g_tileShadows[0] = g_tileShadows[1] = nullptr;
     g_root = nullptr;
     g_editBar = nullptr;
     g_editBox = nullptr;
