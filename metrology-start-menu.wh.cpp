@@ -3079,7 +3079,8 @@ constexpr float kRevealHover = 0.6f;
 // and the element they hang on, made when the pointer first comes in reach.
 struct RevealItem {
     int frame = 0;
-    // Zero width or height takes the frame's own, for an item that is its frame.
+    // Zero width or height takes the frame's size, for an item that is its
+    // frame.
     wf::Rect rect{};
     // On a tile's fill, which takes the tile's light color, not the backdrop's.
     bool tile = false;
@@ -3162,9 +3163,8 @@ int AddRevealFrame(RevealRegion& rg, UIElement const& frame) {
 
 
 // REVEAL ITEM ADDER
-// Adds an item to a region, lit on `host` over `rect` in frame `frame`, or by
-// default over the host's own bounds; `tile` lights it as a tile's fill.
-// Never changes hit testing: the lights are a composition child visual.
+// Adds an item to a region, lit on `host` over `rect` in frame `frame`, or over
+// the host's own bounds by default, as a tile's fill when `tile` is set.
 void AddRevealItem(RevealRegion& rg, UIElement const& host, int frame = -1,
                    wf::Rect rect = {}, bool tile = false) {
     RevealItem it;
@@ -3217,7 +3217,8 @@ bool MakeRevealLights(RevealRegion& rg, RevealItem& it) {
         bool fluent = g_layout.tileStyle.value == kFluent;
         float reach = RevealReach(rg);
         // White on dark, black on light, as Windows 10 lit: a Metro tile is
-        // dark in both themes (BuildTile), the backdrop and a Fluent tile follow.
+        // dark in both themes (BuildTile), the backdrop and a Fluent tile
+        // follow the theme.
         bool white = g_dark || (it.tile && !fluent);
         uint8_t c = white ? 0xFF : 0;
         auto gradient = [&](uint8_t inner, uint8_t outer) {
@@ -3467,11 +3468,25 @@ void RelightReveal(RevealRegion& rg, FrameworkElement const& el) {
 
 
 // REVEAL LEAVER
-// Dims a region's lights once the pointer has left it, which an exit alone
+// Dims a region's lights once the pointer has left `area`, which an exit alone
 // does not tell, as one bubbles up from every item the pointer leaves.
-void LeaveReveal(RevealRegion& rg) {
+void LeaveReveal(RevealRegion& rg, UIElement const& area,
+                 xi::PointerRoutedEventArgs const& e) {
     if (g_unloading || !g_dispatcher) {
         return;
+    }
+    // An exit outside the area is a real leave, so dropping the pointer stops
+    // a scroll still running from counting as activity (WatchReveal).
+    try {
+        auto at = e.GetCurrentPoint(nullptr).Position();
+        auto size = area.RenderSize();
+        auto box = area.TransformToVisual(nullptr).TransformBounds(
+            {0, 0, size.Width, size.Height});
+        if (at.X < box.X || at.Y < box.Y || at.X >= box.X + box.Width ||
+            at.Y >= box.Y + box.Height) {
+            rg.pointer.reset();
+        }
+    } catch (winrt::hresult_error const&) {
     }
     uint32_t seen = rg.moves;
     auto* r = &rg;
@@ -3508,12 +3523,22 @@ void WatchReveal(UIElement const& area, RevealRegion& rg) {
         watch(release,
               [r](xi::PointerRoutedEventArgs const&) { PressReveal(*r, false); });
     }
+    auto weakArea = winrt::make_weak(area);
     watch(UIElement::PointerExitedEvent(),
-          [r](xi::PointerRoutedEventArgs const&) { LeaveReveal(*r); });
+          [r, weakArea](xi::PointerRoutedEventArgs const& e) {
+              if (auto a = weakArea.get()) LeaveReveal(*r, a, e);
+          });
+    // A wheel step shows the pointer is still here to a check an exit from an
+    // earlier step's scroll left pending.
+    watch(UIElement::PointerWheelChangedEvent(),
+          [r](xi::PointerRoutedEventArgs const&) { r->moves++; });
     if (auto scroll = area.try_as<xc::ScrollViewer>()) {
-        // A wheel or a letter jump moves items under a resting pointer.
+        // A wheel or scroll bar drag moves items under a resting pointer.
         scroll.ViewChanged([r](auto&&, auto&&) {
-            if (!g_unloading && r->pointer) AimReveal(*r, *r->pointer);
+            if (!g_unloading && r->pointer) {
+                r->moves++;
+                AimReveal(*r, *r->pointer);
+            }
         });
     }
 }
