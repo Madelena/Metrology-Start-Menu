@@ -116,6 +116,7 @@ All are right-click menus, also called context menus.
 | **Drag** | Press on a tile, an app row or a drag handle and move 12px or more; a shorter move counts as a click. |
 | **Drop** | Release a drag:<br>- on a tile, to put the dragged tile there<br>- on the new group zone, to start a group<br>- on another group, or the gap above it, to move a group in front of it<br>- below a column's last group, to move a group to the end of that column |
 | **Reorder** | Change the order of tiles in a group, or of groups in a group column, by dragging. |
+| **Reflow** | What changing tiles per group (6 or 8 cells) does to every group: its tiles pack into the new width in reading order, Small tiles that share a 2x2 block moving together. |
 | **Rename group** | Edit a group name in place. |
 | **Commit** | Save the layout and redraw the tile area. During a drag, the redraw waits until the drag ends. |
 
@@ -124,7 +125,7 @@ All are right-click menus, also called context menus.
 
 | Term | Meaning |
 | --- | --- |
-| **Layout** | The groups, their tiles and the column count, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Layout** | The groups, their tiles, the column count and the cells across a group, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
 | **Seeding** | Building a first layout when none exists. Today from a fixed list of apps; from Windows' Pinned list *(planned, #11)*. |
 | **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
 | **Mod log** | `%TEMP%\metrology-start-menu.log`. |

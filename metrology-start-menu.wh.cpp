@@ -39,7 +39,7 @@
   #! $max: 20
 - mediumTilesAcross: "3"
   $name: Tiles per group
-  $description: How many Medium tiles fit across a group. Narrowing a group keeps every tile, moving the ones that no longer fit down into it.
+  $description: How many Medium tiles fit across a group. Changing it keeps every tile, flowing them in reading order into the wider or narrower groups.
   $options:
     - "3": "3 Medium tiles (6 cells)"
     - "4": "4 Medium tiles (8 cells)"
@@ -96,6 +96,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -152,7 +153,9 @@ constexpr wchar_t kIconFont[] = L"Segoe Fluent Icons,Segoe MDL2 Assets";
 constexpr double kRailWidth = 48;
 constexpr double kListWidth = 280;
 constexpr double kStartHeight = 680;
-constexpr int kIconPx = 48;
+// The side of every app icon bitmap; tile icons never draw larger (BuildTile),
+// so a Large tile's icon stops growing past a 64px tileSize.
+constexpr int kIconPx = 96;
 
 // Tile sizes in cells, indexed by Tile::size.
 constexpr int kSpanCols[] = {1, 2, 4, 4};  // Small, Medium, Wide, Large
@@ -436,6 +439,73 @@ void AppendTile(std::vector<Tile>& tiles, Tile t) {
 }
 
 
+// TILE REFLOWER
+// Reflows a group's placed tiles into g_grid.cells cells across, packing them
+// first-fit in reading order by 2x2 block, so Small tiles sharing a block
+// stay together; tiles without cells are left for ArrangeTiles.
+//
+// Example: six Medium tiles, three across in 6 cells, become four across and
+// two below in 8 cells, and three and three again back in 6.
+void ReflowTiles(std::vector<Tile>& tiles) {
+    // A block of Small tiles, or one larger tile, as a unit of whole blocks.
+    struct Item {
+        int row, col, w, h;
+        std::vector<int> members;
+    };
+    std::vector<Item> items;
+    std::map<std::pair<int, int>, int> smallBlocks;
+    for (int i = 0; i < (int)tiles.size(); i++) {
+        Tile const& t = tiles[i];
+        if (t.row < 0 || t.col < 0) {
+            continue;
+        }
+        std::pair<int, int> block{t.row / 2, t.col / 2};
+        if (t.size == 0) {
+            auto [it, added] = smallBlocks.try_emplace(block, (int)items.size());
+            if (added) items.push_back({block.first, block.second, 1, 1, {}});
+            items[it->second].members.push_back(i);
+        } else {
+            items.push_back({block.first, block.second, kSpanCols[t.size] / 2,
+                             kSpanRows[t.size] / 2, {i}});
+        }
+    }
+    std::stable_sort(items.begin(), items.end(), [](Item const& a, Item const& b) {
+        return a.row != b.row ? a.row < b.row : a.col < b.col;
+    });
+
+    int across = g_grid.cells / 2;
+    std::set<std::pair<int, int>> taken;
+    auto vacant = [&](int r, int c, Item const& item) {
+        for (int dr = 0; dr < item.h; dr++) {
+            for (int dc = 0; dc < item.w; dc++) {
+                if (taken.count({r + dr, c + dc})) return false;
+            }
+        }
+        return true;
+    };
+    // Scans row-major for the first vacant spot; always ends, since rows below
+    // every packed item are vacant.
+    auto spot = [&](Item const& item) -> std::pair<int, int> {
+        for (int r = 0;; r++) {
+            for (int c = 0; c + item.w <= across; c++) {
+                if (vacant(r, c, item)) return {r, c};
+            }
+        }
+    };
+    for (auto const& item : items) {
+        auto [r, c] = spot(item);
+        for (int dr = 0; dr < item.h; dr++) {
+            for (int dc = 0; dc < item.w; dc++) taken.insert({r + dr, c + dc});
+        }
+        for (int i : item.members) {
+            Tile& t = tiles[i];
+            t.row = r * 2 + t.row % 2;
+            t.col = c * 2 + t.col % 2;
+        }
+    }
+}
+
+
 
 // =============================================================================
 // LOGGING AND PERSISTENCE
@@ -510,6 +580,7 @@ void SaveLayout() {
                        wj::JsonValue::CreateNumberValue(g_layout.columns));
     root.SetNamedValue(L"columnsSetting",
                        wj::JsonValue::CreateNumberValue(g_layout.columnsSetting));
+    root.SetNamedValue(L"cells", wj::JsonValue::CreateNumberValue(g_grid.cells));
     wj::JsonArray jgroups;
     for (auto const& g : groups) {
         wj::JsonObject jg;
@@ -562,15 +633,14 @@ bool ReconcileColumns() {
 
 
 // LAYOUT LOADER
-// Loads the layout file into g_layout, reconciling its column count and
-// giving cells to tiles saved without them; false when there is none or it
-// does not parse.
+// Loads the layout file into g_layout, first syncing the tile grid to the
+// settings (SyncGrid, which can reflow the layout kept on false), reconciling
+// its column count and giving cells to tiles saved without them; false when
+// there is none or it does not parse.
 bool LoadLayout() {
     // First, so the groups below, or SeedLayout's on false, are arranged for
-    // the group width the settings ask for, as is the layout kept on false.
-    if (SyncGrid()) {
-        for (auto& g : g_layout.groups) ArrangeTiles(g.tiles, -1);
-    }
+    // the group width the settings ask for.
+    SyncGrid();
     HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_READ, FILE_SHARE_READ,
                            nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -590,6 +660,8 @@ bool LoadLayout() {
     layout.columns = std::clamp(
         (int)root.GetNamedNumber(L"columns", 2), 1, 4);
     layout.columnsSetting = (int)root.GetNamedNumber(L"columnsSetting", 0);
+    // Layouts saved before the tiles per group setting are 6 cells across.
+    bool reflow = (int)root.GetNamedNumber(L"cells", 6) != g_grid.cells;
     bool unplaced = false;
     for (auto const& gv : root.GetNamedArray(L"groups", wj::JsonArray())) {
         auto jg = gv.GetObject();
@@ -606,6 +678,7 @@ bool LoadLayout() {
             unplaced |= t.row < 0 || t.col < 0;
             g.tiles.push_back(std::move(t));
         }
+        if (reflow) ReflowTiles(g.tiles);
         ArrangeTiles(g.tiles, -1);
         layout.groups.push_back(std::move(g));
     }
@@ -614,6 +687,10 @@ bool LoadLayout() {
     bool save = ReconcileColumns();
     if (unplaced) {
         Log(L"[layout] gave cells to tiles saved without them");
+        save = true;
+    }
+    if (reflow) {
+        Log(L"[layout] reflowed tiles into %d cells a group", g_grid.cells);
         save = true;
     }
     if (save) {
@@ -2037,9 +2114,6 @@ wf::Point g_dragPress{};
 // The dragged tile's or group's own element, dimmed while it is dragged;
 // strong, since a group's panel has no event handlers (see g_hidden).
 UIElement g_dragSource{nullptr};
-// Height of an open new group zone; a closed one is as tall as the gap strip
-// below each group, g_grid.groupGap.
-constexpr double kZoneOpen = 56;
 // One per group column, rebuilt by RenderTiles and shown only during a drag,
 // as a thin strip until a dwell opens it (TrackDragHover).
 struct NewGroupZoneView {
@@ -2142,6 +2216,14 @@ void AnimateHeight(FrameworkElement const& el, xa::Storyboard& sb, double& targe
 }
 
 
+// ZONE HEIGHT GETTER
+// Gets an open new group zone's height, kept above a closed one's, which is
+// the gap strip's height, g_grid.groupGap.
+double ZoneOpenHeight() {
+    return std::max(56.0, g_grid.groupGap + 32);
+}
+
+
 // NEW GROUP ZONE TOGGLER
 // Toggles every new group zone in place, since rebuilding the tiles mid-drag
 // would end the drag: shown as a closed strip during a drag, else collapsed.
@@ -2209,7 +2291,7 @@ void ToggleSpareArea(int area, bool open) {
     view.open = open;
     Log(L"[drag] new group zone %d %s", area - groups, open ? L"open" : L"closed");
     AnimateHeight(view.zone, view.grow, view.target,
-                  open ? kZoneOpen : g_grid.groupGap, true);
+                  open ? ZoneOpenHeight() : g_grid.groupGap, true);
     view.label.Opacity(open ? 0.35 : 0);
 }
 
@@ -2254,7 +2336,7 @@ void TrackDragHover(DragEventArgs const& e) {
                 continue;
             }
             el = view.zone;
-            bottom = view.open ? kZoneOpen : g_grid.groupGap;
+            bottom = view.open ? ZoneOpenHeight() : g_grid.groupGap;
             open = view.open;
         }
         auto p = e.GetPosition(el);
@@ -4052,7 +4134,8 @@ xc::Grid BuildTile(int gi, int ti) {
         g.VerticalAlignment(VerticalAlignment::Center);
         iconFace.Children().Append(g);
     } else {
-        auto img = AppImage(tile.id, iconSize);
+        // Past its bitmap's size, an icon would only go soft.
+        auto img = AppImage(tile.id, std::min(iconSize, (double)kIconPx));
         img.HorizontalAlignment(HorizontalAlignment::Center);
         img.VerticalAlignment(VerticalAlignment::Center);
         iconFace.Children().Append(img);
@@ -4483,7 +4566,7 @@ TileGrid GridFromSettings() {
 // GRID SYNCER
 // Syncs g_grid to the settings, or during a drag marks the tiles to redraw
 // once it ends instead; returns true when the cells across a group changed,
-// which the caller must follow by re-arranging every group.
+// after reflowing every group in g_layout (ReflowTiles) for the caller to save.
 bool SyncGrid() {
     TileGrid next = GridFromSettings();
     if (next == g_grid) {
@@ -4499,18 +4582,21 @@ bool SyncGrid() {
     Log(L"[grid] %.0fpx tiles, %.0fpx apart, %d cells a group, columns %.0fpx "
         L"apart, groups %.0fpx apart",
         g_grid.small, g_grid.gap, g_grid.cells, g_grid.columnGap, g_grid.groupGap);
+    if (regroup) {
+        for (auto& g : g_layout.groups) ReflowTiles(g.tiles);
+    }
     return regroup;
 }
 
 
 // THE TILE RENDERER
-// Renders every group into its column, then sizes Start to fit the columns.
+// Renders every group into its column, then sizes Start to fit the columns,
+// after syncing the tile grid to the settings (SyncGrid) and saving the layout
+// when that reflowed it.
 void RenderTiles() {
     if (!g_tileColumns) {
         return;
     }
-    // SaveLayout arranges each group, so tiles that no longer fit a narrower
-    // group move down into it.
     if (SyncGrid() && g_layoutLoaded) {
         SaveLayout();
     }
