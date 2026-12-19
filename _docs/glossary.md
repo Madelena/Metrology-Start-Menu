@@ -76,7 +76,7 @@ Everything to the right of the All apps list: the scrolling surface that holds t
 | **RSS tile** | A tile for a feed. Its id starts with `rss:`. Click opens the current item's link. |
 | **Static face** | The tile's normal look: icon and label on the fill color. |
 | **Live tile** | A tile with live tile turned on, which cycles through live faces. Turned on or off per tile. |
-| **Live face** | A face showing live content, from one of three sources:<br>- **tile face:** the app's own tile notification<br>- **toast face:** one of the app's up to 5 most recent toasts, shown in turn, newest first; a Large tile lists the 3 newest on one face instead. For apps that send no tile content<br>- **feed face:** an RSS item |
+| **Live face** | A face showing live content, from one of three sources:<br>- **tile face:** the app's own tile notification<br>- **toast face:** one of the app's most recent toasts (5 by default, the Recent toasts setting), shown in turn, newest first; a Large tile lists the 3 newest on one face instead. For apps that send no tile content<br>- **feed face:** an RSS item |
 | **Live tile source** | Where a tile's live faces come from: tile notifications, toasts, badge or RSS feeds. Today a fixed fallback order; choosing them per tile is *(planned, #22)*. |
 | **Jump list** | An app's recent and pinned files, plus app-defined tasks. Shown in the tile menu and as thumbnails *(planned, #28)*. |
 | **Now playing** | The track a music player is playing, as a live tile source *(planned, #30)*. |

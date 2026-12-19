@@ -107,6 +107,11 @@ update breaks something.
 - **Rebuilding during a drag:** rebuilding tiles mid-drag destroys the drag
   source, and the drag never ends. `Commit` defers `RenderTiles` until
   `FinishDrag`.
+- **Unloading:** XAML releases a removed tree's event handlers on a later
+  tick, as late as Start's next opening, and each release calls into the DLL
+  that made them. Unmapping the DLL first crashed Start on every deploy, so
+  `Wh_ModInit` pins it, and code that can still run after `Wh_ModUninit` must
+  check `g_unloading`.
 - **Compile errors that were missing headers or libraries:**
 
   | Error | Fix |

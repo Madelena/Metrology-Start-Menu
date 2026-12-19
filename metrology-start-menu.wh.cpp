@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.6.9
+// @version         0.6.12
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -32,6 +32,11 @@
   $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison.
   #! $min: 2
   #! $max: 60
+- recentToasts: 5
+  $name: Recent toasts per live tile
+  $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20.
+  #! $min: 1
+  #! $max: 20
 - entrance: "on"
   $name: Entrance animation
   $description: Group columns rise and fade in when Start opens.
@@ -169,6 +174,7 @@ struct Settings {
     std::atomic<int> feedRefreshMin;
     std::atomic<int> pollSec;
     std::atomic<int> flipSec;
+    std::atomic<int> toasts;
     std::atomic<bool> entrance;
 };
 
@@ -186,6 +192,9 @@ struct DragState {
 };
 
 std::atomic<bool> g_unloading{false};
+// Set once Wh_ModUninit returns, after which Windhawk's API must not be called
+// by leftover handlers still running in this pinned DLL (Wh_ModInit).
+std::atomic<bool> g_unloaded{false};
 std::thread g_worker;
 Settings g_settings;
 
@@ -195,6 +204,8 @@ std::shared_ptr<std::vector<AppEntry>> g_pendingApps;
 
 // UI thread only.
 bool g_injected = false;
+// The thread Inject built the UI on, which Wh_ModUninit checks Remove reaches.
+DWORD g_uiThread = 0;
 Layout g_layout;
 // Set once g_layout holds a loaded or seeded layout, so saving cannot
 // overwrite layout.json with the empty one Inject starts from.
@@ -396,7 +407,9 @@ void Log(const wchar_t* format, ...) {
     va_start(args, format);
     _vsnwprintf_s(line, _TRUNCATE, format, args);
     va_end(args);
-    Wh_Log(L"%s", line);
+    if (!g_unloaded) {
+        Wh_Log(L"%s", line);
+    }
 
     static std::mutex fileMutex;
     std::lock_guard lock(fileMutex);
@@ -434,6 +447,10 @@ std::wstring LayoutPath() {
 // Saves g_layout as JSON, dropping empty groups first as Windows 10 did, and
 // arranging each group so new or overlapping tiles get cells (ArrangeTiles).
 void SaveLayout() {
+    // An unloaded version's leftover handlers must not overwrite newer saves.
+    if (g_unloading) {
+        return;
+    }
     auto& groups = g_layout.groups;
     groups.erase(std::remove_if(groups.begin(), groups.end(),
                                 [](Group const& g) { return g.tiles.empty(); }),
@@ -1336,9 +1353,9 @@ struct LiveSnapshot {
 };
 
 constexpr int kTileQueueMax = 5;
-// Matches kTileQueueMax, so a toast-fed tile cycles as many faces as Windows
-// 10's tile notification queue did.
-constexpr int kToastsMax = 5;
+// Every toast Windows keeps per app, so the recentToasts setting can change
+// without a new read.
+constexpr int kToastsRead = 20;
 
 std::mutex g_liveMutex;
 std::shared_ptr<LiveSnapshot> g_pendingLive;
@@ -1607,7 +1624,7 @@ bool ReadNotifications(std::map<std::wstring, AppLive>& out) {
                 wx::XmlDocument doc;
                 doc.LoadXml(payload);
                 live.badge = std::wstring(doc.DocumentElement().GetAttribute(L"value"));
-            } else if (type == L"toast" && live.toasts.size() < kToastsMax) {
+            } else if (type == L"toast" && live.toasts.size() < kToastsRead) {
                 auto toast = ParseToastPayload(std::wstring(payload), int64(stmt, 3));
                 // Only the newest copy of a reposted toast is kept, and the
                 // image counts, since "Sent a photo" repeats with new photos.
@@ -2812,6 +2829,9 @@ struct TileChrome {
 };
 
 LiveSnapshot g_live;
+// The recentToasts setting the tiles last rendered with, so ApplySettings can
+// tell when a change needs a redraw.
+int g_toastsRendered = 0;
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 // Tile elements that only an image-load handler reaches, held strongly (see
@@ -2831,9 +2851,11 @@ int g_flipCount = 0;
 // A slide begun while Start is hidden finishes on its next opening, which
 // crashed Start whenever the mod version that began it had been unloaded since.
 void DetachTileCallbacks() {
+    int running = 0;
     try {
         for (auto const& flip : g_flips) {
             if (flip->sb) {
+                running += flip->sb.GetCurrentState() != xa::ClockState::Stopped;
                 flip->sb.Stop();
                 flip->sb.Completed(flip->slid);
             }
@@ -2843,6 +2865,9 @@ void DetachTileCallbacks() {
         }
     } catch (...) {
         Log(L"[live] detaching tile callbacks threw");
+    }
+    if (running) {
+        Log(L"[live] stopped %d running slides", running);
     }
     g_flips.clear();
     g_imageRevokes.clear();
@@ -2887,7 +2912,7 @@ AppLive const* FindLive(std::wstring const& id) {
 
 
 // RECENT TOAST FINDER
-// Finds up to kToastsMax newest toasts, newest first, under an app's own id
+// Finds up to recentToasts newest toasts, newest first, under an app's own id
 // and its package family's non-app ids, such as Phone Link's per-feature ids.
 std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
     std::vector<LiveToast const*> found;
@@ -2916,7 +2941,7 @@ std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
     });
     std::vector<LiveToast const*> recent;
     for (auto t : found) {
-        if (recent.size() >= (size_t)kToastsMax) break;
+        if (recent.size() >= (size_t)g_settings.toasts.load()) break;
         // ReadNotifications drops repeats within one id; this drops them
         // across a family's ids.
         bool repeat = std::any_of(recent.begin(), recent.end(), [&](auto r) {
@@ -3172,7 +3197,7 @@ xc::StackPanel ContentStack(bool roomForBranding) {
 
 // FACE BUILDER
 // Builds the faces for one tile, in flip order: tile notifications for its
-// size (each with its peek image first), else up to kToastsMax recent toasts,
+// size (each with its peek image first), else up to recentToasts toasts,
 // newest first, or on Large one face listing the 3 newest, then the icon, else
 // headlines for a feed tile; sets toastFace to the first toast face's index
 // or -1. Empty means the tile stays static.
@@ -4396,6 +4421,7 @@ void RenderTiles() {
     g_tileColumns.Children().Clear();
     DetachTileCallbacks();
     g_chromes.clear();
+    g_toastsRendered = g_settings.toasts;
     g_newGroupZones.clear();
     g_groupViews.clear();
     g_previewGroup = -1;
@@ -4924,6 +4950,7 @@ void Inject() {
         frame.Children().Append(g_root);
         g_frameRoot = frame;
         g_injected = true;
+        g_uiThread = GetCurrentThreadId();
 
         g_flipTimer = DispatcherTimer();
         g_flipTimer.Interval(std::chrono::seconds(1));
@@ -4988,6 +5015,15 @@ void Inject() {
 // THE REMOVER
 // Removes the mod's UI and restores Start's own children.
 void Remove() {
+    Log(L"[remove] on thread %u, UI %s", GetCurrentThreadId(),
+        g_injected ? L"injected" : L"not injected");
+    try {
+        // Removing a focused element raises LostFocus after this returns.
+        if (auto focused = xi::FocusManager::GetFocusedElement()) {
+            Log(L"[remove] focus on %s", winrt::get_class_name(focused).c_str());
+        }
+    } catch (...) {
+    }
     try {
         if (auto frame = g_frameRoot) {
             uint32_t index;
@@ -5042,6 +5078,7 @@ void Remove() {
     g_tileColumns = nullptr;
     g_dispatcher = nullptr;
     g_injected = false;
+    Log(L"[remove] done");
 }
 
 
@@ -5135,15 +5172,17 @@ void LoadSettings() {
     g_settings.feedRefreshMin = number(L"feedRefreshMinutes", 15, 1, 1440);
     g_settings.pollSec = number(L"notificationPollSeconds", 10, 2, 300);
     g_settings.flipSec = number(L"flipSeconds", 6, 2, 60);
+    g_settings.toasts = number(L"recentToasts", 5, 1, 20);
     // A string, as a missing boolean reads like a stored false, and not named
     // entranceAnimation, where 0.6.0 may have left a number.
     PCWSTR entrance = Wh_GetStringSetting(L"entrance");
     g_settings.entrance = wcscmp(entrance, L"off") != 0;
     Wh_FreeStringSetting(entrance);
     Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
-        L"%ds, entrance %s",
+        L"%ds, %d toasts, entrance %s",
         g_settings.columns.load(), g_settings.feedRefreshMin.load(),
         g_settings.pollSec.load(), g_settings.flipSec.load(),
+        g_settings.toasts.load(),
         g_settings.entrance ? L"on" : L"off");
 }
 
@@ -5159,6 +5198,13 @@ void ApplySettings() {
     // Must stay idempotent: two live RunFromWindowThread hooks both run this.
     if (g_layoutLoaded && ReconcileColumns()) {
         Commit();
+    } else if (g_settings.toasts != g_toastsRendered) {
+        // Faces are built only when the tiles render.
+        if (g_dragActive) {
+            g_renderPending = true;
+        } else {
+            ScheduleRender();
+        }
     }
     ULONGLONG now = GetTickCount64();
     for (auto const& flip : g_flips) {
@@ -5175,11 +5221,22 @@ void ApplySettings() {
 
 
 // THE MOD INITIALIZER
-// Initializes the mod: loads the settings, then starts the worker that
-// enumerates apps and, every 2s, fetches due feeds, reads notifications when
-// notificationPollSeconds has passed, and re-injects in case Start rebuilt.
+// Initializes the mod: pins its DLL, loads the settings, then starts the
+// worker that enumerates apps and, every 2s, fetches due feeds, reads
+// notifications when notificationPollSeconds has passed, and re-injects in
+// case Start rebuilt.
 BOOL Wh_ModInit() {
+    // A pinned DLL that Windhawk loads again keeps its globals from the unload.
+    g_unloading = false;
+    g_unloaded = false;
     Log(L"init %s", WH_MOD_VERSION);
+    // XAML releases the removed UI's handlers on a later tick, as late as
+    // Start's next opening, and each release calls into this DLL, so it stays
+    // mapped until Start exits.
+    HMODULE self;
+    GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                           GET_MODULE_HANDLE_EX_FLAG_PIN,
+                       reinterpret_cast<LPCWSTR>(&Wh_ModInit), &self);
     LoadSettings();
     g_worker = std::thread([] {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -5227,13 +5284,20 @@ BOOL Wh_ModInit() {
 // THE MOD UNINITIALIZER
 // Uninitializes the mod: stops the worker and restores Start.
 void Wh_ModUninit() {
+    Log(L"[uninit] %s", WH_MOD_VERSION);
     g_unloading = true;
     if (g_worker.joinable()) {
         g_worker.join();
     }
-    if (HWND wnd = FindStartWindow()) {
+    HWND wnd = FindStartWindow();
+    DWORD tid = wnd ? GetWindowThreadProcessId(wnd, nullptr) : 0;
+    Log(L"[uninit] Start window %p on thread %u, UI built on %u", wnd, tid,
+        g_uiThread);
+    if (wnd) {
         RunFromWindowThread(wnd, Remove);
     }
+    Log(L"[uninit] done");
+    g_unloaded = true;
 }
 
 
