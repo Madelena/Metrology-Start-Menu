@@ -18,6 +18,7 @@ Terms marked *(planned, #n)* describe something that does not exist yet; the iss
 | **Tile style** | The overall look, set by the Tile style setting or the tile area menu: **Metro** (accent-filled tiles with white text, square corners) or **Fluent** (surface-filled tiles with text in the theme's color, rounded corners on tiles and the window frame). |
 | **Surface color** | A Fluent tile's fill: translucent white, faint in the dark theme and strong in the light one. Live faces show it too; a face with a background image keeps white text. |
 | **Entrance animation** | Each group column rises and fades in, staggered left to right. It plays when Start opens after being out of focus for more than 1s. |
+| **All apps slide** | The All apps list sliding out to the left as the hamburger button hides it, Start narrowing and the tile area moving left with it, or the reverse as it shows. About 280ms, decelerating; a click mid-slide reverses it from where it is. Start always opens with the list already in place. |
 | **Full screen mode** | Start covering the screen above the taskbar *(planned, #20)*. |
 
 
@@ -37,7 +38,7 @@ The narrow column of buttons on Start's far left.
 
 ## All apps list
 
-The scrolling, alphabetical list of every installed app, between the rail and the tile area. The hamburger button hides it, together with its search box; Start then narrows by the list's width. Following the "All" layout option in Windows' Start settings is *(planned, #7)*.
+The scrolling, alphabetical list of every installed app, between the rail and the tile area. The hamburger button hides it, together with its search box, with the All apps slide; Start then narrows by the list's width. Following the "All" layout option in Windows' Start settings is *(planned, #7)*.
 
 | Term | Meaning |
 | --- | --- |
@@ -121,7 +122,7 @@ All are right-click menus, also called context menus.
 | **Reorder** | Change the order of tiles in a group, or of groups in a group column, by dragging. |
 | **Reflow** | What changing tiles per group (6 or 8 cells) does to every group: its tiles pack into the new width in reading order, Small tiles that share a 2x2 block moving together. |
 | **Rename group** | Edit a group name in place. |
-| **Show or hide All apps** | Toggle the All apps list with the hamburger button. The choice is saved in the layout. |
+| **Show or hide All apps** | Toggle the All apps list with the hamburger button, which plays the All apps slide. The choice is saved in the layout. |
 | **Rename tile** | Give a tile a custom name in the edit bar, from Customize in the tile menu. Blank text or Reset name goes back to the app's name. |
 | **Change icon** | Give a tile a custom icon in the edit bar, from Customize in the tile menu. Blank text or Reset icon goes back to the app's icon. |
 | **Add feed** | Add an RSS feed to any tile from Live tile sources, in the edit bar. Each feed there can be shown or hidden, edited, or removed. |
