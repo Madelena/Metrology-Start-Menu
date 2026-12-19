@@ -5724,8 +5724,12 @@ int CountShownColumns() {
     }
     int w = info.rcWork.right - info.rcWork.left;
     int h = info.rcWork.bottom - info.rcWork.top;
-    // A list sliding shut keeps its room until the slide ends (StepSlide).
+    // A running slide counts at its widest, so no refit during it can add a
+    // column; StepSlide refits once a list that slid shut frees its room.
     double list = std::max(g_listWidth, g_layout.allApps ? kListWidth : 0.0);
+    if (g_slideToken) {
+        list = std::max({list, g_slideFrom, g_slideTo});
+    }
     double room = w * 96.0 / dpi - 2 * kScreenMargin - kRailWidth - list -
                   kTileAreaInset;
     int fit = std::clamp(
