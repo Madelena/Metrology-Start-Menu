@@ -22,10 +22,10 @@ Terms marked *(planned, #n)* describe something that does not exist yet; the iss
 | **Icon preview** | The square in the Change icon dialog: the tile's icon on its fill, with the typed or browsed image over it once that loads. |
 | **Entrance animation** | Each group column rises and fades in, staggered left to right. It plays when Start opens after being out of focus for more than 1s. |
 | **All apps slide** | The All apps list sliding out to the left as the hamburger button hides it, Start narrowing and the tile area moving left with it, or the reverse as it shows. About 280ms, decelerating; a click mid-slide reverses it from where it is. Start always opens with the list already in place. |
-| **Full screen mode** | Start covering the screen above the taskbar *(planned, #20)*. |
+| **Full screen mode** | Start covering the screen above the taskbar, as Windows 10's "Use Start full screen" did, square-cornered in either tile style, turned on and off by the Full screen setting or the tile area menu. The tile area shows the layout's group columns, as many as fit across the screen, from the left after the rail. The All apps list is not beside the tiles but in the **All apps view**, which replaces them, opened from the rail; Start always opens on the tiles. Start position and resize grips do not apply. |
 | **Start position** | Where Start opens, on the screen whose taskbar opened it, set by the Start position setting:<br>- **Start button** (the default): Start's left edge meets the Start button's, wherever the taskbar alignment puts it, as in Windows 10, moved left only as far as Start must to stay on the screen<br>- **Windows default:** where Windows 11 puts its own Start<br>- **Fixed position:** left, center or right, and bottom, middle or top |
 | **Edge padding** | The space Start keeps from the screen's edges and the taskbar with Start button and Fixed position, a setting. 0 by default, flush as in Windows 10. |
-| **Resize grip** | A strip 6px thick along each edge of Start that is free to move, away from the sides its Start position anchors it to: the top and right edges for a Start at the bottom left, the top and both sides for a centered one, and the corners between them. The pointer over it shows resize arrows. |
+| **Resize grip** | A strip 6px thick along each edge of Start that is free to move, away from the sides its Start position anchors it to: the top and right edges for a Start at the bottom left, the top and both sides for a centered one, and the corners between them. The pointer over it shows resize arrows. None in full screen mode. |
 
 
 ## Left rail
@@ -39,7 +39,8 @@ The narrow column of buttons on Start's far left.
 | **Folder buttons** | Documents and Pictures today. Later the folders chosen in Windows' Start settings *(planned, #7)*. |
 | **Settings button** | Opens Windows Settings. |
 | **Power button** | Opens the power menu: Sleep, Shut down, Restart. |
-| **Hamburger button** | Top of the rail. It shows and hides the All apps list. Its tooltip says which a click will do. |
+| **Hamburger button** | Top of the rail. It shows and hides the All apps list, or in full screen mode switches between the tiles and the All apps view. Its tooltip says which a click will do. |
+| **Pinned tiles and All apps buttons** | Under the hamburger button in full screen mode only, as in Windows 10: they show the tiles or the All apps view. |
 
 
 ## All apps list
@@ -113,7 +114,7 @@ All are right-click menus, also called context menus.
 | --- | --- | --- |
 | **Tile menu** | a tile | The Jump List, then Unpin from Start, Resize, Customize (Rename, Change icon, and a reset for each; Show name; Icon size), More (Turn live tile on/off, Live tile sources) |
 | **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More, Uninstall |
-| **Tile area menu** | empty tile area | 1 to 6 columns, Theme, Tile style and Background submenus, Add RSS feed tile |
+| **Tile area menu** | empty tile area | 1 to 6 columns, Full screen, Theme, Tile style and Background submenus, Add RSS feed tile |
 | **Account menu** | Account button (left click) | Lock, Sign out |
 | **Power menu** | Power button (left click) | Sleep, Shut down, Restart |
 
@@ -146,7 +147,7 @@ All are right-click menus, also called context menus.
 
 | Term | Meaning |
 | --- | --- |
-| **Layout** | The groups, their tiles with each one's customizations, missing tiles, the column count, the cells across a group, Start's height once resized, whether the All apps list shows, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Layout** | The groups, their tiles with each one's customizations, missing tiles, the column count, the cells across a group, Start's height once resized, whether the All apps list shows, full screen mode, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
 | **Seeding** | Building a first layout when none exists. Today from a fixed list of apps; from Windows' Pinned list *(planned, #11)*. |
 | **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
 | **Mod log** | `%TEMP%\metrology-start-menu.log`. Lines starting `[media]` say which tile each media session maps to, for example `[media] session Spotify.exe -> tile <id>`, or `none`. |

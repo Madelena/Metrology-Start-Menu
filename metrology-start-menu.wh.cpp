@@ -29,6 +29,8 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   or corner of the screen, with padding from the edges.
 - Drag Start's top or side edge to resize it, as in Windows 10. The height
   is free; the width stops at whole group columns.
+- Full screen mode, on the Settings tab or in the tile area's right-click
+  menu, covers the screen above the taskbar, as in Windows 10.
 */
 // ==/WindhawkModReadme==
 
@@ -137,6 +139,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Default is 0, flush as in Windows 10.
   #! $min: 0
   #! $max: 200
+- fullScreen: "off"
+  $name: Full screen
+  $description: Start covers the screen above the taskbar, as Windows 10 did with Use Start full screen. The All apps list then opens from the rail in place of the tiles. A choice made in the tile area menu holds until this value next changes. Default is Off.
+  $options:
+    - "off": "Off"
+    - "on": "On"
 */
 // ==/WindhawkModSettings==
 
@@ -325,6 +333,7 @@ struct Group {
 enum ThemeChoice { kAutomatic, kLight, kDark };
 enum TileStyle { kMetro, kFluent };
 enum Backdrop { kAcrylic, kMica, kFlat };
+enum FullScreen { kWindowed, kFullScreen };
 
 // An appearance value in effect, set by a tile area menu choice or by its
 // Windhawk setting, and the setting value last seen, -1 for never; see
@@ -342,6 +351,7 @@ struct Layout {
     Choice theme;
     Choice tileStyle;
     Choice background;
+    Choice fullScreen;
     std::vector<Group> groups;
 };
 
@@ -357,6 +367,7 @@ struct Settings {
     std::atomic<int> theme;
     std::atomic<int> tileStyle;
     std::atomic<int> background;
+    std::atomic<int> fullScreen;
     std::atomic<int> groupCells;
     std::atomic<int> tileSize;
     std::atomic<int> tileGap;
@@ -392,7 +403,12 @@ const ChoiceSpec kChoices[] = {
     {L"background", L"Background", {L"acrylic", L"mica", L"flat"},
      {L"Acrylic", L"Mica", L"Flat color"}, &Layout::background,
      &Settings::background},
+    {L"fullScreen", L"Full screen", {L"off", L"on", nullptr},
+     {L"Off", L"On", nullptr}, &Layout::fullScreen, &Settings::fullScreen},
 };
+// The kChoices entry the tile area menu shows as one checkable item, not a
+// submenu.
+constexpr int kFullScreenChoice = 3;
 
 // The tile grid's sizes in px, defaulting to Windows 10's: a 48px Small tile
 // on a 52px cell, 6 cells a group.
@@ -489,12 +505,23 @@ winrt::event_token g_windowSizeToken{};
 xc::Grid g_root{nullptr};
 // Start's height on screen: the layout's, clamped to the monitor (FitHeight).
 double g_height = kStartHeight;
+// Full screen's width on screen, the work area's (FitHeight), 0 until read.
+double g_fullWidth = 0;
+// Full screen mode as the UI shows it (ApplyScreenMode), and whether it shows
+// its All apps view, the list in place of the tiles, rather than the tiles.
+bool g_fullShown = false;
+bool g_fullApps = false;
 // The search box and list together, collapsed when the list is hidden.
 FrameworkElement g_appColumn{nullptr};
 // Clip of the Canvas holding g_appColumn, trimmed to the list's grid column
 // as the list slides (SetListWidth).
 xm::RectangleGeometry g_appClip{nullptr};
 xc::Button g_hamburger{nullptr};
+// The Pinned tiles and All apps rail buttons under the hamburger button,
+// shown only in full screen mode.
+xc::StackPanel g_railViews{nullptr};
+// The tile area's ScrollViewer, hidden behind full screen's All apps view.
+xc::ScrollViewer g_tileScroll{nullptr};
 xc::StackPanel g_appList{nullptr};
 xc::ScrollViewer g_appScroll{nullptr};
 xc::Grid g_jumpOverlay{nullptr};
@@ -561,6 +588,15 @@ void ApplyPlacement();
 void RequestButtonRead();
 double SideRoom();
 void UpdateGrips();
+void ShowFullView(bool apps);
+wf::Size FullScreenSize();
+
+
+// FULL SCREEN CHECKER
+// Checks whether the layout asks for full screen mode.
+bool IsFullScreen() {
+    return g_layout.fullScreen.value == kFullScreen;
+}
 
 
 
@@ -1117,6 +1153,7 @@ void SeedLayout() {
     seeded.theme = g_layout.theme;
     seeded.tileStyle = g_layout.tileStyle;
     seeded.background = g_layout.background;
+    seeded.fullScreen = g_layout.fullScreen;
     g_layout = std::move(seeded);
     g_layout.columns = g_layout.columnsSetting = g_settings.columns;
     g_layout.groups.push_back(std::move(g));
@@ -5254,17 +5291,32 @@ xc::MenuFlyoutItem MenuItem(wchar_t const* text, std::function<void()> onClick,
 
 
 // THE RAIL BUILDER
-// Builds the rail: the hamburger button on top, the rest docked to the bottom
-// as in Windows 10, watched as one Reveal region.
+// Builds the rail: the hamburger button on top, with full screen's Pinned
+// tiles and All apps buttons under it, the rest docked to the bottom as in
+// Windows 10, watched as one Reveal region.
 UIElement BuildRail() {
     ForgetReveal(g_railReveal);
     xc::Grid frame;
     WatchReveal(frame, g_railReveal);
+    xc::StackPanel top;
+    top.VerticalAlignment(VerticalAlignment::Top);
+    frame.Children().Append(top);
     // FitStart sets the tooltip, which names what a click will do.
-    g_hamburger = RailButton(L"\uE700", L"",
-                             [] { ShowAllApps(!g_layout.allApps); });
-    g_hamburger.VerticalAlignment(VerticalAlignment::Top);
-    frame.Children().Append(g_hamburger);
+    g_hamburger = RailButton(L"\uE700", L"", [] {
+        if (IsFullScreen()) {
+            ShowFullView(!g_fullApps);
+        } else {
+            ShowAllApps(!g_layout.allApps);
+        }
+    });
+    top.Children().Append(g_hamburger);
+    g_railViews = xc::StackPanel();
+    g_railViews.Visibility(IsFullScreen() ? Visibility::Visible : Visibility::Collapsed);
+    g_railViews.Children().Append(
+        RailButton(L"\uECA5", L"Pinned tiles", [] { ShowFullView(false); }));
+    g_railViews.Children().Append(
+        RailButton(L"\uE71D", L"All apps", [] { ShowFullView(true); }));
+    top.Children().Append(g_railViews);
 
     xc::StackPanel rail;
     rail.VerticalAlignment(VerticalAlignment::Bottom);
@@ -5907,6 +5959,14 @@ constexpr int kSlideMs = 280;
 constexpr int kMinSlideMs = 100;
 
 
+// LIST SHOWN CHECKER
+// Checks whether the All apps list shows: as g_layout.allApps says, or in
+// full screen mode while its All apps view shows.
+bool ListShown() {
+    return IsFullScreen() ? g_fullApps : g_layout.allApps;
+}
+
+
 // LIST WIDTH SETTER
 // Sets the All apps list column to `width` and Start's width to match, the
 // list's content moving left by what the column lacks; the root's SizeChanged
@@ -5919,15 +5979,20 @@ void SetListWidth(double width) {
         xc::Canvas::SetLeft(g_appColumn, width - kListWidth);
         g_appClip.Rect({0, 0, (float)width, (float)g_height});
     }
+    if (IsFullScreen()) {
+        g_root.Width(g_fullWidth > 0 ? g_fullWidth
+                                     : std::numeric_limits<double>::quiet_NaN());
+        return;
+    }
     g_root.Width(kRailWidth + width + kTileAreaInset +
                  g_shownColumns * (g_grid.groupWidth + g_grid.columnGap));
 }
 
 
 // SLIDE ENDER
-// Ends any running slide and puts the list where g_layout.allApps says,
-// collapsing it when hidden; opening Start calls it, so Start never opens
-// mid-slide.
+// Ends any running slide and puts the list where ListShown says, collapsing
+// it when hidden, and the tile area away behind full screen's All apps view;
+// opening Start calls it, so Start never opens mid-slide.
 void EndSlide() {
     if (g_slideToken) {
         xm::CompositionTarget::Rendering(g_slideToken);
@@ -5937,11 +6002,15 @@ void EndSlide() {
     if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
         return;
     }
-    bool shown = g_layout.allApps;
+    bool shown = ListShown();
     SetListWidth(shown ? kListWidth : 0);
     if (g_appColumn) {
         g_appColumn.Visibility(shown ? Visibility::Visible
                                      : Visibility::Collapsed);
+    }
+    if (g_tileScroll) {
+        g_tileScroll.Visibility(IsFullScreen() && g_fullApps ? Visibility::Collapsed
+                                                             : Visibility::Visible);
     }
 }
 
@@ -5975,15 +6044,16 @@ void StepSlide() {
 
 
 // ALL APPS SLIDER
-// Slides the All apps list toward what g_layout.allApps says from wherever it
-// is now, so a toggle mid-slide reverses it smoothly.
+// Slides the All apps list toward what ListShown says from wherever it is
+// now, so a toggle mid-slide reverses it smoothly; full screen's views switch
+// without one.
 void SlideAllApps() {
     if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
         return;
     }
-    double target = g_layout.allApps ? kListWidth : 0;
+    double target = ListShown() ? kListWidth : 0;
     double distance = std::abs(target - g_listWidth);
-    if (distance < 0.5) {
+    if (distance < 0.5 || IsFullScreen()) {
         EndSlide();
         return;
     }
@@ -6006,14 +6076,14 @@ void SlideAllApps() {
 
 
 // START FITTER
-// Fits Start to the layout: sets the All apps list column as g_layout.allApps
-// says, or leaves it to a running slide, and Start's width to the rail, that
-// column and the group columns.
+// Fits Start to the layout: sets the All apps list column as ListShown says,
+// or leaves it to a running slide, and Start's width to the rail, that column
+// and the group columns, or in full screen mode to the work area.
 void FitStart() {
     if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
         return;
     }
-    bool shown = g_layout.allApps;
+    bool shown = ListShown();
     if (!g_slideToken) {
         EndSlide();
     } else if ((shown ? kListWidth : 0) != g_slideTo) {
@@ -6025,8 +6095,9 @@ void FitStart() {
     }
     if (g_hamburger) {
         xc::ToolTipService::SetToolTip(
-            g_hamburger,
-            winrt::box_value(shown ? L"Hide all apps" : L"Show all apps"));
+            g_hamburger, winrt::box_value(IsFullScreen() && shown ? L"Show pinned tiles"
+                                          : shown                ? L"Hide all apps"
+                                                                 : L"Show all apps"));
     }
 }
 
@@ -6049,6 +6120,22 @@ void ShowAllApps(bool show) {
     FitStart();
     // After SlideAllApps, so the redraw's FitStart leaves the slide running.
     RefitColumns();
+}
+
+
+// FULL SCREEN VIEW SHOWER
+// Shows full screen's All apps view, the list in place of the tiles, when
+// `apps`, else its tiles, as Windows 10's Pinned tiles and All apps buttons
+// did; not saved, as Start opens on the tiles.
+void ShowFullView(bool apps) {
+    if (!IsFullScreen() || g_fullApps == apps) {
+        return;
+    }
+    g_fullApps = apps;
+    Log(L"[full] %s view", apps ? L"All apps" : L"tiles");
+    // So the list never shows again under a jump grid left open.
+    ShowJumpOverlay(false);
+    FitStart();
 }
 
 
@@ -8496,8 +8583,16 @@ bool SyncGrid() {
 // COLUMN FIT COUNTER
 // Counts the group columns that fit, 1 to kMaxColumns, across the work area of
 // the monitor Start is on, beside the rail, the All apps list and what
-// SideRoom keeps clear; fills `where` with that work area, for the log.
+// SideRoom keeps clear, or in full screen mode beside the rail alone; fills
+// `where` with that work area, for the log.
 int FitColumns(std::wstring* where = nullptr) {
+    double step = g_grid.groupWidth + g_grid.columnGap;
+    if (IsFullScreen()) {
+        double width = FullScreenSize().Width;
+        if (where) *where = L"full screen " + std::to_wstring((int)width) + L" DIPs";
+        return std::clamp((int)std::floor((width - kRailWidth - kTileAreaInset) / step),
+                          1, kMaxColumns);
+    }
     HWND wnd = FindStartWindow();
     HMONITOR monitor = wnd ? MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST)
                            : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
@@ -8524,9 +8619,7 @@ int FitColumns(std::wstring* where = nullptr) {
         swprintf_s(s, L"work area %dx%d @ %d%%", w, h, MulDiv(dpi, 100, 96));
         *where = s;
     }
-    return std::clamp(
-        (int)std::floor(room / (g_grid.groupWidth + g_grid.columnGap)), 1,
-        kMaxColumns);
+    return std::clamp((int)std::floor(room / step), 1, kMaxColumns);
 }
 
 
@@ -8673,10 +8766,12 @@ void RefitColumns() {
 
 // TILE AREA BUILDER
 // Builds the scrolling tile area, which tracks the pointer for Reveal and whose
-// right-click menu sets the number of group columns, the theme, tile style and
-// background, and adds feed tiles.
+// right-click menu sets the number of group columns, full screen mode, the
+// theme, tile style and background, and adds feed tiles.
 UIElement BuildTileArea() {
     xc::ScrollViewer scroll;
+    // Before RenderTiles, whose FitStart shows or hides it (EndSlide).
+    g_tileScroll = scroll;
     g_tileColumns = xc::StackPanel();
     g_tileColumns.Orientation(xc::Orientation::Horizontal);
     // A margin on the content rather than ScrollViewer.Padding, which insets
@@ -8698,8 +8793,18 @@ UIElement BuildTileArea() {
                     Commit();
                 }));
         }
+        xc::ToggleMenuFlyoutItem full;
+        full.Text(kChoices[kFullScreenChoice].menu);
+        full.IsChecked(IsFullScreen());
+        full.Click([](auto&&, auto&&) {
+            ChooseAppearance(kFullScreenChoice, IsFullScreen() ? kWindowed : kFullScreen);
+        });
+        menu.Items().Append(full);
         menu.Items().Append(xc::MenuFlyoutSeparator());
         for (int ci = 0; ci < (int)std::size(kChoices); ci++) {
+            if (ci == kFullScreenChoice) {
+                continue;
+            }
             auto const& spec = kChoices[ci];
             xc::MenuFlyoutSubItem sub;
             sub.Text(spec.menu);
@@ -9732,10 +9837,12 @@ void BuildBackdrop() {
 
 // FRAME ROUNDER
 // Rounds the window frame's corners in Fluent style and squares them in
-// Metro: g_root's background, the tint, and clips on g_root's and the
-// backdrop sprite's visuals, which also clip content at the corners.
+// Metro and full screen: g_root's background, the tint, and clips on g_root's
+// and the backdrop sprite's visuals, which also clip content at the corners.
 void RoundFrame() {
-    float radius = g_layout.tileStyle.value == kFluent ? kFrameRadius : 0;
+    // Full screen meets the screen's edges, where rounding would show gaps.
+    float radius =
+        g_layout.tileStyle.value == kFluent && !IsFullScreen() ? kFrameRadius : 0;
     auto corners = CornerRadiusHelper::FromUniformRadius(radius);
     g_root.CornerRadius(corners);
     if (g_tintLayer) {
@@ -9817,14 +9924,37 @@ void RedrawTiles() {
 }
 
 
+// SCREEN MODE APPLIER
+// Applies full screen mode turning on or off, opening on the tiles: shows
+// the rail's view buttons, then places, sizes and fits Start again.
+void ApplyScreenMode() {
+    bool full = IsFullScreen();
+    if (full == g_fullShown) {
+        return;
+    }
+    g_fullShown = full;
+    g_fullApps = false;
+    Log(L"[full] full screen %s", full ? L"on" : L"off");
+    if (g_railViews) {
+        g_railViews.Visibility(full ? Visibility::Visible : Visibility::Collapsed);
+    }
+    ShowJumpOverlay(false);
+    ApplyPlacement();
+    FitStart();
+}
+
+
 // APPEARANCE APPLIER
-// Applies a theme, tile style or background change at once, without
-// restarting Start: re-themes the root and redraws the tiles.
+// Applies a theme, tile style, background or full screen change at once,
+// without restarting Start: re-themes the root and redraws the tiles.
 void ApplyAppearance() {
-    Log(L"[theme] theme %s, tiles %s, background %s",
+    Log(L"[theme] theme %s, tiles %s, background %s, full screen %s",
         kChoices[0].names[g_layout.theme.value],
         kChoices[1].names[g_layout.tileStyle.value],
-        kChoices[2].names[g_layout.background.value]);
+        kChoices[2].names[g_layout.background.value],
+        kChoices[kFullScreenChoice].names[g_layout.fullScreen.value]);
+    // First, as the frame's corners follow it (RoundFrame).
+    ApplyScreenMode();
     ApplyTheme();
     RedrawTiles();
 }
@@ -9832,7 +9962,8 @@ void ApplyAppearance() {
 
 // APPEARANCE CHOOSER
 // Chooses value `value` of kChoices[`choice`] from the tile area menu, saves
-// it, and applies it; it holds until its Windhawk setting next changes.
+// it, and applies it (ApplyAppearance); it holds until its Windhawk setting
+// next changes.
 void ChooseAppearance(int choice, int value) {
     (g_layout.*kChoices[choice].field).value = value;
     if (g_layoutLoaded) {
@@ -10326,17 +10457,41 @@ double MaxStartHeight() {
 }
 
 
+// FULL SCREEN SIZE READER
+// Reads the size full screen Start covers in DIPs: the work area of the
+// monitor its window is on.
+wf::Size FullScreenSize() {
+    StartGeometry geo;
+    if (ReadStartGeometry(geo)) {
+        return {(float)(geo.width - geo.inset.Left - geo.inset.Right),
+                (float)(geo.height - geo.inset.Top - geo.inset.Bottom)};
+    }
+    auto bounds = Window::Current().Bounds();
+    return {bounds.Width, bounds.Height};
+}
+
+
 // HEIGHT FITTER
 // Fits Start's height to the layout's, clamped to `max` or what the monitor
 // holds (MaxStartHeight), without saving the clamp, so one height serves
-// every monitor; sets g_height, g_root and the All apps list's clip.
+// every monitor, or in full screen mode its size to FullScreenSize; sets
+// g_height, g_root and the All apps list's clip.
 void FitHeight(double max = 0) {
     if (!g_root) {
         return;
     }
-    double asked = g_layout.height > 0 ? g_layout.height : kStartHeight;
-    double height =
-        std::clamp(asked, kMinStartHeight, max > 0 ? max : MaxStartHeight());
+    double height;
+    if (IsFullScreen()) {
+        auto size = FullScreenSize();
+        height = size.Height;
+        if (size.Width != g_fullWidth) {
+            g_fullWidth = size.Width;
+            SetListWidth(g_listWidth);
+        }
+    } else {
+        double asked = g_layout.height > 0 ? g_layout.height : kStartHeight;
+        height = std::clamp(asked, kMinStartHeight, max > 0 ? max : MaxStartHeight());
+    }
     if (height == g_height && g_root.Height() == height) {
         return;
     }
@@ -10349,16 +10504,25 @@ void FitHeight(double max = 0) {
 
 
 // PLACEMENT CHOOSER
-// Chooses where FrameRoot puts Start in its window, from the Start position
-// settings and the Start button's rect; Windows' own placement when the
-// setting asks for it or the button cannot be found.
+// Chooses where FrameRoot puts Start in its window, from full screen mode,
+// the Start position settings and the Start button's rect; Windows' own
+// placement when the setting asks for it or the button cannot be found.
 // With Start button, Start's left edge meets the button's, as in Windows 10,
 // moved left as far as it must to stay on the screen.
 Placement ChoosePlacement() {
     Placement p;
     int mode = g_settings.position;
     StartGeometry geo;
-    if (mode == kPosWindows || !ReadStartGeometry(geo)) {
+    bool known = ReadStartGeometry(geo);
+    if (IsFullScreen()) {
+        // At the work area's top left, whatever the Start position.
+        p.windows = false;
+        p.h = HorizontalAlignment::Left;
+        p.v = VerticalAlignment::Top;
+        if (known) p.margin = geo.inset;
+        return p;
+    }
+    if (mode == kPosWindows || !known) {
         return p;
     }
     double pad = g_settings.edgePadding;
@@ -10779,8 +10943,10 @@ void BuildGrips() {
 
 // GRIP UPDATER
 // Shows the grips on the edges Start is free to move, those away from the
-// sides it is anchored to (g_anchorH, g_anchorV), and hides the rest.
+// sides it is anchored to (g_anchorH, g_anchorV), and hides the rest, and all
+// of them in full screen mode.
 void UpdateGrips() {
+    bool full = IsFullScreen();
     bool left = g_anchorH == HorizontalAlignment::Right ||
                 g_anchorH == HorizontalAlignment::Center;
     bool right = g_anchorH == HorizontalAlignment::Left ||
@@ -10792,7 +10958,7 @@ void UpdateGrips() {
     for (auto const& g : g_grips) {
         bool free = (!g.dx || (g.dx < 0 ? left : right)) &&
                     (!g.dy || (g.dy < 0 ? top : bottom));
-        g.el.Visibility(free ? Visibility::Visible : Visibility::Collapsed);
+        g.el.Visibility(free && !full ? Visibility::Visible : Visibility::Collapsed);
     }
 }
 
@@ -11057,6 +11223,9 @@ void Inject() {
         if (!g_layoutLoaded) {
             ReconcileAppearance();
         }
+        // A new UI opens on full screen's tiles, if full screen is on.
+        g_fullShown = IsFullScreen();
+        g_fullApps = false;
 
         g_root = xc::Grid();
         g_root.Name(kRootName);
@@ -11165,7 +11334,11 @@ void Inject() {
                     RequestAppsRefresh(kAskOpen);
                     PrefetchJumpLists();
                     SettleFlips();
+                    // Full screen opens on its tiles, as in Windows 10.
+                    g_fullApps = false;
                     EndSlide();
+                    // Retitles the hamburger button for the view.
+                    FitStart();
                     // Before the entrance, which animates the columns it finds.
                     RefitColumns();
                 }
@@ -11294,6 +11467,8 @@ void Remove() {
     g_appColumn = nullptr;
     g_appClip = nullptr;
     g_hamburger = nullptr;
+    g_railViews = nullptr;
+    g_tileScroll = nullptr;
     g_blurHost = nullptr;
     g_backdropSprite = nullptr;
     g_backdropAsked = -1;
@@ -11449,9 +11624,11 @@ void LoadSettings() {
         g_settings.groupCells.load(), g_settings.tileSize.load(),
         g_settings.tileGap.load(), g_settings.columnGap.load(),
         g_settings.groupGap.load());
-    Log(L"[settings] position %d (across %d, up and down %d), edge padding %dpx",
+    Log(L"[settings] position %d (across %d, up and down %d), edge padding %dpx, "
+        L"full screen %s",
         g_settings.position.load(), g_settings.across.load(),
-        g_settings.upDown.load(), g_settings.edgePadding.load());
+        g_settings.upDown.load(), g_settings.edgePadding.load(),
+        kChoices[kFullScreenChoice].names[g_settings.fullScreen.load()]);
 }
 
 
