@@ -106,7 +106,7 @@ update breaks something.
   check asking for a close, only an activation after a newer hide signal, with
   Start uncloaked and visible again, counts (#31).
 - **Popups:** Flyouts and other popups are clipped at Start's frame edge, so
-  inline UI is used instead, like the RSS URL bar.
+  UI is drawn in the mod's own tree instead, like the dialog (`ShowDialog`).
 - **Rebuilding during a drag:** rebuilding tiles mid-drag destroys the drag
   source, and the drag never ends. `Commit` defers `RenderTiles` until
   `FinishDrag`.

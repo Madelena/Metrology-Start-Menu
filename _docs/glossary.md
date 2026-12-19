@@ -17,6 +17,8 @@ Terms marked *(planned, #n)* describe something that does not exist yet; the iss
 | **Theme** | Light or dark, set by the Theme setting or the tile area menu: **Automatic** follows Windows' app mode; **Light** and **Dark** stay put when Windows' mode changes, though accent changes still apply. |
 | **Tile style** | The overall look, set by the Tile style setting or the tile area menu: **Metro** (accent-filled tiles with white text, square corners) or **Fluent** (surface-filled tiles with text in the theme's color, rounded corners on tiles and the window frame). |
 | **Surface color** | A Fluent tile's fill: translucent white, faint in the dark theme and strong in the light one. Live faces show it too; a face with a background image keeps white text. |
+| **Dialog** | A card over the middle of Start, with all of Start dimmed behind it, where text is typed: Rename tile, Change icon, Add RSS feed tile, and adding or editing a tile's feed. Enter or its primary button applies; Escape, Cancel or a click on the dimmed area cancels; Reset, shown once a tile has a custom name or icon, removes it. Its corners follow the tile style. It replaced the edit bar, once called the feed bar. |
+| **Icon preview** | The square in the Change icon dialog: the tile's icon on its fill, with the typed or browsed image over it once that loads. |
 | **Entrance animation** | Each group column rises and fades in, staggered left to right. It plays when Start opens after being out of focus for more than 1s. |
 | **Full screen mode** | Start covering the screen above the taskbar *(planned, #20)*. |
 
@@ -65,7 +67,6 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Insert bar** | The line that marks where a dragged group would land: in the gap above a group, or below a column's last group. |
 | **Cell** | The grid unit inside a group: a Small tile plus the gap between tiles, 52px by default (a 48px tile and a 4px gap). A group is 6 or 8 cells wide, 3 or 4 Medium tiles across. All of these are Windhawk settings. |
 | **Gap strip** | The empty strip below each group, as tall as the gap between groups setting (24px by default). During a drag it is part of the group's drop target, and its dwell opens the spare rows. |
-| **Edit bar** | The inline bar above the tile area where text is typed: an RSS or Atom URL for a new RSS tile or a tile's feed, a custom name, or a custom icon. Once called the feed bar. |
 
 
 ## Tiles
@@ -122,9 +123,10 @@ All are right-click menus, also called context menus.
 | **Reflow** | What changing tiles per group (6 or 8 cells) does to every group: its tiles pack into the new width in reading order, Small tiles that share a 2x2 block moving together. |
 | **Rename group** | Edit a group name in place. |
 | **Show or hide All apps** | Toggle the All apps list with the hamburger button. The choice is saved in the layout. |
-| **Rename tile** | Give a tile a custom name in the edit bar, from Customize in the tile menu. Blank text or Reset name goes back to the app's name. |
-| **Change icon** | Give a tile a custom icon in the edit bar, from Customize in the tile menu. Blank text or Reset icon goes back to the app's icon. |
-| **Add feed** | Add an RSS feed to any tile from Live tile sources, in the edit bar. Each feed there can be shown or hidden, edited, or removed. |
+| **Rename tile** | Give a tile a custom name in a dialog, from Customize in the tile menu. Blank text or Reset name goes back to the app's name. |
+| **Change icon** | Give a tile a custom icon in a dialog, from Customize in the tile menu: type an image path or http(s) URL, or Browse. Blank text or Reset icon goes back to the app's icon. |
+| **Browse** | Pick a custom icon's image file with Windows' file picker, from the Change icon dialog. If Start closed while the picker was open, the picked image applies at once. |
+| **Add feed** | Add an RSS feed to any tile from Live tile sources, in a dialog. Each feed there can be shown or hidden, edited, or removed. |
 | **Commit** | Save the layout and redraw the tile area. During a drag, the redraw waits until the drag ends. |
 
 
