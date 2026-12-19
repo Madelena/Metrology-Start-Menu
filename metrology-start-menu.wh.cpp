@@ -139,7 +139,9 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <optional>
 #include <set>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 #undef GetCurrentTime
@@ -2421,7 +2423,7 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
 
 // A media session's track, as the tile it maps to shows it.
 struct NowPlaying {
-    // Ordered so that a higher state wins when sessions share a tile.
+    // Ordered for PollMedia's rank when sessions share a tile.
     enum State { Stopped, Paused, Playing } state = Stopped;
     std::wstring source;  // the session's SourceAppUserModelId
     std::wstring title, artist, album;
@@ -2455,7 +2457,9 @@ struct MediaWatch {
     std::map<std::wstring, ArtEntry> arts;        // by source and track
     std::map<std::wstring, std::wstring> exes;    // TileExe's, by tile id
     std::map<std::wstring, int32_t> errors;       // last logged per source
-    std::wstring signature;                       // of the tracks last published
+    // Of the tracks last published; no poll yields the sentinel, so the first
+    // publishes even an empty map over g_nowPlaying's pre-reload tracks.
+    std::wstring signature = L"\x01";
     NowPlayingMap published;                      // those tracks
     ULONGLONG prunedAt = 0;
 };
@@ -2496,6 +2500,9 @@ std::wstring TileExe(std::wstring const& id, MediaWatch& w) {
 std::wstring MatchSession(std::wstring const& source,
                           std::vector<TileApp> const& tiles, MediaWatch& w) {
     std::wstring src = Lower(source);
+    if (src.empty()) {
+        return {};
+    }
     for (auto const& t : tiles) {
         if (Lower(t.id) == src) return t.id;
     }
@@ -2510,6 +2517,9 @@ std::wstring MatchSession(std::wstring const& source,
     // Some players report a full path; only the exe name is compared.
     std::wstring exe = src.substr(src.find_last_of(L"\\/") + 1);
     std::wstring stem = exe.ends_with(L".exe") ? exe.substr(0, exe.size() - 4) : exe;
+    if (stem.empty()) {
+        return {};
+    }
     exe = stem + L".exe";
     for (auto const& t : tiles) {
         if (TileExe(t.id, w) == exe) return t.id;
@@ -2518,7 +2528,9 @@ std::wstring MatchSession(std::wstring const& source,
         std::wstring id = Lower(t.id);
         std::wstring last = id.substr(id.find_last_of(L".\\") + 1);
         bool desktop = id.find(L'!') == std::wstring::npos;
-        if (Lower(t.name) == stem || (desktop && last == stem)) return t.id;
+        // RenderTiles publishes "" for a tile whose app is not enumerated yet.
+        bool named = !t.name.empty() && Lower(t.name) == stem;
+        if (named || (desktop && last == stem)) return t.id;
     }
     return {};
 }
@@ -2626,6 +2638,13 @@ void PruneArt(std::set<std::wstring> const& keep) {
 }
 
 
+// ART KEY MAKER
+// Makes the key a track's album art is kept under in MediaWatch::arts.
+std::wstring ArtKey(NowPlaying const& np) {
+    return np.source + L"\n" + np.title + L"\n" + np.artist + L"\n" + np.album;
+}
+
+
 // ART READER
 // Reads a showing track's album art into the cache (SaveArt) at tick `now`
 // and returns its file URI, empty for none; a track's art is read 3 times, 2s
@@ -2638,8 +2657,7 @@ std::wstring ReadArt(
     if (!np.Shows()) {
         return {};
     }
-    ArtEntry& art =
-        w.arts[np.source + L"\n" + np.title + L"\n" + np.artist + L"\n" + np.album];
+    ArtEntry& art = w.arts[ArtKey(np)];
     art.seenAt = now;
     if (art.reads < 3 && (art.reads == 0 || now - art.readAt >= 2000)) {
         art.reads++;
@@ -2706,6 +2724,11 @@ void PollMedia(mc::GlobalSystemMediaTransportControlsSessionManager const& manag
                 auto state = np.state;
                 np = old->second;
                 np.state = state;
+                // Else PruneArt would delete art the tile still shows once
+                // reads have timed out for a minute.
+                if (auto art = w.arts.find(ArtKey(np)); art != w.arts.end()) {
+                    art->second.seenAt = now;
+                }
             } else if (auto props = read.GetResults()) {
                 np.title = props.Title();
                 np.artist = props.Artist();
@@ -2713,8 +2736,14 @@ void PollMedia(mc::GlobalSystemMediaTransportControlsSessionManager const& manag
                 np.album = props.AlbumTitle();
                 np.art = ReadArt(np, props, now, w);
             }
+            // A browser can hold an untitled session beside a titled one, and
+            // GetSessions' order varies, so a full rank keeps the pick stable.
+            auto rank = [](NowPlaying const& n) {
+                return std::tuple(n.Shows(), n.state, std::wstring_view(n.source),
+                                  std::wstring_view(n.title));
+            };
             auto it = media->find(tile);
-            if (it == media->end() || np.state > it->second.state) {
+            if (it == media->end() || rank(np) > rank(it->second)) {
                 (*media)[tile] = std::move(np);
             }
         } catch (winrt::hresult_error const& e) {
@@ -2813,7 +2842,8 @@ void WatchMedia() {
                 retryAt = GetTickCount64() + 60000;
             }
             g_mediaUnavailable = !manager;
-            // Tracks from a manager that went away would stay on their tiles.
+            // Tracks from a manager that went away, or from before a reload,
+            // would stay on their tiles.
             if (!manager && !w.signature.empty()) {
                 w.signature.clear();
                 w.published.clear();
