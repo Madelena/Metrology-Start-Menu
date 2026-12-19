@@ -51,9 +51,12 @@ Tail mod log.
 ## Settings that also have a menu
 
 A mod cannot write its own Windhawk settings, so a setting that a right-click
-menu also changes can disagree with the menu. `ReconcileColumns` decides which
-wins for the group column count, the only such setting today; give any new one
-the same rule.
+menu also changes can disagree with the menu. The menu choice is saved in
+layout.json with the setting value last seen, and wins until the setting
+next changes. `ReconcileColumns` applies this to the group column count, and
+`ReconcileAppearance` to the theme, tile style and background, which, having
+no older menu choice to keep, take the setting the first time they see it;
+give any new one the same rule.
 
 ## Design rules
 
