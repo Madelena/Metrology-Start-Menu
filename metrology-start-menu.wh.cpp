@@ -5982,9 +5982,9 @@ bool ListShown() {
 
 // LIST WIDTH SETTER
 // Sets the All apps list column to `width` and Start's width to match, the
-// list's content moving left by what the column lacks, and the mobile device
-// panel beside it; the root's SizeChanged resizes the backdrop and frame
-// clips in the same layout pass.
+// list's content moving left by what the column lacks, and places Start and
+// the mobile device panel again; the root's SizeChanged resizes the backdrop
+// and frame clips in the same layout pass.
 void SetListWidth(double width) {
     g_listWidth = width;
     // Pixels rather than Auto, so the column cannot grow back to fit anything.
@@ -6000,8 +6000,13 @@ void SetListWidth(double width) {
         g_root.Width(kRailWidth + width + kTileAreaInset +
                      g_shownColumns * (g_grid.groupWidth + g_grid.columnGap));
     }
-    // In the same frame, so the mobile device panel keeps pace with a slide.
-    PlaceCompanion();
+    // In the same frame, so the mobile device panel keeps pace with a slide,
+    // as does Start button placement, which moves Start to keep it on screen.
+    if (g_settings.position == kPosStartButton && !IsFullScreen() && g_injected) {
+        ApplyPlacement();
+    } else {
+        PlaceCompanion();
+    }
 }
 
 
@@ -10659,7 +10664,8 @@ void ApplyPlacement() {
                    (int)p.v, p.margin.Left, p.margin.Top, p.margin.Right,
                    p.margin.Bottom);
     }
-    if (logged != line) {
+    // A slide moves Start every frame, so only where it settles is logged.
+    if (logged != line && !g_slideToken) {
         logged = line;
         Log(L"%s", line);
     }
@@ -11406,11 +11412,8 @@ std::vector<HWND> FindTaskbars() {
 
 
 // THE BUTTON THREAD
-// Runs until the mod unloads: on each request, and once more a second later
-// for a taskbar still settling after an app launched, reads every taskbar's
-// Start button, and places Start again when one moved.
-// UI Automation calls into explorer and can take hundreds of ms, which is why
-// this is not done on Start's UI thread as Start opens.
+// Reads every taskbar's Start button on each request, and again a second
+// later for a taskbar still settling, placing Start again when one moved.
 void RunButtonThread() {
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     winrt::com_ptr<IUIAutomation> uia;
@@ -11420,6 +11423,8 @@ void RunButtonThread() {
         Log(L"[button] UI Automation unavailable: %08X", hr);
     }
     bool again = false;
+    // A thread of its own, as UI Automation calls into explorer and can take
+    // hundreds of ms, too long for Start's UI thread as Start opens.
     while (!g_unloading) {
         DWORD r = WaitForSingleObject(g_buttonWake, again ? 1000 : INFINITE);
         if (g_unloading) {
@@ -11624,8 +11629,8 @@ void Inject() {
             wf::Size size = e.NewSize();
             if (g_frameClip) g_frameClip.Size({size.Width, size.Height});
             if (g_backdropClip) g_backdropClip.Size({size.Width, size.Height});
-            // Start button placement keeps a wider Start on the screen, once
-            // any slide has settled.
+            // Start button placement keeps a resized Start on the screen;
+            // SetListWidth already placed it for each step of a slide.
             if (!g_slideToken && g_settings.position == kPosStartButton) {
                 QueuePlacement();
             }
