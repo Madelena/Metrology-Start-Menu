@@ -5788,20 +5788,17 @@ bool IsTransparencyOn() {
 
 // BACKDROP CONTEXT LOGGER
 // Logs what can stop a backdrop from showing what is behind Start: the
-// CoreWindow's styles and DWM backdrop attributes, Transparency effects, and
-// energy saver.
+// CoreWindow's styles and DWM system backdrop type, Transparency effects,
+// and energy saver.
 void LogBackdropContext() {
     HWND wnd = FindStartWindow();
     LONG_PTR exStyle = wnd ? GetWindowLongPtrW(wnd, GWL_EXSTYLE) : 0;
-    // 38 is DWMWA_SYSTEMBACKDROP_TYPE and 17 DWMWA_USE_HOSTBACKDROPBRUSH,
-    // both newer than MinGW's dwmapi.h; -1 means the read failed.
+    // 38 is DWMWA_SYSTEMBACKDROP_TYPE, newer than MinGW's dwmapi.h; -1 means
+    // the read failed. DWMWA_USE_HOSTBACKDROPBRUSH (17) is set-only, so it is
+    // not logged.
     int systemBackdrop = -1;
-    BOOL hostBrush = -1;
     HRESULT typeHr = wnd ? DwmGetWindowAttribute(wnd, (DWMWINDOWATTRIBUTE)38,
                                                  &systemBackdrop, sizeof systemBackdrop)
-                         : E_HANDLE;
-    HRESULT hostHr = wnd ? DwmGetWindowAttribute(wnd, (DWMWINDOWATTRIBUTE)17,
-                                                 &hostBrush, sizeof hostBrush)
                          : E_HANDLE;
     DWORD enable = 99, saver = 99, size = sizeof(DWORD);
     SHRegGetValueW(HKEY_CURRENT_USER,
@@ -5813,10 +5810,8 @@ void LogBackdropContext() {
                    L"EnergySaverState", SRRF_RT_REG_DWORD, nullptr, &saver, &size);
     SYSTEM_POWER_STATUS power{};
     GetSystemPowerStatus(&power);
-    Log(L"[backdrop] window %p exstyle %08llX, DWM system backdrop %d (%08X), "
-        L"host backdrop brush %d (%08X)",
-        wnd, (unsigned long long)exStyle, systemBackdrop, typeHr, (int)hostBrush,
-        hostHr);
+    Log(L"[backdrop] window %p exstyle %08llX, DWM system backdrop %d (%08X)",
+        wnd, (unsigned long long)exStyle, systemBackdrop, typeHr);
     Log(L"[backdrop] transparency effects %s (registry %lu), energy saver state "
         L"%lu, saver flag %d",
         IsTransparencyOn() ? L"on" : L"off", enable, saver,
