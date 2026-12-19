@@ -62,7 +62,8 @@ Everything to the right of the All apps list: the scrolling surface that holds t
 | **Drop slot** | The outlined empty square that marks where a dragged tile or app row would land, while the dragged tile stays home, dimmed. |
 | **Spare rows** | Two empty cell rows that open below a group after a 1s hover there during a tile drag, so a tile can land below the group's last row. |
 | **Insert bar** | The line that marks where a dragged group would land: in the gap above a group, or below a column's last group. |
-| **Cell** | The grid unit inside a group: 52px, holding a 48px Small tile. A group is 6 cells wide; 8 cells is *(planned, #19)*. |
+| **Cell** | The grid unit inside a group: a Small tile plus the gap between tiles, 52px by default (a 48px tile and a 4px gap). A group is 6 or 8 cells wide, 3 or 4 Medium tiles across. All of these are Windhawk settings. |
+| **Gap strip** | The empty strip below each group, as tall as the gap between groups setting (24px by default). During a drag it is part of the group's drop target, and its dwell opens the spare rows. |
 | **Feed bar** | The inline bar where an RSS or Atom URL is typed to add an RSS tile. |
 
 

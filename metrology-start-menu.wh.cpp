@@ -37,6 +37,31 @@
   $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20.
   #! $min: 1
   #! $max: 20
+- mediumTilesAcross: "3"
+  $name: Tiles per group
+  $description: How many Medium tiles fit across a group. Narrowing a group keeps every tile, moving the ones that no longer fit down into it.
+  $options:
+    - "3": "3 Medium tiles (6 cells)"
+    - "4": "4 Medium tiles (8 cells)"
+- tileSize: 48
+  $name: Small tile size (px)
+  $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them.
+  #! $min: 24
+  #! $max: 120
+- tileGap: 4
+  $name: Gap between tiles (px)
+  $description: Space between neighbouring tiles in a group.
+  #! $min: 1
+  #! $max: 24
+- groupColumnGap: 32
+  $name: Gap between group columns (px)
+  #! $min: 1
+  #! $max: 160
+- groupGap: 24
+  $name: Gap between groups (px)
+  $description: Space below each group in a group column, above the next group's name.
+  #! $min: 8
+  #! $max: 96
 - entrance: "on"
   $name: Entrance animation
   $description: Group columns rise and fade in when Start opens.
@@ -120,13 +145,10 @@ namespace xa = winrt::Windows::UI::Xaml::Media::Animation;
 // =============================================================================
 // CONSTANTS AND STATE
 // =============================================================================
-// Sizes follow Windows 10: a 48px small tile on a 52px grid, 6 cells a group.
+// Fixed sizes and shared state; the tile grid's sizes are settings (TileGrid).
 
 constexpr wchar_t kRootName[] = L"Win10StartTilesRoot";
 constexpr wchar_t kIconFont[] = L"Segoe Fluent Icons,Segoe MDL2 Assets";
-constexpr double kCell = 52;
-constexpr int kGroupCells = 6;
-constexpr double kGroupWidth = kCell * kGroupCells;
 constexpr double kRailWidth = 48;
 constexpr double kListWidth = 280;
 constexpr double kStartHeight = 680;
@@ -176,7 +198,29 @@ struct Settings {
     std::atomic<int> flipSec;
     std::atomic<int> toasts;
     std::atomic<bool> entrance;
+    std::atomic<int> groupCells;
+    std::atomic<int> tileSize;
+    std::atomic<int> tileGap;
+    std::atomic<int> columnGap;
+    std::atomic<int> groupGap;
 };
+
+// The tile grid's sizes in px, defaulting to Windows 10's: a 48px Small tile
+// on a 52px cell, 6 cells a group.
+struct TileGrid {
+    double small = 48;      // a Small tile's side
+    double gap = 4;         // between tiles, half of it on each tile's edge
+    double cell = 52;       // small + gap, the step between cells
+    int cells = 6;          // cells across a group
+    double groupWidth = 312;
+    double columnGap = 32;  // right of each group column
+    double groupGap = 24;   // the gap strip below each group
+    bool operator==(TileGrid const&) const = default;
+};
+
+// UI thread only: the grid the tiles on screen were laid out with, which
+// SyncGrid moves to the settings outside a drag, so drag math matches them.
+TileGrid g_grid;
 
 // What is being dragged; the DataPackage carries text only to satisfy XAML,
 // since reading it back is async and the UI thread cannot block on it.
@@ -187,8 +231,8 @@ struct DragState {
     int tile = -1;
     // Where the pointer holds the dragged tile, from its top-left; an app row
     // has no tile yet, so it holds a Medium tile by the middle.
-    double grabX = kCell;
-    double grabY = kCell;
+    double grabX = g_grid.cell;
+    double grabY = g_grid.cell;
 };
 
 std::atomic<bool> g_unloading{false};
@@ -251,13 +295,14 @@ void UpdateBadges();
 HWND FindStartWindow();
 std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
+bool SyncGrid();
 
 
 
 // =============================================================================
 // TILE PLACEMENT
 // =============================================================================
-// Places tiles on a group's grid of cells, kGroupCells wide, as Windows 10 did.
+// Places tiles on a group's grid, g_grid.cells cells wide, as Windows 10 did.
 
 
 // CELL STEPPER
@@ -307,7 +352,7 @@ void ArrangeTiles(std::vector<Tile>& tiles, int anchor, bool collapse = true) {
 
     std::vector<int> done;
     auto fits = [&](Tile const& t) {
-        if (t.col + kSpanCols[t.size] > kGroupCells) return false;
+        if (t.col + kSpanCols[t.size] > g_grid.cells) return false;
         for (int j : done) {
             if (TilesCollide(t, tiles[j])) return false;
         }
@@ -317,7 +362,7 @@ void ArrangeTiles(std::vector<Tile>& tiles, int anchor, bool collapse = true) {
         Tile& t = tiles[i];
         int step = CellStep(t.size);
         if (placed(t)) {
-            t.col = std::clamp(t.col, 0, kGroupCells - kSpanCols[t.size]);
+            t.col = std::clamp(t.col, 0, g_grid.cells - kSpanCols[t.size]);
             t.col -= t.col % step;
             t.row -= t.row % step;
             while (!fits(t)) t.row += step;
@@ -326,7 +371,7 @@ void ArrangeTiles(std::vector<Tile>& tiles, int anchor, bool collapse = true) {
             // rows below every tile are empty.
             bool found = false;
             for (int r = 0; !found; r += step) {
-                for (int c = 0; !found && c + kSpanCols[t.size] <= kGroupCells;
+                for (int c = 0; !found && c + kSpanCols[t.size] <= g_grid.cells;
                      c += step) {
                     t.row = r;
                     t.col = c;
@@ -521,6 +566,11 @@ bool ReconcileColumns() {
 // giving cells to tiles saved without them; false when there is none or it
 // does not parse.
 bool LoadLayout() {
+    // First, so the groups below, or SeedLayout's on false, are arranged for
+    // the group width the settings ask for, as is the layout kept on false.
+    if (SyncGrid()) {
+        for (auto& g : g_layout.groups) ArrangeTiles(g.tiles, -1);
+    }
     HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_READ, FILE_SHARE_READ,
                            nullptr, OPEN_EXISTING, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -1987,9 +2037,8 @@ wf::Point g_dragPress{};
 // The dragged tile's or group's own element, dimmed while it is dragged;
 // strong, since a group's panel has no event handlers (see g_hidden).
 UIElement g_dragSource{nullptr};
-// Heights of the gap strip below each group, also a closed new group zone's,
-// and of an open new group zone.
-constexpr double kSpareStrip = 24;
+// Height of an open new group zone; a closed one is as tall as the gap strip
+// below each group, g_grid.groupGap.
 constexpr double kZoneOpen = 56;
 // One per group column, rebuilt by RenderTiles and shown only during a drag,
 // as a thin strip until a dwell opens it (TrackDragHover).
@@ -2103,7 +2152,7 @@ void ToggleNewGroupZones(bool show) {
         if (!host) {
             continue;
         }
-        AnimateHeight(view.zone, view.grow, view.target, kSpareStrip, false);
+        AnimateHeight(view.zone, view.grow, view.target, g_grid.groupGap, false);
         view.label.Opacity(0);
         host.Visibility(show ? Visibility::Visible : Visibility::Collapsed);
     }
@@ -2122,8 +2171,8 @@ int CanvasRows(GroupView const& view) {
 // Fits a group canvas to CanvasRows, in place, animated when `animate`.
 void FitCanvas(GroupView& view, bool animate) {
     if (auto canvas = view.canvas.get()) {
-        AnimateHeight(canvas, view.grow, view.target, CanvasRows(view) * kCell,
-                      animate);
+        AnimateHeight(canvas, view.grow, view.target,
+                      CanvasRows(view) * g_grid.cell, animate);
     }
 }
 
@@ -2159,8 +2208,8 @@ void ToggleSpareArea(int area, bool open) {
     }
     view.open = open;
     Log(L"[drag] new group zone %d %s", area - groups, open ? L"open" : L"closed");
-    AnimateHeight(view.zone, view.grow, view.target, open ? kZoneOpen : kSpareStrip,
-                  true);
+    AnimateHeight(view.zone, view.grow, view.target,
+                  open ? kZoneOpen : g_grid.groupGap, true);
     view.label.Opacity(open ? 0.35 : 0);
 }
 
@@ -2180,7 +2229,7 @@ void TrackDragHover(DragEventArgs const& e) {
     int groups = (int)g_groupViews.size();
     int best = -1;
     bool bestOpen = false;
-    double bestDist = kCell;
+    double bestDist = g_grid.cell;
     for (int area = 0; area < groups + (int)g_newGroupZones.size(); area++) {
         FrameworkElement el{nullptr};
         double top = 0, bottom = 0;
@@ -2193,8 +2242,8 @@ void TrackDragHover(DragEventArgs const& e) {
             }
             // The spare rows' position: below the home layout, through the
             // gap strip under the canvas.
-            top = view.rows * kCell;
-            bottom = CanvasRows(view) * kCell + kSpareStrip;
+            top = view.rows * g_grid.cell;
+            bottom = CanvasRows(view) * g_grid.cell + g_grid.groupGap;
             open = view.spareOpen;
         } else {
             auto const& view = g_newGroupZones[area - groups];
@@ -2205,17 +2254,17 @@ void TrackDragHover(DragEventArgs const& e) {
                 continue;
             }
             el = view.zone;
-            bottom = view.open ? kZoneOpen : kSpareStrip;
+            bottom = view.open ? kZoneOpen : g_grid.groupGap;
             open = view.open;
         }
         auto p = e.GetPosition(el);
-        bool inColumn = p.X >= 0 && p.X < kGroupWidth;
+        bool inColumn = p.X >= 0 && p.X < g_grid.groupWidth;
         // Below a new group zone is the empty rest of its column, which it owns.
         bool below = inColumn && p.Y >= bottom && area < groups;
         double dist = p.Y < top ? top - p.Y : 0;
         // Nearby is over the area or within a cell above it, never below, where
         // the next group's header is a drop target of its own.
-        bool nearby = inColumn && !below && dist <= kCell;
+        bool nearby = inColumn && !below && dist <= g_grid.cell;
         if (open && !nearby && !below) {
             ToggleSpareArea(area, false);
         }
@@ -3537,8 +3586,8 @@ void SettleFlips() {
 std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const& tile,
                                            std::shared_ptr<TileChrome> const& chrome,
                                            FrameworkElement const& iconFace) {
-    double w = kSpanCols[tile.size] * kCell - 4;
-    double h = kSpanRows[tile.size] * kCell - 4;
+    double w = kSpanCols[tile.size] * g_grid.cell - g_grid.gap;
+    double h = kSpanRows[tile.size] * g_grid.cell - g_grid.gap;
     std::shared_ptr<FlipState> flip;
     std::vector<std::wstring> links;
     int toastFace = -1;
@@ -3623,10 +3672,10 @@ Tile DraggedTile() {
 std::pair<int, int> DropCell(wf::Point pos) {
     int size = DraggedTile().size;
     int step = CellStep(size);
-    double block = kCell * step;
+    double block = g_grid.cell * step;
     int col = (int)std::lround((pos.X - g_drag.grabX) / block) * step;
     int row = (int)std::lround((pos.Y - g_drag.grabY) / block) * step;
-    col = std::clamp(col, 0, kGroupCells - kSpanCols[size]);
+    col = std::clamp(col, 0, g_grid.cells - kSpanCols[size]);
     return {std::max(row, 0), col - col % step};
 }
 
@@ -3737,20 +3786,21 @@ void PreviewDrop(int gi, int row, int col) {
     int source = g_drag.kind == DragState::TileItem && g_drag.group == gi
                      ? g_drag.tile
                      : -1;
+    double cell = g_grid.cell;
     for (size_t i = 0; i < view.cells.size(); i++) {
         if ((int)i != source) {
-            SlideTile(view, i, (tiles[i].col - view.cells[i].second) * kCell,
-                      (tiles[i].row - view.cells[i].first) * kCell);
+            SlideTile(view, i, (tiles[i].col - view.cells[i].second) * cell,
+                      (tiles[i].row - view.cells[i].first) * cell);
         }
     }
     Tile const& landed = tiles[anchor];
     if (auto slot = view.slot) {
-        // The whole cell span, so its outline runs in the 2px tile margin
-        // around the tile-sized drag visual, which hid one drawn tile-sized.
-        slot.Width(kSpanCols[landed.size] * kCell);
-        slot.Height(kSpanRows[landed.size] * kCell);
-        xc::Canvas::SetLeft(slot, landed.col * kCell);
-        xc::Canvas::SetTop(slot, landed.row * kCell);
+        // The whole cell span, so its outline runs in the tile margin around
+        // the tile-sized drag visual, which hid one drawn tile-sized.
+        slot.Width(kSpanCols[landed.size] * cell);
+        slot.Height(kSpanRows[landed.size] * cell);
+        xc::Canvas::SetLeft(slot, landed.col * cell);
+        xc::Canvas::SetTop(slot, landed.row * cell);
         slot.Visibility(Visibility::Visible);
     }
     Log(L"[drag] over group %d cell %d,%d, would land at %d,%d", gi, row, col,
@@ -3960,11 +4010,11 @@ xc::Grid BuildTile(int gi, int ti) {
         wui::ViewManagement::UIColorType::AccentDark1);
 
     xc::Grid t;
-    t.Margin(ThicknessHelper::FromUniformLength(2));
-    t.Width(kSpanCols[tile.size] * kCell - 4);
-    t.Height(kSpanRows[tile.size] * kCell - 4);
-    xc::Canvas::SetLeft(t, tile.col * kCell);
-    xc::Canvas::SetTop(t, tile.row * kCell);
+    t.Margin(ThicknessHelper::FromUniformLength(g_grid.gap / 2));
+    t.Width(kSpanCols[tile.size] * g_grid.cell - g_grid.gap);
+    t.Height(kSpanRows[tile.size] * g_grid.cell - g_grid.gap);
+    xc::Canvas::SetLeft(t, tile.col * g_grid.cell);
+    xc::Canvas::SetTop(t, tile.row * g_grid.cell);
     // Moved by PreviewDrop during a drag.
     t.RenderTransform(xm::TranslateTransform());
     // Tiles keep white text on the accent fill in both themes, as in Windows 10.
@@ -3993,7 +4043,9 @@ xc::Grid BuildTile(int gi, int ti) {
 
     // The plain icon face, which is also a live tile's first face.
     xc::Grid iconFace;
-    double iconSize = tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40;
+    // Sized for a 48px Small tile, and scaled with the tileSize setting.
+    double iconSize = (tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40) *
+                      g_grid.small / 48;
     if (isFeed) {
         auto g = Glyph(L"\uE774", iconSize * 0.8);
         g.HorizontalAlignment(HorizontalAlignment::Center);
@@ -4089,8 +4141,8 @@ xc::Grid BuildTile(int gi, int ti) {
         auto fe = sender.as<FrameworkElement>();
         double w = fe.ActualWidth(), h = fe.ActualHeight();
         // Plus the margin, since grab offsets count from the tile's cell.
-        g_drag.grabX = std::clamp((double)g_dragPress.X, 0.0, w) + 2;
-        g_drag.grabY = std::clamp((double)g_dragPress.Y, 0.0, h) + 2;
+        g_drag.grabX = std::clamp((double)g_dragPress.X, 0.0, w) + g_grid.gap / 2;
+        g_drag.grabY = std::clamp((double)g_dragPress.Y, 0.0, h) + g_grid.gap / 2;
         auto reported = e.GetPosition(sender);
         Log(L"[drag] tile %d,%d grabbed at %.0f,%.0f (DragStarting says %.0f,%.0f)",
             gi, ti, g_drag.grabX, g_drag.grabY, reported.X, reported.Y);
@@ -4111,8 +4163,8 @@ xc::Grid BuildTile(int gi, int ti) {
 xc::Border BuildInsertBar() {
     xc::Border insert;
     insert.Height(2);
-    insert.Margin(ThicknessHelper::FromLengths(0, -(kSpareStrip / 2) - 1, 0,
-                                               kSpareStrip / 2 - 1));
+    insert.Margin(ThicknessHelper::FromLengths(0, -(g_grid.groupGap / 2) - 1, 0,
+                                               g_grid.groupGap / 2 - 1));
     insert.Background(g_dark ? Brush(0xB3, 0xFF, 0xFF, 0xFF) : Brush(0x99, 0, 0, 0));
     insert.IsHitTestVisible(false);
     insert.Opacity(0);
@@ -4126,7 +4178,7 @@ xc::Border BuildInsertBar() {
 // spare rows; during a group drag it drops below the group (InsertBelow).
 xc::Grid BuildGapStrip(int gi, xc::Canvas const& canvas) {
     xc::Grid strip;
-    strip.Height(kSpareStrip);
+    strip.Height(g_grid.groupGap);
     strip.Background(Brush(0, 0, 0, 0));
     AcceptDrag(strip);
     auto weakCanvas = winrt::make_weak(canvas);
@@ -4150,7 +4202,8 @@ xc::Grid BuildGapStrip(int gi, xc::Canvas const& canvas) {
         // Up onto the canvas keeps the preview, which the canvas takes over;
         // up past its side edge reaches no canvas handler, so it clears here.
         auto p = e.GetPosition(s.as<UIElement>());
-        if (g_previewGroup == gi && !(p.Y < 0 && p.X >= 0 && p.X < kGroupWidth)) {
+        bool upOntoCanvas = p.Y < 0 && p.X >= 0 && p.X < g_grid.groupWidth;
+        if (g_previewGroup == gi && !upOntoCanvas) {
             ClearDropPreview(true);
         }
     });
@@ -4179,7 +4232,7 @@ xc::Grid BuildGapStrip(int gi, xc::Canvas const& canvas) {
 UIElement BuildGroup(int gi) {
     Group const& group = g_layout.groups[gi];
     xc::StackPanel panel;
-    panel.Width(kGroupWidth);
+    panel.Width(g_grid.groupWidth);
     auto insert = BuildInsertBar();
     panel.Children().Append(insert);
 
@@ -4276,8 +4329,8 @@ UIElement BuildGroup(int gi) {
     view.rows = view.shown = GroupRows(group.tiles);
     view.endRow = EndRow(group.tiles);
     xc::Canvas canvas;
-    canvas.Width(kGroupWidth);
-    view.target = CanvasRows(view) * kCell;
+    canvas.Width(g_grid.groupWidth);
+    view.target = CanvasRows(view) * g_grid.cell;
     canvas.Height(view.target);
     canvas.Background(Brush(0, 0, 0, 0));
     AcceptDrag(canvas);
@@ -4298,7 +4351,7 @@ UIElement BuildGroup(int gi) {
         auto p = e.GetPosition(fe);
         if (g_previewGroup == gi &&
             (p.X < 0 || p.Y < 0 || p.X >= fe.ActualWidth() ||
-             p.Y >= fe.ActualHeight() + kSpareStrip)) {
+             p.Y >= fe.ActualHeight() + g_grid.groupGap)) {
             ClearDropPreview(true);
         }
         // Up and down hand a group drag to the header and the gap strip.
@@ -4355,10 +4408,10 @@ UIElement BuildNewGroupZone(int column) {
     host.Visibility(g_dragActive ? Visibility::Visible : Visibility::Collapsed);
     host.Background(Brush(0, 0, 0, 0));
     NewGroupZoneView view;
-    view.target = kSpareStrip;
+    view.target = g_grid.groupGap;
     // No background, so drops over the strip reach the host.
     xc::Grid zone;
-    zone.Height(kSpareStrip);
+    zone.Height(g_grid.groupGap);
     zone.VerticalAlignment(VerticalAlignment::Top);
     xc::TextBlock t;
     t.Text(L"Drop here to start a new group");
@@ -4377,8 +4430,8 @@ UIElement BuildNewGroupZone(int column) {
         });
     // An empty column has no gap strip above the zone, so the bar sits in it.
     if (empty) {
-        insert.Margin(ThicknessHelper::FromLengths(0, kSpareStrip / 2 - 1, 0,
-                                                   kSpareStrip / 2 - 1));
+        insert.Margin(ThicknessHelper::FromLengths(0, g_grid.groupGap / 2 - 1, 0,
+                                                   g_grid.groupGap / 2 - 1));
     }
     zone.Children().Append(insert);
     host.Children().Append(zone);
@@ -4412,11 +4465,54 @@ UIElement BuildNewGroupZone(int column) {
 }
 
 
+// GRID READER
+// Reads the tile grid the settings ask for, in px.
+TileGrid GridFromSettings() {
+    TileGrid grid;
+    grid.small = g_settings.tileSize;
+    grid.gap = g_settings.tileGap;
+    grid.cell = grid.small + grid.gap;
+    grid.cells = g_settings.groupCells;
+    grid.groupWidth = grid.cell * grid.cells;
+    grid.columnGap = g_settings.columnGap;
+    grid.groupGap = g_settings.groupGap;
+    return grid;
+}
+
+
+// GRID SYNCER
+// Syncs g_grid to the settings, or during a drag marks the tiles to redraw
+// once it ends instead; returns true when the cells across a group changed,
+// which the caller must follow by re-arranging every group.
+bool SyncGrid() {
+    TileGrid next = GridFromSettings();
+    if (next == g_grid) {
+        return false;
+    }
+    // Drag math and the drag's own elements use the grid they were built on.
+    if (g_dragActive) {
+        g_renderPending = true;
+        return false;
+    }
+    bool regroup = next.cells != g_grid.cells;
+    g_grid = next;
+    Log(L"[grid] %.0fpx tiles, %.0fpx apart, %d cells a group, columns %.0fpx "
+        L"apart, groups %.0fpx apart",
+        g_grid.small, g_grid.gap, g_grid.cells, g_grid.columnGap, g_grid.groupGap);
+    return regroup;
+}
+
+
 // THE TILE RENDERER
 // Renders every group into its column, then sizes Start to fit the columns.
 void RenderTiles() {
     if (!g_tileColumns) {
         return;
+    }
+    // SaveLayout arranges each group, so tiles that no longer fit a narrower
+    // group move down into it.
+    if (SyncGrid() && g_layoutLoaded) {
+        SaveLayout();
     }
     g_tileColumns.Children().Clear();
     DetachTileCallbacks();
@@ -4442,8 +4538,8 @@ void RenderTiles() {
     std::vector<xc::StackPanel> columns;
     for (int c = 0; c < cols; c++) {
         xc::Grid col;
-        col.Width(kGroupWidth);
-        col.Margin(ThicknessHelper::FromLengths(0, 0, 32, 0));
+        col.Width(g_grid.groupWidth);
+        col.Margin(ThicknessHelper::FromLengths(0, 0, g_grid.columnGap, 0));
         xc::RowDefinition groupsRow;
         groupsRow.Height(GridLengthHelper::Auto());
         col.RowDefinitions().Append(groupsRow);
@@ -4462,7 +4558,7 @@ void RenderTiles() {
     }
     if (g_root) {
         g_root.Width(kRailWidth + kListWidth + 24 +
-                     cols * (kGroupWidth + 32));
+                     cols * (g_grid.groupWidth + g_grid.columnGap));
     }
 }
 
@@ -5173,23 +5269,35 @@ void LoadSettings() {
     g_settings.pollSec = number(L"notificationPollSeconds", 10, 2, 300);
     g_settings.flipSec = number(L"flipSeconds", 6, 2, 60);
     g_settings.toasts = number(L"recentToasts", 5, 1, 20);
+    g_settings.tileSize = number(L"tileSize", 48, 24, 120);
+    g_settings.tileGap = number(L"tileGap", 4, 1, 24);
+    g_settings.columnGap = number(L"groupColumnGap", 32, 1, 160);
+    g_settings.groupGap = number(L"groupGap", 24, 8, 96);
     // A string, as a missing boolean reads like a stored false, and not named
     // entranceAnimation, where 0.6.0 may have left a number.
     PCWSTR entrance = Wh_GetStringSetting(L"entrance");
     g_settings.entrance = wcscmp(entrance, L"off") != 0;
     Wh_FreeStringSetting(entrance);
+    // Two cells per Medium tile; a missing value reads "", which is 3.
+    PCWSTR across = Wh_GetStringSetting(L"mediumTilesAcross");
+    g_settings.groupCells = wcscmp(across, L"4") == 0 ? 8 : 6;
+    Wh_FreeStringSetting(across);
     Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
-        L"%ds, %d toasts, entrance %s",
+        L"%ds, %d toasts, entrance %s, %d cells a group, %dpx tiles %dpx "
+        L"apart, columns %dpx apart, groups %dpx apart",
         g_settings.columns.load(), g_settings.feedRefreshMin.load(),
         g_settings.pollSec.load(), g_settings.flipSec.load(),
         g_settings.toasts.load(),
-        g_settings.entrance ? L"on" : L"off");
+        g_settings.entrance ? L"on" : L"off", g_settings.groupCells.load(),
+        g_settings.tileSize.load(), g_settings.tileGap.load(),
+        g_settings.columnGap.load(), g_settings.groupGap.load());
 }
 
 
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: redraws the tiles for a new
-// column count and pulls each live tile's next flip within the new interval.
+// column count, tile grid or toast count, and pulls each live tile's next
+// flip within the new interval.
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
@@ -5198,8 +5306,9 @@ void ApplySettings() {
     // Must stay idempotent: two live RunFromWindowThread hooks both run this.
     if (g_layoutLoaded && ReconcileColumns()) {
         Commit();
-    } else if (g_settings.toasts != g_toastsRendered) {
-        // Faces are built only when the tiles render.
+    } else if (g_settings.toasts != g_toastsRendered ||
+               GridFromSettings() != g_grid) {
+        // Faces and the grid (SyncGrid) are applied only when tiles render.
         if (g_dragActive) {
             g_renderPending = true;
         } else {
