@@ -154,6 +154,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Effects.h>
 #include <winrt/Windows.Management.Deployment.h>
+#include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.Storage.Pickers.h>
 #include <winrt/Windows.Storage.Streams.h>
 #include <winrt/Windows.Storage.h>
@@ -185,6 +186,8 @@ namespace dt = winrt::Windows::ApplicationModel::DataTransfer;
 namespace wx = winrt::Windows::Data::Xml::Dom;
 namespace xa = winrt::Windows::UI::Xaml::Media::Animation;
 namespace wc = winrt::Windows::UI::Composition;
+namespace wss = winrt::Windows::Storage::Streams;
+namespace mc = winrt::Windows::Media::Control;
 
 
 
@@ -230,6 +233,7 @@ constexpr int kSourceTile = 1;    // the app's tile notifications
 constexpr int kSourceToasts = 2;  // its recent toasts, as toast faces
 constexpr int kSourceBadge = 4;
 constexpr int kSourceFeed = 8;    // an RSS tile's own feed
+constexpr int kSourceMedia = 16;  // its player's track (Now playing)
 
 // A feed added to a tile, shown on it while `on`.
 struct TileFeed {
@@ -802,7 +806,14 @@ void SaveLayout() {
                 jt.SetNamedValue(L"image", wj::JsonValue::CreateStringValue(t.image));
             }
             if (t.sources >= 0) {
-                jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(t.sources));
+                jt.SetNamedValue(L"sources",
+                                 wj::JsonValue::CreateNumberValue(t.sources & 15));
+                // Now playing is saved only when off, so the sources of layouts
+                // saved before it existed load with it on (LoadLayout).
+                if (!(t.sources & kSourceMedia) && !t.id.starts_with(L"rss:")) {
+                    jt.SetNamedValue(L"nowPlaying",
+                                     wj::JsonValue::CreateBooleanValue(false));
+                }
             }
             if (!t.showName) {
                 jt.SetNamedValue(L"showName", wj::JsonValue::CreateBooleanValue(false));
@@ -945,7 +956,9 @@ bool LoadLayout() {
             t.label = jt.GetNamedString(L"label", L"");
             t.image = jt.GetNamedString(L"image", L"");
             int sources = (int)jt.GetNamedNumber(L"sources", -1);
-            t.sources = sources < 0 ? -1 : sources & 15;
+            bool nowPlaying = jt.GetNamedBoolean(L"nowPlaying", true);
+            t.sources = sources < 0 ? -1
+                                    : (sources & 15) | (nowPlaying ? kSourceMedia : 0);
             t.showName = jt.GetNamedBoolean(L"showName", true);
             std::wstring iconSize(jt.GetNamedString(L"iconSize", L""));
             for (int i = 0; i < (int)std::size(kIconSizeKeys); i++) {
@@ -1239,6 +1252,10 @@ const PROPERTYKEY kPkeyPackageFullName = {
 const PROPERTYKEY kPkeyIsUninstallable = {
     {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}},
     39};
+// System.Link.TargetParsingPath, the target of a shortcut-based entry.
+const PROPERTYKEY kPkeyLinkTarget = {
+    {0xB9B4B3FC, 0x2B51, 0x4A42, {0xB5, 0xD8, 0x32, 0x41, 0x46, 0xAF, 0xCF, 0x25}},
+    2};
 
 // What an app offers beyond pinning, as the tile menu and app menu show it.
 struct AppActions {
@@ -2392,6 +2409,425 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
     lastSignature = signature;
     std::lock_guard lock(g_liveMutex);
     g_pendingLive = snap;
+}
+
+
+
+// =============================================================================
+// NOW PLAYING
+// =============================================================================
+// A thread of its own reads every app's media session (Windows.Media.Control)
+// into the track each app tile's player is playing, for ApplyPendingLive.
+
+// A media session's track, as the tile it maps to shows it.
+struct NowPlaying {
+    // Ordered so that a higher state wins when sessions share a tile.
+    enum State { Stopped, Paused, Playing } state = Stopped;
+    std::wstring source;  // the session's SourceAppUserModelId
+    std::wstring title, artist, album;
+    std::wstring art;  // file URI of its album art (SaveArt), empty for none
+
+    // TRACK SHOW CHECKER
+    // Checks whether the track shows as a face: playing or paused, titled.
+    bool Shows() const { return state != Stopped && !title.empty(); }
+};
+using NowPlayingMap = std::map<std::wstring, NowPlaying>;  // by tile id
+
+// Published by WatchMedia under g_liveMutex for ApplyPendingLive.
+std::shared_ptr<NowPlayingMap> g_pendingMedia;
+// Set while the session manager cannot be reached, for SourceStatus.
+std::atomic<bool> g_mediaUnavailable{false};
+std::thread g_mediaThread;
+// How long any one media call may take before it is given up.
+constexpr auto kMediaWait = std::chrono::seconds(3);
+
+// A track's album art file, how often it was read, and when it was last read
+// and last seen in a session.
+struct ArtEntry {
+    std::wstring path;
+    int reads = 0;
+    ULONGLONG readAt = 0, seenAt = 0;
+};
+
+// What WatchMedia keeps between polls.
+struct MediaWatch {
+    std::map<std::wstring, std::wstring> logged;  // tile id per source logged
+    std::map<std::wstring, ArtEntry> arts;        // by source and track
+    std::map<std::wstring, std::wstring> exes;    // TileExe's, by tile id
+    std::map<std::wstring, int32_t> errors;       // last logged per source
+    std::wstring signature;                       // of the tracks last published
+    NowPlayingMap published;                      // those tracks
+    ULONGLONG prunedAt = 0;
+};
+
+
+// TILE EXE FINDER
+// Finds the lowercased exe name a desktop app tile starts, from its id when
+// that is a path, else from its shortcut's target; "" for packaged apps and
+// entries with no exe, cached in `w`.
+std::wstring TileExe(std::wstring const& id, MediaWatch& w) {
+    if (auto it = w.exes.find(id); it != w.exes.end()) {
+        return it->second;
+    }
+    std::wstring path;
+    if (id.find(L'!') == std::wstring::npos) {
+        path = id;
+        if (!Lower(path).ends_with(L".exe")) {
+            path.clear();
+            PWSTR str = nullptr;
+            auto item = ParseAppItem(id);
+            if (item && SUCCEEDED(item->GetString(kPkeyLinkTarget, &str))) {
+                path = str;
+                CoTaskMemFree(str);
+            }
+        }
+    }
+    // With no separator, npos + 1 wraps to 0 and keeps the whole string.
+    std::wstring exe = Lower(path.substr(path.find_last_of(L"\\/") + 1));
+    return w.exes[id] = exe.ends_with(L".exe") ? exe : L"";
+}
+
+
+// SESSION MATCHER
+// Matches a media session's source id to an app tile: the same id, else the
+// same package family, else, for a desktop player that reports an exe such as
+// "Spotify.exe", the tile that starts that exe (TileExe), is named for it, or
+// has an id ending in its name ("com.squirrel.TIDAL.TIDAL"); "" for none.
+std::wstring MatchSession(std::wstring const& source,
+                          std::vector<TileApp> const& tiles, MediaWatch& w) {
+    std::wstring src = Lower(source);
+    for (auto const& t : tiles) {
+        if (Lower(t.id) == src) return t.id;
+    }
+    auto bang = src.find(L'!');
+    if (bang != std::wstring::npos) {
+        std::wstring family = src.substr(0, bang + 1);
+        for (auto const& t : tiles) {
+            if (Lower(t.id).starts_with(family)) return t.id;
+        }
+        return {};
+    }
+    // Some players report a full path; only the exe name is compared.
+    std::wstring exe = src.substr(src.find_last_of(L"\\/") + 1);
+    std::wstring stem = exe.ends_with(L".exe") ? exe.substr(0, exe.size() - 4) : exe;
+    exe = stem + L".exe";
+    for (auto const& t : tiles) {
+        if (TileExe(t.id, w) == exe) return t.id;
+    }
+    for (auto const& t : tiles) {
+        std::wstring id = Lower(t.id);
+        std::wstring last = id.substr(id.find_last_of(L".\\") + 1);
+        bool desktop = id.find(L'!') == std::wstring::npos;
+        if (Lower(t.name) == stem || (desktop && last == stem)) return t.id;
+    }
+    return {};
+}
+
+
+// THUMBNAIL READER
+// Reads a session's thumbnail stream whole, up to 8MB, and its content type
+// into `type`; empty when there is none or a read takes over kMediaWait.
+std::string ReadThumbnail(wss::IRandomAccessStreamReference const& ref,
+                          std::wstring& type) {
+    if (!ref) {
+        return {};
+    }
+    auto open = ref.OpenReadAsync();
+    if (open.wait_for(kMediaWait) != wf::AsyncStatus::Completed) {
+        open.Cancel();
+        return {};
+    }
+    auto stream = open.GetResults();
+    type = stream.ContentType();
+    std::string bytes;
+    wss::Buffer buffer(64 * 1024);
+    while (bytes.size() < 8 * 1024 * 1024 && !g_unloading) {
+        auto read = stream.ReadAsync(buffer, buffer.Capacity(),
+                                     wss::InputStreamOptions::None);
+        if (read.wait_for(kMediaWait) != wf::AsyncStatus::Completed) {
+            read.Cancel();
+            return {};
+        }
+        auto got = read.GetResults();
+        if (got.Length() == 0) break;
+        bytes.append(reinterpret_cast<char const*>(got.data()), got.Length());
+    }
+    stream.Close();
+    return bytes;
+}
+
+
+// ART FOLDER FINDER
+// Finds the folder beside layout.json that album art is cached in, creating
+// it on the way.
+std::wstring ArtFolder() {
+    std::wstring layout = LayoutPath();
+    std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\art";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    return dir;
+}
+
+
+// ART SAVER
+// Saves album art under a name hashed from its bytes, so art read again
+// unchanged is not written again; returns the file's path, empty on failure.
+std::wstring SaveArt(std::string const& bytes, std::wstring const& type) {
+    if (g_unloading || bytes.empty()) {
+        return {};
+    }
+    std::wstring name;
+    size_t hash = std::hash<std::string>{}(bytes);
+    for (int i = 0; i < 16; i++, hash >>= 4) name += L"0123456789abcdef"[hash & 15];
+    // XAML sniffs the format, so an unknown type is fine as .jpg.
+    std::wstring ext = type == L"image/png"   ? L".png"
+                       : type == L"image/bmp" ? L".bmp"
+                       : type == L"image/gif" ? L".gif"
+                                              : L".jpg";
+    std::wstring path = ArtFolder() + L"\\" + name + ext;
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return path;
+    }
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                           0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return {};
+    }
+    DWORD written = 0;
+    bool ok = WriteFile(h, bytes.data(), (DWORD)bytes.size(), &written, nullptr) &&
+              written == bytes.size();
+    CloseHandle(h);
+    if (!ok) {
+        DeleteFileW(path.c_str());
+        return {};
+    }
+    return path;
+}
+
+
+// ART PRUNER
+// Prunes the album art folder down to the files in `keep`.
+void PruneArt(std::set<std::wstring> const& keep) {
+    if (g_unloading) {
+        return;
+    }
+    std::wstring dir = ArtFolder();
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        std::wstring path = dir + L"\\" + fd.cFileName;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !keep.contains(path)) {
+            DeleteFileW(path.c_str());
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+}
+
+
+// ART READER
+// Reads a showing track's album art into the cache (SaveArt) at tick `now`
+// and returns its file URI, empty for none; a track's art is read 3 times, 2s
+// apart, since players such as Spotify can still hold the last track's
+// thumbnail when the title changes.
+std::wstring ReadArt(
+    NowPlaying const& np,
+    mc::GlobalSystemMediaTransportControlsSessionMediaProperties const& props,
+    ULONGLONG now, MediaWatch& w) {
+    if (!np.Shows()) {
+        return {};
+    }
+    ArtEntry& art =
+        w.arts[np.source + L"\n" + np.title + L"\n" + np.artist + L"\n" + np.album];
+    art.seenAt = now;
+    if (art.reads < 3 && (art.reads == 0 || now - art.readAt >= 2000)) {
+        art.reads++;
+        art.readAt = now;
+        std::wstring type;
+        std::string bytes = ReadThumbnail(props.Thumbnail(), type);
+        std::wstring path = SaveArt(bytes, type);
+        if (!path.empty()) art.path = path;
+    }
+    return art.path.empty() ? L"" : FileUri(art.path);
+}
+
+
+// MEDIA POLLER
+// Polls every media session once, mapping each to an app tile (MatchSession)
+// and reading its track and album art, then publishes the tracks when they
+// changed since the last poll.
+void PollMedia(mc::GlobalSystemMediaTransportControlsSessionManager const& manager,
+               MediaWatch& w) {
+    using Status = mc::GlobalSystemMediaTransportControlsSessionPlaybackStatus;
+    std::vector<TileApp> tiles;
+    {
+        std::lock_guard lock(g_liveMutex);
+        tiles = g_tileApps;
+    }
+    auto media = std::make_shared<NowPlayingMap>();
+    std::set<std::wstring> sources;
+    ULONGLONG now = GetTickCount64();
+    for (auto const& session : manager.GetSessions()) {
+        if (g_unloading) {
+            return;
+        }
+        NowPlaying np;
+        // Per session, so that one failing call skips only its own session.
+        try {
+            np.source = session.SourceAppUserModelId();
+            sources.insert(np.source);
+            std::wstring tile = MatchSession(np.source, tiles, w);
+            auto logged = w.logged.find(np.source);
+            if (logged == w.logged.end() || logged->second != tile) {
+                Log(L"[media] session %s -> tile %s", np.source.c_str(),
+                    tile.empty() ? L"none" : tile.c_str());
+                w.logged[np.source] = tile;
+            }
+            if (tile.empty()) {
+                continue;
+            }
+            // Changing comes between two tracks, and Opened before the first.
+            auto status = session.GetPlaybackInfo().PlaybackStatus();
+            np.state = status == Status::Playing || status == Status::Changing
+                           ? NowPlaying::Playing
+                       : status == Status::Paused || status == Status::Opened
+                           ? NowPlaying::Paused
+                           : NowPlaying::Stopped;
+            auto read = session.TryGetMediaPropertiesAsync();
+            if (read.wait_for(kMediaWait) != wf::AsyncStatus::Completed) {
+                read.Cancel();
+                // The track last published stays, rather than the face blinking
+                // off and on again with two redraws.
+                auto old = w.published.find(tile);
+                if (old == w.published.end() || old->second.source != np.source) {
+                    continue;
+                }
+                auto state = np.state;
+                np = old->second;
+                np.state = state;
+            } else if (auto props = read.GetResults()) {
+                np.title = props.Title();
+                np.artist = props.Artist();
+                if (np.artist.empty()) np.artist = props.AlbumArtist();
+                np.album = props.AlbumTitle();
+                np.art = ReadArt(np, props, now, w);
+            }
+            auto it = media->find(tile);
+            if (it == media->end() || np.state > it->second.state) {
+                (*media)[tile] = std::move(np);
+            }
+        } catch (winrt::hresult_error const& e) {
+            int32_t& last = w.errors[np.source];
+            if (last != e.code().value) {
+                Log(L"[media] session %s: %08X", np.source.c_str(), e.code().value);
+                last = e.code().value;
+            }
+        }
+    }
+    for (auto it = w.logged.begin(); it != w.logged.end();) {
+        if (sources.contains(it->first)) {
+            ++it;
+            continue;
+        }
+        Log(L"[media] session %s closed", it->first.c_str());
+        it = w.logged.erase(it);
+    }
+    // Art of a track unseen for a minute goes, and its file at the next prune.
+    std::erase_if(w.arts, [&](auto const& e) { return now - e.second.seenAt > 60000; });
+    if (now - w.prunedAt > 60000) {
+        std::set<std::wstring> keep;
+        for (auto const& [key, art] : w.arts) keep.insert(art.path);
+        PruneArt(keep);
+        w.prunedAt = now;
+    }
+
+    std::wstring sig;
+    for (auto const& [tile, np] : *media) {
+        sig += tile + L"|" + np.source + L"|" + std::to_wstring((int)np.state) + L"|" +
+               np.title + L"|" + np.artist + L"|" + np.album + L"|" + np.art + L"\n";
+    }
+    if (sig == w.signature || g_unloading) {
+        return;
+    }
+    w.signature = sig;
+    w.published = *media;
+    for (auto const& [tile, np] : *media) {
+        Log(L"[media] %s: %s, %s", np.source.c_str(),
+            np.state == NowPlaying::Playing  ? L"playing"
+            : np.state == NowPlaying::Paused ? L"paused"
+                                             : L"stopped",
+            np.art.empty() ? L"no art" : L"with art");
+    }
+    std::lock_guard lock(g_liveMutex);
+    g_pendingMedia = media;
+}
+
+
+// MEDIA WATCHER
+// Watches media sessions on its own thread until the mod unloads, polling
+// them every second (PollMedia), and retries a session manager it cannot reach
+// every minute, logging only the first failure in a row.
+void WatchMedia() {
+    HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+        mc::GlobalSystemMediaTransportControlsSessionManager manager{nullptr};
+        MediaWatch w;
+        ULONGLONG retryAt = 0;
+        bool failed = false;
+        while (!g_unloading) {
+            // An exception escaping a std::thread would end Start.
+            try {
+                if (!manager && GetTickCount64() >= retryAt) {
+                    retryAt = GetTickCount64() + 60000;
+                    auto request =
+                        mc::GlobalSystemMediaTransportControlsSessionManager::RequestAsync();
+                    if (request.wait_for(kMediaWait) == wf::AsyncStatus::Completed) {
+                        manager = request.GetResults();
+                    } else {
+                        request.Cancel();
+                    }
+                    if (manager) {
+                        Log(L"[media] watching media sessions");
+                    } else if (!failed) {
+                        Log(L"[media] session manager unavailable");
+                    }
+                    failed = !manager;
+                }
+                if (manager) {
+                    PollMedia(manager, w);
+                }
+            } catch (winrt::hresult_error const& e) {
+                if (!failed) {
+                    Log(L"[media] sessions unavailable: %08X", e.code().value);
+                }
+                failed = true;
+                manager = nullptr;
+                retryAt = GetTickCount64() + 60000;
+            } catch (...) {
+                if (!failed) {
+                    Log(L"[media] sessions unavailable: unknown exception");
+                }
+                failed = true;
+                manager = nullptr;
+                retryAt = GetTickCount64() + 60000;
+            }
+            g_mediaUnavailable = !manager;
+            // Tracks from a manager that went away would stay on their tiles.
+            if (!manager && !w.signature.empty()) {
+                w.signature.clear();
+                w.published.clear();
+                std::lock_guard lock(g_liveMutex);
+                g_pendingMedia = std::make_shared<NowPlayingMap>();
+            }
+            for (int i = 0; i < 10 && !g_unloading; i++) {
+                Sleep(100);
+            }
+        }
+    }
+    if (SUCCEEDED(init)) {
+        CoUninitialize();
+    }
 }
 
 
@@ -4368,6 +4804,8 @@ struct FlipState {
 };
 
 LiveSnapshot g_live;
+// The tracks WatchMedia last published, by tile id.
+NowPlayingMap g_nowPlaying;
 // The recentToasts setting the tiles last rendered with, so ApplySettings can
 // tell when a change needs a redraw.
 int g_toastsRendered = 0;
@@ -4416,15 +4854,37 @@ void DetachTileCallbacks() {
 }
 
 
+// MEDIA FINGERPRINTER
+// Fingerprints the tracks that show as faces, leaving out whether each plays
+// or is paused, so that a pause or resume alone does not redraw the tiles.
+std::wstring MediaFingerprint(NowPlayingMap const& media) {
+    std::wstring sig;
+    for (auto const& [id, np] : media) {
+        if (np.Shows()) {
+            sig += id + L"|" + np.title + L"|" + np.artist + L"|" + np.album +
+                   L"|" + np.art + L"\n";
+        }
+    }
+    return sig;
+}
+
+
 // LIVE APPLIER
-// Applies a snapshot the worker published: badges alone change in place,
-// anything else redraws the tiles now or, during a drag, once it ends.
+// Applies a snapshot the worker published and tracks WatchMedia published:
+// badges and playback states alone change in place, anything else redraws
+// the tiles now or, during a drag, once it ends.
 void ApplyPendingLive() {
     std::shared_ptr<LiveSnapshot> snap;
+    std::shared_ptr<NowPlayingMap> media;
     {
         std::lock_guard lock(g_liveMutex);
         snap.swap(g_pendingLive);
+        media.swap(g_pendingMedia);
     }
+    if (!snap && !media) {
+        return;
+    }
+    bool redraw = false;
     if (snap) {
         bool badgesOnly =
             LiveFingerprint(*snap, false) == LiveFingerprint(g_live, false);
@@ -4432,14 +4892,22 @@ void ApplyPendingLive() {
             snap->apps.size(), snap->feeds.size(),
             badgesOnly ? L"updating badges" : L"redrawing tiles");
         g_live = std::move(*snap);
-        if (badgesOnly) {
-            UpdateBadges();
-        } else if (g_dragActive) {
-            // Rebuilding mid-drag destroys the drag source; FinishDrag redraws.
-            g_renderPending = true;
-        } else {
-            RenderTiles();
-        }
+        redraw = !badgesOnly;
+    }
+    if (media) {
+        bool same = MediaFingerprint(*media) == MediaFingerprint(g_nowPlaying);
+        Log(L"[live] new tracks: %zu on tiles; %s", media->size(),
+            same ? L"no face changed" : L"redrawing tiles");
+        g_nowPlaying = std::move(*media);
+        redraw |= !same;
+    }
+    if (!redraw) {
+        UpdateBadges();
+    } else if (g_dragActive) {
+        // Rebuilding mid-drag destroys the drag source; FinishDrag redraws.
+        g_renderPending = true;
+    } else {
+        RenderTiles();
     }
 }
 
@@ -4455,7 +4923,8 @@ AppLive const* FindLive(std::wstring const& id) {
 // TILE SOURCE RESOLVER
 // Resolves a tile's live tile sources to kSource bits: its saved choice, else
 // today's default of an RSS tile's own feed, or an app's tile notifications
-// for the tile's size when it has some and its toasts when not, plus badge.
+// for the tile's size when it has some and its toasts when not, plus badge
+// and Now playing.
 int TileSources(Tile const& tile) {
     if (tile.id.starts_with(L"rss:")) {
         return tile.sources < 0 ? kSourceFeed : tile.sources & kSourceFeed;
@@ -4465,7 +4934,7 @@ int TileSources(Tile const& tile) {
     }
     auto live = FindLive(tile.id);
     bool tiles = live && !live->tiles[tile.size].empty();
-    return (tiles ? kSourceTile : kSourceToasts) | kSourceBadge;
+    return (tiles ? kSourceTile : kSourceToasts) | kSourceBadge | kSourceMedia;
 }
 
 
@@ -4817,12 +5286,47 @@ xc::StackPanel ContentStack(bool roomForBranding) {
 }
 
 
+// NOW PLAYING FACE MAKER
+// Makes a tile's Now playing face: the album art darkened under the title,
+// the artist and, on Large, the album, or those alone without art; a Small
+// tile shows only the art, and has no face without it (nullptr).
+FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
+                                TileChrome& chrome) {
+    if (tile.size == 0) {
+        if (np.art.empty()) return nullptr;
+        return FaceFrame(np.art, 0, chrome, false, false);
+    }
+    auto face = FaceFrame(np.art, 45, chrome, true, true);
+    auto stack = ContentStack(true);
+    // Low on the face, as on Groove's tile, so the art shows above the text.
+    stack.VerticalAlignment(VerticalAlignment::Bottom);
+    bool large = tile.size == 3;
+    // Adds a line of the track, skipping an empty one.
+    auto add = [&](std::wstring const& text, wchar_t const* style, int maxLines) {
+        if (text.empty()) return;
+        xc::TextBlock t;
+        t.Text(text);
+        StyleText(t, style);
+        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
+        t.TextTrimming(TextTrimming::CharacterEllipsis);
+        t.MaxLines(maxLines);
+        stack.Children().Append(t);
+    };
+    add(np.title, large ? L"subtitle" : L"base", 2);
+    add(np.artist, L"captionSubtle", 1);
+    if (large) add(np.album, L"captionSubtle", 1);
+    face.Children().Append(stack);
+    return face;
+}
+
+
 // FACE BUILDER
 // Builds a tile's faces in flip order from its TileSources and the feeds
 // switched on, filling toastFace (-1 for none), toastFaces and per-face links:
-// tile notifications for its size (each after its peek image), recent toasts
-// (on Large, one face listing 3), each feed's headlines, then the icon face
-// after any toast or added feed; empty means the tile stays static.
+// the track Now playing, tile notifications for its size (each after its peek
+// image), recent toasts (on Large, one face listing 3), each feed's
+// headlines, then the icon face after any toast or added feed; empty means
+// the tile stays static.
 std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
                                              std::vector<std::wstring>& links,
@@ -4856,6 +5360,15 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
             links.push_back(item.link);
         }
     };
+
+    if (sources & kSourceMedia) {
+        auto np = g_nowPlaying.find(tile.id);
+        if (np != g_nowPlaying.end() && np->second.Shows()) {
+            if (auto face = NowPlayingFace(np->second, tile, chrome)) {
+                faces.push_back(face);
+            }
+        }
+    }
 
     auto live = FindLive(tile.id);
     if ((sources & kSourceTile) && live) {
@@ -5878,9 +6391,24 @@ std::wstring AgeText(int64_t ms) {
 
 
 // SOURCE STATUS DESCRIBER
-// Describes what g_live holds now for an app tile's kSourceTile,
-// kSourceToasts or kSourceBadge source, as BuildSourcesMenu shows it.
+// Describes what g_live or g_nowPlaying holds now for an app tile's
+// kSourceMedia, kSourceTile, kSourceToasts or kSourceBadge source, as
+// BuildSourcesMenu shows it.
 std::wstring SourceStatus(Tile const& tile, int bit) {
+    if (bit == kSourceMedia) {
+        auto it = g_nowPlaying.find(tile.id);
+        if (it == g_nowPlaying.end()) {
+            return g_mediaUnavailable ? L"unavailable" : L"no session";
+        }
+        NowPlaying const& np = it->second;
+        if (!np.Shows()) return L"stopped";
+        // Shortened, since the status column widens the whole menu.
+        std::wstring title = np.title.size() > 24
+                                 ? np.title.substr(0, 23) + L"\u2026"
+                                 : np.title;
+        return (np.state == NowPlaying::Playing ? L"playing: " : L"paused: ") +
+               title;
+    }
     auto live = FindLive(tile.id);
     if (bit == kSourceTile) {
         size_t n = live ? live->tiles[tile.size].size() : 0;
@@ -5973,6 +6501,7 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
         sub.Items().Append(item);
     };
     if (!isFeed) {
+        addSource(L"Now playing", kSourceMedia);
         addSource(L"Tile notifications", kSourceTile);
         addSource(L"Notifications", kSourceToasts);
         addSource(L"Badge", kSourceBadge);
@@ -8590,7 +9119,7 @@ void ApplySettings() {
 // Initializes the mod: pins its DLL, loads the settings, then starts the
 // worker that enumerates apps and, every 2s, fetches due feeds, reads
 // notifications when notificationPollSeconds has passed, and re-injects in
-// case Start rebuilt.
+// case Start rebuilt, and the media session watcher (WatchMedia).
 BOOL Wh_ModInit() {
     // A pinned DLL that Windhawk loads again keeps its globals from the unload.
     g_unloading = false;
@@ -8643,17 +9172,22 @@ BOOL Wh_ModInit() {
         }
         CoUninitialize();
     });
+    g_mediaThread = std::thread(WatchMedia);
     return TRUE;
 }
 
 
 // THE MOD UNINITIALIZER
-// Uninitializes the mod: stops the worker and restores Start.
+// Uninitializes the mod: stops the worker and the media session watcher,
+// and restores Start.
 void Wh_ModUninit() {
     Log(L"[uninit] %s", WH_MOD_VERSION);
     g_unloading = true;
     if (g_worker.joinable()) {
         g_worker.join();
+    }
+    if (g_mediaThread.joinable()) {
+        g_mediaThread.join();
     }
     HWND wnd = FindStartWindow();
     DWORD tid = wnd ? GetWindowThreadProcessId(wnd, nullptr) : 0;
