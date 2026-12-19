@@ -80,6 +80,7 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Tile size** | **Small** 1x1 cells, **Medium** 2x2, **Wide** 4x2, **Large** 4x4. |
 | **App tile** | A tile for an app, identified by its AppsFolder id (an AUMID for packaged apps). |
 | **RSS tile** | A tile for a feed. Its id starts with `rss:`. Click opens the current item's link. |
+| **Web app tile** | An app tile for a site installed as an app from Edge, such as Proton Mail (`mail.proton.me-A095E971_t5g3qc2xefh5c!App`). Its badge comes under its own id, but Edge files the site's toasts under Edge's id plus the site's origin, so its toast faces are collected from there. The origin comes from the start URL in the web app's package manifest, else from the host its package name starts with. Edge's own tile does not show the sites' toasts. |
 | **Static face** | The tile's normal look: icon and label on the fill color. |
 | **Live tile** | A tile with live tile turned on, which cycles through live faces. Turned on or off per tile. |
 | **Live face** | A face showing live content, from one of three sources:<br>- **tile face:** the app's own tile notification<br>- **toast face:** one of the app's most recent toasts (5 by default, the Recent toasts setting), shown in turn, newest first; a Large tile lists the 3 newest on one face instead. By default only for apps that send no tile content<br>- **feed face:** an RSS item, from an RSS tile's own feed or a feed added to any tile |

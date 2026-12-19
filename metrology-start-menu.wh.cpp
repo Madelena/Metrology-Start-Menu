@@ -1779,6 +1779,8 @@ struct Feed {
 struct LiveSnapshot {
     std::map<std::wstring, AppLive> apps;
     std::map<std::wstring, Feed> feeds;
+    // Web origins of the app tiles that are installed web apps (WebAppOrigin).
+    std::map<std::wstring, std::wstring> webOrigins;
 };
 
 constexpr int kTileQueueMax = 5;
@@ -1788,8 +1790,14 @@ constexpr int kToastsRead = 20;
 
 std::mutex g_liveMutex;
 std::shared_ptr<LiveSnapshot> g_pendingLive;
-// Feed URLs on the layout's tiles, published by RenderTiles.
+// An app tile's id and its app's name, as RenderTiles publishes them.
+struct TileApp {
+    std::wstring id, name;
+};
+
+// Feed URLs and app tiles on the layout, published by RenderTiles.
 std::vector<std::wstring> g_feedUrls;
+std::vector<TileApp> g_tileApps;
 
 
 // TEMPLATE SIZER
@@ -2087,6 +2095,82 @@ bool ReadNotifications(std::map<std::wstring, AppLive>& out) {
 }
 
 
+// Web origins per package install folder, "" for a package that is not a web
+// app; worker only.
+std::map<std::wstring, std::wstring> g_webOrigins;
+
+
+// URL ORIGIN EXTRACTOR
+// Extracts a URL's origin, lowercased with a trailing slash as browsers name
+// notification senders ("https://mail.proton.me/"); empty without a host.
+std::wstring UrlOrigin(std::wstring const& url) {
+    auto scheme = url.find(L"://");
+    if (scheme == std::wstring::npos || scheme == 0) {
+        return {};
+    }
+    auto end = url.find_first_of(L"/?#", scheme + 3);
+    std::wstring host = url.substr(scheme + 3, end == std::wstring::npos
+                                                   ? std::wstring::npos
+                                                   : end - scheme - 3);
+    return host.empty() ? L"" : Lower(url.substr(0, scheme + 3) + host) + L"/";
+}
+
+
+// WEB APP ORIGIN FINDER
+// Finds the origin a web app installed from a browser serves, such as
+// "https://mail.proton.me/", from its package manifest's start URL, else from
+// a package name like "mail.proton.me-A095E971"; empty for any other app.
+std::wstring WebAppOrigin(std::wstring const& id) {
+    auto bang = id.find(L'!');
+    if (bang == std::wstring::npos) {
+        return {};
+    }
+    std::wstring family = id.substr(0, bang);
+    auto const& dirs = PackageDirs(family);
+    if (!dirs.empty()) {
+        if (auto it = g_webOrigins.find(dirs[0]); it != g_webOrigins.end()) {
+            return it->second;
+        }
+        HANDLE h = CreateFileW((dirs[0] + L"\\AppxManifest.xml").c_str(),
+                               GENERIC_READ, FILE_SHARE_READ, nullptr,
+                               OPEN_EXISTING, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            std::string xml(std::min<DWORD>(GetFileSize(h, nullptr), 1 << 20), '\0');
+            DWORD read = 0;
+            ReadFile(h, xml.data(), (DWORD)xml.size(), &read, nullptr);
+            CloseHandle(h);
+            xml.resize(read);
+            // Edge writes it into its web app extension's Description, as
+            // "...;start-url?https://mail.proton.me/".
+            std::wstring origin;
+            auto at = xml.find("start-url?");
+            if (at != std::string::npos) {
+                at += 10;
+                auto end = xml.find_first_of(";\"<", at);
+                origin = UrlOrigin(std::wstring(winrt::to_hstring(xml.substr(
+                    at, end == std::string::npos ? end : end - at))));
+                Log(L"[web] %s serves %s", family.c_str(),
+                    origin.empty() ? L"no origin" : origin.c_str());
+            }
+            return g_webOrigins[dirs[0]] = origin;
+        }
+    }
+    // Edge names a web app's package "<host>-<8 hex digits>".
+    std::wstring name = family.substr(0, family.find(L'_'));
+    auto dash = name.rfind(L'-');
+    if (dash == std::wstring::npos || name.size() - dash != 9 ||
+        name.find(L'.') > dash) {
+        return {};
+    }
+    bool hex = std::all_of(name.begin() + dash + 1, name.end(),
+                           [](wchar_t c) { return iswxdigit(c); });
+    bool host = std::all_of(name.begin(), name.begin() + dash, [](wchar_t c) {
+        return iswalnum(c) || c == L'.' || c == L'-';
+    });
+    return hex && host ? L"https://" + Lower(name.substr(0, dash)) + L"/" : L"";
+}
+
+
 // HTTP GETTER
 // Gets a URL's body over WinHTTP, following redirects; empty on failure.
 std::string HttpGet(std::wstring const& url) {
@@ -2222,6 +2306,9 @@ std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
         sig += url + L"|" + std::to_wstring(f.items.size()) +
                (f.items.empty() ? L"" : f.items[0].title);
     }
+    for (auto const& [id, origin] : snap.webOrigins) {
+        sig += id + L"=" + origin + L";";
+    }
     return sig;
 }
 
@@ -2238,15 +2325,18 @@ bool FeedDue(LiveSnapshot const& last, std::wstring const& url) {
 
 
 // LIVE DATA POLLER
-// Polls the notification database when notifications is true and any due
-// feeds, keeping the last data for any read skipped or failed, and hands a
-// snapshot to the UI thread when anything changed.
+// Polls the notification database and the app tiles' web origins when
+// notifications is true and any due feeds, keeping the last data for any read
+// skipped or failed, and hands a snapshot to the UI thread when anything
+// changed.
 void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
                   bool notifications) {
     std::vector<std::wstring> urls;
+    std::vector<TileApp> tileApps;
     {
         std::lock_guard lock(g_liveMutex);
         urls = g_feedUrls;
+        tileApps = g_tileApps;
     }
     if (!notifications && std::none_of(urls.begin(), urls.end(),
                                        [&](auto const& url) {
@@ -2258,10 +2348,18 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
     auto snap = std::make_shared<LiveSnapshot>();
     if (!notifications) {
         snap->apps = last.apps;
-    } else if (!ReadNotifications(snap->apps)) {
-        // Empty data would turn every live tile static until the next poll.
-        snap->apps = last.apps;
-        Log(L"[live] keeping the last %zu apps' live data", snap->apps.size());
+        snap->webOrigins = last.webOrigins;
+    } else {
+        if (!ReadNotifications(snap->apps)) {
+            // Empty data would turn every live tile static until the next poll.
+            snap->apps = last.apps;
+            Log(L"[live] keeping the last %zu apps' live data", snap->apps.size());
+        }
+        for (auto const& app : tileApps) {
+            if (g_unloading) break;
+            std::wstring origin = WebAppOrigin(app.id);
+            if (!origin.empty()) snap->webOrigins[app.id] = origin;
+        }
     }
 
     for (auto const& url : urls) {
@@ -4390,8 +4488,27 @@ std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
              it != g_live.apps.end() && it->first.starts_with(family); ++it) {
             // A sibling with its own Start entry, like Wino Mail's !CalendarApp
             // beside !App, has its own tile, so its toasts are not borrowed.
-            if (it->first != id && !g_names.contains(it->first)) {
+            // Nor are a browser's per-site ids, which belong to web app tiles.
+            if (it->first != id && !g_names.contains(it->first) &&
+                it->first.find(L"://", bang) == std::wstring::npos) {
                 take(it->second);
+            }
+        }
+    }
+    // Edge files a site's toasts under "<Edge>!https://mail.proton.me/" and
+    // per notification under "<Edge>!<id> https://mail.proton.me/".
+    if (auto web = g_live.webOrigins.find(id); web != g_live.webOrigins.end()) {
+        std::wstring const& origin = web->second;
+        for (auto const& [other, live] : g_live.apps) {
+            auto mark = other.find(L'!');
+            if (mark == std::wstring::npos || other == id ||
+                other.size() < origin.size() + mark + 1) {
+                continue;
+            }
+            std::wstring tail = Lower(other.substr(other.size() - origin.size()));
+            size_t before = other.size() - origin.size() - 1;
+            if (tail == origin && (before == mark || other[before] == L' ')) {
+                take(live);
             }
         }
     }
@@ -6542,6 +6659,7 @@ void RenderTiles() {
     {
         // Every feed, even one switched off, since the menu shows its title.
         std::vector<std::wstring> urls;
+        std::vector<TileApp> apps;
         auto add = [&](std::wstring const& url) {
             if (std::find(urls.begin(), urls.end(), url) == urls.end()) {
                 urls.push_back(url);
@@ -6549,12 +6667,18 @@ void RenderTiles() {
         };
         for (auto const& g : g_layout.groups) {
             for (auto const& t : g.tiles) {
-                if (t.id.starts_with(L"rss:")) add(t.id.substr(4));
+                if (t.id.starts_with(L"rss:")) {
+                    add(t.id.substr(4));
+                } else {
+                    auto name = g_names.find(t.id);
+                    apps.push_back({t.id, name == g_names.end() ? L"" : name->second});
+                }
                 for (auto const& f : t.feeds) add(f.url);
             }
         }
         std::lock_guard lock(g_liveMutex);
         g_feedUrls = std::move(urls);
+        g_tileApps = std::move(apps);
     }
     // Before the new group zones, whose drops and insert bars depend on it.
     g_shownColumns = CountShownColumns();
