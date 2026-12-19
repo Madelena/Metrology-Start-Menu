@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.9.0
+// @version         0.9.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -6001,8 +6001,8 @@ void SetListWidth(double width) {
                      g_shownColumns * (g_grid.groupWidth + g_grid.columnGap));
     }
     // In the same frame, so the mobile device panel keeps pace with a slide,
-    // as does Start button placement, which moves Start to keep it on screen.
-    if (g_settings.position == kPosStartButton && !IsFullScreen() && g_injected) {
+    // as does a placement that moves Start's left edge as it widens.
+    if (g_settings.position != kPosWindows && !IsFullScreen() && g_injected) {
         ApplyPlacement();
     } else {
         PlaceCompanion();
@@ -10687,13 +10687,27 @@ void ApplyPlacement() {
     // First, as a side taskbar's placement reads the height.
     FitHeight();
     Placement p = ChoosePlacement();
+    // Windows' frame can span the whole window, which no alignment across
+    // moves, so a center or right anchor becomes an offset from the left.
+    auto across = p.h;
+    Thickness margin = p.margin;
+    StartGeometry geo;
+    if (!p.windows && p.h != HorizontalAlignment::Left && ReadStartGeometry(geo)) {
+        double fw = FrameWidth();
+        double x = p.h == HorizontalAlignment::Right
+                       ? geo.width - p.margin.Right - fw
+                       : (p.margin.Left + geo.width - p.margin.Right - fw) / 2;
+        across = HorizontalAlignment::Left;
+        margin.Left = std::max(0.0, x);
+        margin.Right = 0;
+    }
     wf::IInspectable none{nullptr};
     set(FE::HorizontalAlignmentProperty(), L"FrameRoot.HorizontalAlignment",
-        p.windows ? none : winrt::box_value(p.h));
+        p.windows ? none : winrt::box_value(across));
     set(FE::VerticalAlignmentProperty(), L"FrameRoot.VerticalAlignment",
         p.windows ? none : winrt::box_value(p.v));
     set(FE::MarginProperty(), L"FrameRoot.Margin",
-        p.windows ? none : winrt::box_value(p.margin));
+        p.windows ? none : winrt::box_value(margin));
     set(xc::Grid::PaddingProperty(), L"FrameRoot.Padding",
         p.windows ? none : winrt::box_value(Thickness{}));
     // Start hangs from the side FrameRoot is anchored to, so a shorter Start
@@ -10718,8 +10732,7 @@ void ApplyPlacement() {
         swprintf_s(line, L"[place] Windows' placement");
     } else {
         swprintf_s(line, L"[place] align %d/%d, margin %.0f,%.0f,%.0f,%.0f", (int)p.h,
-                   (int)p.v, p.margin.Left, p.margin.Top, p.margin.Right,
-                   p.margin.Bottom);
+                   (int)p.v, margin.Left, margin.Top, margin.Right, margin.Bottom);
     }
     // A slide moves Start every frame, so only where it settles is logged.
     if (logged != line && !g_slideToken) {
