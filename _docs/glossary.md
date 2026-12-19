@@ -12,10 +12,11 @@ Terms marked *(planned, #n)* describe something that does not exist yet; the iss
 | **Start** | The whole Start menu window the mod draws, inside Windows' `StartMenuExperienceHost.exe`. |
 | **Window frame** | Start's outer edge. Its corners are square in Metro style and rounded in Fluent style. |
 | **Window padding** | The space between the window frame and Start's content. |
-| **Backdrop** | The material behind everything, set by the Background setting or the tile area menu: **Acrylic** (the blurred desktop behind Start), **Mica** (the blurred wallpaper, Windows 11 only; acrylic where Windows lacks it) or **Flat color** (no blur). |
+| **Backdrop** | The material behind everything, set by the Background setting or the tile area menu: **Acrylic** (the blurred desktop behind Start), **Mica** (the blurred wallpaper, Windows 11 only; acrylic where Windows lacks it) or **Flat color** (no blur). Acrylic and Mica show as flat color while Windows' Transparency effects is off. |
 | **Tint** | The color layer over the backdrop that follows the theme. |
 | **Theme** | Light or dark, set by the Theme setting or the tile area menu: **Automatic** follows Windows' app mode; **Light** and **Dark** stay put when Windows' mode changes, though accent changes still apply. |
 | **Tile style** | The overall look, set by the Tile style setting or the tile area menu: **Metro** (accent-filled tiles with white text, square corners) or **Fluent** (surface-filled tiles with text in the theme's color, rounded corners on tiles and the window frame). |
+| **Elevation** | A Fluent tile's lift off the backdrop, as on a Windows 11 card: a soft drop shadow just outside the tile, mostly below it, and a faint 1px stroke along its edge. Metro tiles have none. |
 | **Surface color** | A Fluent tile's fill: translucent white, faint in the dark theme and strong in the light one. Live faces show it too; a face with a background image keeps white text. |
 | **Entrance animation** | Each group column rises and fades in, staggered left to right. It plays when Start opens after being out of focus for more than 1s. |
 | **Full screen mode** | Start covering the screen above the taskbar *(planned, #20)*. |
