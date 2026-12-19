@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.6.7
+// @version         0.6.8
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -1967,8 +1967,9 @@ ULONGLONG g_dragStartTick = 0;
 std::vector<std::wstring> g_pendingForget;
 // Where the pointer was on the element EnableDrag started the drag from.
 wf::Point g_dragPress{};
-// The dragged tile's own element, dimmed while it is dragged.
-winrt::weak_ref<UIElement> g_dragSource;
+// The dragged tile's or group's own element, dimmed while it is dragged;
+// strong, since a group's panel has no event handlers (see g_hidden).
+UIElement g_dragSource{nullptr};
 // Heights of the gap strip below each group, also a closed new group zone's,
 // and of an open new group zone.
 constexpr double kSpareStrip = 24;
@@ -2000,6 +2001,10 @@ struct GroupView {
     // The drop slot: the outlined empty square where a drop would land;
     // strong, since it has no event handlers (see g_hidden).
     xc::Border slot{nullptr};
+    // The group's panel, dimmed while it is dragged, and the insert bar above
+    // it that marks a dragged group landing there (MarkGroupInsert).
+    xc::StackPanel panel{nullptr};
+    xc::Border insert{nullptr};
     // Rows the home layout reaches, and EndRow of it, where spare rows start.
     int rows = 0;
     int endRow = 0;
@@ -2016,6 +2021,8 @@ std::vector<GroupView> g_groupViews;
 int g_previewGroup = -1;
 int g_previewRow = -1;
 int g_previewCol = -1;
+// The group whose insert bar shows during a group drag, or -1.
+int g_insertGroup = -1;
 // The spare area the pointer is near during a drag, numbered as
 // ToggleSpareArea does, or -1; g_dwellTimer opens it after 1s near it.
 int g_hoverArea = -1;
@@ -2023,6 +2030,7 @@ DispatcherTimer g_dwellTimer{nullptr};
 
 void ClearDropPreview(bool animate);
 void PreviewDrop(int gi, int row, int col);
+void MarkGroupInsert(int target);
 
 
 // HEIGHT ANIMATOR
@@ -2133,6 +2141,11 @@ void ToggleSpareArea(int area, bool open) {
     Log(L"[drag] new group zone %d %s", area - groups, open ? L"open" : L"closed");
     AnimateHeight(view.zone, view.grow, view.target, open ? kZoneOpen : kSpareStrip,
                   true);
+    if (open) {
+        view.label.Text(g_drag.kind == DragState::GroupItem
+                            ? L"Drop here to move the group"
+                            : L"Drop here to start a new group");
+    }
     view.label.Opacity(open ? 0.35 : 0);
 }
 
@@ -2243,13 +2256,14 @@ void FinishDrag(wchar_t const* how) {
     if (g_dwellTimer) {
         g_dwellTimer.Stop();
     }
-    if (auto el = g_dragSource.get()) {
+    if (auto el = g_dragSource) {
         el.Opacity(1);
     }
     g_dragSource = nullptr;
     // A pending redraw replaces the tiles anyway; sliding them back first
     // would flash the old layout.
     ClearDropPreview(!g_renderPending);
+    MarkGroupInsert(-1);
     ToggleNewGroupZones(false);
     for (auto& view : g_groupViews) {
         view.spareOpen = false;
@@ -3520,7 +3534,7 @@ void AcceptDrag(xc::Panel const& target) {
     target.DragOver([](auto&&, DragEventArgs const& e) {
         // Dimmed here, not in DragStarting, so XAML's drag visual is taken
         // from the tile at full opacity.
-        if (auto el = g_dragSource.get(); el && el.Opacity() == 1) {
+        if (auto el = g_dragSource; el && el.Opacity() == 1) {
             el.Opacity(0.5);
         }
         if (g_drag.kind != DragState::None) {
@@ -3714,6 +3728,45 @@ void ClearDropPreview(bool animate) {
         SlideTile(view, i, 0, 0);
     }
     FitCanvas(view, false);
+}
+
+
+// COLUMN SUCCESSOR FINDER
+// Finds the group after `gi` in the same column, in the order RenderTiles
+// stacks them; returns -1 when `gi` is the column's last.
+int NextInColumn(int gi) {
+    auto const& groups = g_layout.groups;
+    int cols = std::max(1, g_layout.columns);
+    int column = std::clamp(groups[gi].column, 0, cols - 1);
+    for (int j = gi + 1; j < (int)groups.size(); j++) {
+        if (std::clamp(groups[j].column, 0, cols - 1) == column) {
+            return j;
+        }
+    }
+    return -1;
+}
+
+
+// GROUP INSERT MARKER
+// Marks where the dragged group would land, with the insert bar above group
+// `target`; clears the mark for -1, or for a target that would leave the group
+// where it is (itself, or the next group in its column).
+void MarkGroupInsert(int target) {
+    if (target >= 0 && (g_drag.kind != DragState::GroupItem ||
+                        target == g_drag.group || target == NextInColumn(g_drag.group))) {
+        target = -1;
+    }
+    if (target == g_insertGroup) {
+        return;
+    }
+    int views = (int)g_groupViews.size();
+    if (g_insertGroup >= 0 && g_insertGroup < views) {
+        g_groupViews[g_insertGroup].insert.Opacity(0);
+    }
+    g_insertGroup = target;
+    if (target >= 0 && target < views) {
+        g_groupViews[target].insert.Opacity(1);
+    }
 }
 
 
@@ -3948,7 +4001,7 @@ xc::Grid BuildTile(int gi, int ti) {
         auto reported = e.GetPosition(sender);
         Log(L"[drag] tile %d,%d grabbed at %.0f,%.0f (DragStarting says %.0f,%.0f)",
             gi, ti, g_drag.grabX, g_drag.grabY, reported.X, reported.Y);
-        g_dragSource = winrt::make_weak(sender);
+        g_dragSource = sender;
         e.Data().SetText(id);
         e.Data().RequestedOperation(dt::DataPackageOperation::Move);
     });
@@ -3960,9 +4013,9 @@ xc::Grid BuildTile(int gi, int ti) {
 
 
 // GAP STRIP BUILDER
-// Builds the gap below a group, a drop target during a tile or app drag that
-// drops into the group as if on its canvas, and where TrackDragHover's dwell
-// opens the group's spare rows.
+// Builds the gap below a group: during a tile or app drag it drops into the
+// group as if on its canvas, and is where TrackDragHover's dwell opens the
+// spare rows; during a group drag it drops above the column's next group.
 xc::Grid BuildGapStrip(int gi, xc::Canvas const& canvas) {
     xc::Grid strip;
     strip.Height(kSpareStrip);
@@ -3971,10 +4024,20 @@ xc::Grid BuildGapStrip(int gi, xc::Canvas const& canvas) {
     auto weakCanvas = winrt::make_weak(canvas);
     strip.DragOver([gi, weakCanvas](auto&&, DragEventArgs const& e) {
         TrackDragHover(e);
+        if (g_drag.kind == DragState::GroupItem) {
+            // A group dropped between two groups lands above the lower one.
+            int next = NextInColumn(gi);
+            MarkGroupInsert(next);
+            if (next < 0) {
+                // Overrides AcceptDrag: below a column's last group, the new
+                // group zone takes the drop.
+                e.AcceptedOperation(dt::DataPackageOperation::None);
+            }
+            return;
+        }
         auto canvas = weakCanvas.get();
         if (!canvas ||
             (g_drag.kind != DragState::App && g_drag.kind != DragState::TileItem)) {
-            // Overrides AcceptDrag, since a group dropped here has no place.
             e.AcceptedOperation(dt::DataPackageOperation::None);
             return;
         }
@@ -3992,6 +4055,12 @@ xc::Grid BuildGapStrip(int gi, xc::Canvas const& canvas) {
     });
     strip.Drop([gi, weakCanvas](auto&&, DragEventArgs const& e) {
         e.Handled(true);
+        if (g_drag.kind == DragState::GroupItem) {
+            if (int next = NextInColumn(gi); next >= 0) {
+                DropAt(next, -1, -1);
+            }
+            return;
+        }
         auto canvas = weakCanvas.get();
         if (!canvas ||
             (g_drag.kind != DragState::App && g_drag.kind != DragState::TileItem)) {
@@ -4012,6 +4081,15 @@ UIElement BuildGroup(int gi) {
     Group const& group = g_layout.groups[gi];
     xc::StackPanel panel;
     panel.Width(kGroupWidth);
+    // Takes no room: its margins centre it in the gap strip above the header.
+    xc::Border insert;
+    insert.Height(2);
+    insert.Margin(ThicknessHelper::FromLengths(0, -(kSpareStrip / 2) - 1, 0,
+                                               kSpareStrip / 2 - 1));
+    insert.Background(g_dark ? Brush(0xB3, 0xFF, 0xFF, 0xFF) : Brush(0x99, 0, 0, 0));
+    insert.IsHitTestVisible(false);
+    insert.Opacity(0);
+    panel.Children().Append(insert);
 
     xc::Grid header;
     header.ColumnDefinitions().Append(xc::ColumnDefinition());
@@ -4065,6 +4143,9 @@ UIElement BuildGroup(int gi) {
     EnableDrag(grip);
     grip.DragStarting([gi](UIElement const&, DragStartingEventArgs const& e) {
         g_drag = {DragState::GroupItem, L"", gi, -1};
+        if (gi < (int)g_groupViews.size()) {
+            g_dragSource = g_groupViews[gi].panel;
+        }
         e.Data().SetText(L"group");
         e.Data().RequestedOperation(dt::DataPackageOperation::Move);
     });
@@ -4076,6 +4157,7 @@ UIElement BuildGroup(int gi) {
             PreviewDrop(gi, -1, -1);
         } else {
             ClearDropPreview(true);
+            MarkGroupInsert(gi);
         }
     });
     header.DragLeave([gi](wf::IInspectable const& s, DragEventArgs const& e) {
@@ -4084,9 +4166,12 @@ UIElement BuildGroup(int gi) {
         // onto the canvas hands the preview to the canvas's DragOver.
         auto fe = s.as<FrameworkElement>();
         auto p = e.GetPosition(fe);
-        if (g_previewGroup == gi && g_previewRow < 0 &&
-            (p.X < 0 || p.Y < 0 || p.X >= fe.ActualWidth())) {
+        bool outside = p.X < 0 || p.Y < 0 || p.X >= fe.ActualWidth();
+        if (g_previewGroup == gi && g_previewRow < 0 && outside) {
             ClearDropPreview(true);
+        }
+        if (g_insertGroup == gi && outside) {
+            MarkGroupInsert(-1);
         }
     });
     header.Drop([gi](auto&&, DragEventArgs const& e) {
@@ -4109,6 +4194,8 @@ UIElement BuildGroup(int gi) {
         if (g_drag.kind == DragState::App || g_drag.kind == DragState::TileItem) {
             auto [row, col] = DropCell(e.GetPosition(s.as<UIElement>()));
             PreviewDrop(gi, row, col);
+        } else {
+            MarkGroupInsert(gi);
         }
     });
     canvas.DragLeave([gi](wf::IInspectable const& s, DragEventArgs const& e) {
@@ -4121,6 +4208,10 @@ UIElement BuildGroup(int gi) {
             (p.X < 0 || p.Y < 0 || p.X >= fe.ActualWidth() ||
              p.Y >= fe.ActualHeight() + kSpareStrip)) {
             ClearDropPreview(true);
+        }
+        // Up and down hand a group drag to the header and the gap strip.
+        if (g_insertGroup == gi && (p.X < 0 || p.X >= fe.ActualWidth())) {
+            MarkGroupInsert(-1);
         }
     });
     canvas.Drop([gi](wf::IInspectable const& s, DragEventArgs const& e) {
@@ -4146,6 +4237,8 @@ UIElement BuildGroup(int gi) {
     xc::Canvas::SetZIndex(slot, 1);
     canvas.Children().Append(slot);
     view.slot = slot;
+    view.panel = panel;
+    view.insert = insert;
     for (int ti = 0; ti < (int)group.tiles.size(); ti++) {
         auto t = BuildTile(gi, ti);
         canvas.Children().Append(t);
@@ -4194,6 +4287,7 @@ UIElement BuildNewGroupZone(int column) {
     host.DragOver([](auto&&, DragEventArgs const& e) {
         TrackDragHover(e);
         ClearDropPreview(true);
+        MarkGroupInsert(-1);
     });
     host.DragLeave([](auto&&, DragEventArgs const& e) { TrackDragHover(e); });
     host.Drop([column](auto&&, DragEventArgs const& e) {
@@ -4220,6 +4314,7 @@ void RenderTiles() {
     g_newGroupZones.clear();
     g_groupViews.clear();
     g_previewGroup = -1;
+    g_insertGroup = -1;
     g_hoverArea = -1;
     {
         std::vector<std::wstring> urls;
@@ -4847,6 +4942,7 @@ void Remove() {
     g_newGroupZones.clear();
     g_groupViews.clear();
     g_previewGroup = -1;
+    g_insertGroup = -1;
     g_hoverArea = -1;
     g_hidden.clear();
     g_frameRoot = nullptr;
@@ -4854,6 +4950,7 @@ void Remove() {
     g_icons.clear();
     g_root = nullptr;
     g_feedBar = nullptr;
+    g_dragSource = nullptr;
     g_tintLayer = nullptr;
     g_appList = nullptr;
     g_appScroll = nullptr;

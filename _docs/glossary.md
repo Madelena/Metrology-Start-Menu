@@ -58,7 +58,10 @@ Everything to the right of the All apps list: the scrolling surface that holds t
 | **Group header** | The row above a group: the group name, and the drag handle at its right. |
 | **Group name** | Editable in place: click it and type. Empty shows "Name group". |
 | **Drag handle** | The grip at the right of a group header that drags the whole group. The code calls it `grip`. |
-| **New group zone** | The "Drop here to start a new group" target at the bottom of each group column. |
+| **New group zone** | The rest of a group column below its groups, a drop target only during a drag. Hovering there for 1s opens it to show "Drop here to start a new group", or "Drop here to move the group" when a group is dragged. |
+| **Drop slot** | The outlined empty square that marks where a dragged tile or app row would land, while the dragged tile stays home, dimmed. |
+| **Spare rows** | Two empty cell rows that open below a group after a 1s hover there during a tile drag, so a tile can land below the group's last row. |
+| **Insert bar** | The line in the gap above a group that marks where a dragged group would land. |
 | **Cell** | The grid unit inside a group: 52px, holding a 48px Small tile. A group is 6 cells wide; 8 cells is *(planned, #19)*. |
 | **Feed bar** | The inline bar where an RSS or Atom URL is typed to add an RSS tile. |
 
@@ -110,7 +113,7 @@ All are right-click menus, also called context menus.
 | **Unpin** | Remove a tile from the tile area. The app stays installed. |
 | **Resize** | Change a tile's size from the tile menu. |
 | **Drag** | Press on a tile, an app row or a drag handle and move 12px or more; a shorter move counts as a click. |
-| **Drop** | Release a drag:<br>- on a tile, to put the dragged tile there<br>- on the new group zone, to start a group<br>- on another group, to move a group in front of it |
+| **Drop** | Release a drag:<br>- on a tile, to put the dragged tile there<br>- on the new group zone, to start a group<br>- on another group, or the gap above it, to move a group in front of it |
 | **Reorder** | Change the order of tiles in a group, or of groups in a group column, by dragging. |
 | **Rename group** | Edit a group name in place. |
 | **Commit** | Save the layout and redraw the tile area. During a drag, the redraw waits until the drag ends. |
