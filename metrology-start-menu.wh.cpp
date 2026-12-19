@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.7.3
+// @version         0.7.4
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -2633,8 +2633,10 @@ xm::Imaging::WriteableBitmap ShadowBitmap(ShadowSpec const& spec) {
 
 // SHADOW ADDER
 // Adds `spec`'s drop shadow beneath everything in `host`, reaching past its
-// edges, so `host`'s own visual must stay unclipped.
-void AddShadow(xc::Grid const& host, ShadowSpec const& spec) {
+// edges, so `host`'s own visual must stay unclipped; returns the shadow.
+// It stretches to the space `host` is offered, so `host` needs a fixed size
+// or the shadow its own (as DrawDialog sizes it).
+xc::Image AddShadow(xc::Grid const& host, ShadowSpec const& spec) {
     xc::Image shadow;
     shadow.Source(ShadowBitmap(spec));
     shadow.Stretch(xm::Stretch::Fill);
@@ -2642,6 +2644,7 @@ void AddShadow(xc::Grid const& host, ShadowSpec const& spec) {
     shadow.Margin(ThicknessHelper::FromUniformLength(-ShadowReach(spec)));
     shadow.IsHitTestVisible(false);
     host.Children().InsertAt(0, shadow);
+    return shadow;
 }
 
 
@@ -6723,8 +6726,19 @@ void DrawDialog() {
     lifted.Margin(card.Margin());
     card.Margin(ThicknessHelper::FromUniformLength(0));
     lifted.Children().Append(card);
-    AddShadow(lifted, g_layout.tileStyle.value == kFluent ? kDialogShadow
-                                                          : kSquareDialogShadow);
+    auto const& spec = g_layout.tileStyle.value == kFluent ? kDialogShadow
+                                                           : kSquareDialogShadow;
+    auto shadow = AddShadow(lifted, spec);
+    // Sized to the card, or it would stretch the Grid to the dialog layer.
+    shadow.Width(0);
+    shadow.Height(0);
+    card.SizeChanged([weak = winrt::make_weak(shadow), reach = ShadowReach(spec)](
+                         auto&&, SizeChangedEventArgs const& e) {
+        if (auto s = weak.get()) {
+            s.Width(e.NewSize().Width + 2 * reach);
+            s.Height(e.NewSize().Height + 2 * reach);
+        }
+    });
     g_dialog.Children().Append(lifted);
     g_dialog.Visibility(Visibility::Visible);
     PreviewIcon(true);
