@@ -6,8 +6,8 @@ into a Windows 10 style Start menu.
 This is not a reskin of the Windows 11 Pinned grid. The mod builds its own Start
 layout:
 
-- **Tile groups:** name them, arrange them in up to 4 columns, and drag
-  them to reorder.
+- **Tile groups:** name them, arrange them in up to 6 columns (as many as
+  fit on the screen), and drag them to reorder.
 - **Four tile sizes:** Small, Medium, Wide and Large.
 - **Drag and drop:** move tiles within or between groups, drop a tile on
   empty space to start a new group, or drag an app from All apps to pin it.
