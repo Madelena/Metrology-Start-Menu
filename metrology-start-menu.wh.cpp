@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.14.2
+// @version         0.14.3
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -7283,10 +7283,13 @@ bool ListFolder(std::wstring const& folder, wchar_t const* const (&exts)[N],
             continue;
         }
         if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
-            // Dot folders, such as a vault's .obsidian, and links, which can
-            // loop, are left out.
+            // Dot folders, such as a vault's .obsidian, and links and
+            // junctions, which can loop, are left out; OneDrive's folders are
+            // reparse points too, but not name surrogates.
+            bool link = (attrs & FILE_ATTRIBUTE_REPARSE_POINT) &&
+                        IsReparseTagNameSurrogate(fd.dwReserved0);
             if (deep && depth < kListDepth && fd.cFileName[0] != L'.' &&
-                !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                !link) {
                 subfolders.push_back(base + fd.cFileName);
             }
             continue;
