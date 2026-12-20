@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.2
+// @version         0.10.3
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -633,6 +633,7 @@ std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
 void ChooseAppearance(int choice, int value);
 bool SyncGrid();
+double FullScreenPadding();
 void ShowDialog(std::shared_ptr<DialogSpec> const& spec);
 void DimReveal(bool animate);
 void ApplyPlacement();
@@ -6986,10 +6987,22 @@ void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
 // The alphabetical app list with letter headers, a jump grid and a filter.
 
 
+// g_letterHeaders keys for the Recently added and Most used sections, which
+// sort before every letter.
+constexpr wchar_t kSectionRecent = 1;
+constexpr wchar_t kSectionFrequent = 2;
+// The jump grid's cells, filled again on each opening (FillJumpGrid).
+xc::VariableSizedWrapGrid g_jumpLetters{nullptr};
+void FillJumpGrid();
+
+
 // JUMP OVERLAY TOGGLER
 // Shows or hides the letter grid that jumps to a section of the list, dimming
 // the Reveal of the list it covers, or its own as it hides.
 void ShowJumpOverlay(bool show) {
+    if (show && g_jumpLetters) {
+        FillJumpGrid();
+    }
     DimRevealIn(show ? g_listReveal : g_jumpReveal, false);
     if (g_jumpOverlay) {
         g_jumpOverlay.Visibility(show ? Visibility::Visible
@@ -7011,41 +7024,63 @@ void JumpToLetter(wchar_t letter) {
 }
 
 
-// JUMP OVERLAY BUILDER
-// Builds the letter grid, a Reveal region of its own, dimming letters with no
-// apps, which Reveal leaves unlit.
-xc::Grid BuildJumpOverlay() {
+// JUMP GRID FILLER
+// Fills the jump grid from the list as rendered now: a clock for Recently
+// added and a star for Most used, then # and the letters, each dimmed and
+// unlit while the list has no such section.
+void FillJumpGrid() {
     ForgetReveal(g_jumpReveal);
+    g_jumpLetters.Children().Clear();
+    // Adds a cell jumping to section `key`, showing `glyph` or else the letter.
+    auto add = [](wchar_t key, wchar_t const* glyph) {
+        xc::Grid cell;
+        FrameworkElement mark{nullptr};
+        if (glyph) {
+            mark = Glyph(glyph, 20);
+        } else {
+            xc::TextBlock t;
+            t.Text(std::wstring(1, key));
+            t.FontSize(20);
+            mark = t;
+        }
+        mark.HorizontalAlignment(HorizontalAlignment::Center);
+        mark.VerticalAlignment(VerticalAlignment::Center);
+        bool has = g_letterHeaders.count(key) > 0;
+        mark.Opacity(has ? 1.0 : 0.3);
+        cell.Children().Append(mark);
+        cell.Background(Brush(0, 0, 0, 0));
+        if (has) {
+            AddRevealItem(g_jumpReveal, cell);
+            cell.Tapped([key](auto&&, auto&&) { JumpToLetter(key); });
+        }
+        g_jumpLetters.Children().Append(cell);
+    };
+    add(kSectionRecent, L"\uE823");
+    add(kSectionFrequent, L"\uE734");
+    for (wchar_t c : std::wstring(L"#ABCDEFGHIJKLMNOPQRSTUVWXYZ")) {
+        add(c, nullptr);
+    }
+}
+
+
+// JUMP OVERLAY BUILDER
+// Builds the jump grid's overlay, a Reveal region of its own, which
+// FillJumpGrid fills on each opening.
+xc::Grid BuildJumpOverlay() {
     xc::Grid overlay;
     overlay.Background(g_dark ? Brush(0xF0, 0x1F, 0x1F, 0x1F)
                               : Brush(0xF0, 0xE6, 0xE6, 0xE6));
     overlay.Visibility(Visibility::Collapsed);
 
-    xc::VariableSizedWrapGrid letters;
-    letters.Orientation(xc::Orientation::Horizontal);
-    letters.ItemWidth(56);
-    letters.ItemHeight(56);
-    letters.MaximumRowsOrColumns(4);
-    letters.HorizontalAlignment(HorizontalAlignment::Center);
-    letters.VerticalAlignment(VerticalAlignment::Center);
-    for (wchar_t c : std::wstring(L"#ABCDEFGHIJKLMNOPQRSTUVWXYZ")) {
-        xc::Grid cell;
-        xc::TextBlock t;
-        t.Text(std::wstring(1, c));
-        t.FontSize(20);
-        t.HorizontalAlignment(HorizontalAlignment::Center);
-        t.VerticalAlignment(VerticalAlignment::Center);
-        bool has = g_letterHeaders.count(c) > 0;
-        t.Opacity(has ? 1.0 : 0.3);
-        cell.Children().Append(t);
-        cell.Background(Brush(0, 0, 0, 0));
-        if (has) {
-            AddRevealItem(g_jumpReveal, cell);
-            cell.Tapped([c](auto&&, auto&&) { JumpToLetter(c); });
-        }
-        letters.Children().Append(cell);
-    }
-    overlay.Children().Append(letters);
+    g_jumpLetters = xc::VariableSizedWrapGrid();
+    g_jumpLetters.Orientation(xc::Orientation::Horizontal);
+    g_jumpLetters.ItemWidth(56);
+    g_jumpLetters.ItemHeight(56);
+    g_jumpLetters.MaximumRowsOrColumns(4);
+    g_jumpLetters.HorizontalAlignment(HorizontalAlignment::Center);
+    g_jumpLetters.VerticalAlignment(VerticalAlignment::Center);
+    FillJumpGrid();
+    overlay.Children().Append(g_jumpLetters);
     overlay.Tapped([](auto&&, auto&&) { ShowJumpOverlay(false); });
     WatchReveal(overlay, g_jumpReveal);
     return overlay;
@@ -7173,7 +7208,8 @@ int AppListColumns() {
     if (!IsFullScreen()) {
         return 1;
     }
-    double width = (g_fullWidth > 0 ? g_fullWidth : FullScreenSize().Width) - kRailWidth;
+    double width = (g_fullWidth > 0 ? g_fullWidth : FullScreenSize().Width) -
+                   kRailWidth - 2 * FullScreenPadding();
     int fit = (int)std::floor((width + kAppColumnGap) / (kListWidth + kAppColumnGap));
     return std::clamp(std::min<int>(g_settings.fullAppColumns, fit), 1, 6);
 }
@@ -7267,7 +7303,8 @@ void RenderAppList() {
         }
     };
     // Appends a section under its header, leaving out apps no longer listed.
-    auto section = [&](wchar_t const* title, std::vector<std::wstring> const& ids) {
+    auto section = [&](wchar_t const* title, std::vector<std::wstring> const& ids,
+                       wchar_t key) {
         bool headed = false;
         for (auto const& id : ids) {
             auto app = std::find_if(g_apps.begin(), g_apps.end(),
@@ -7276,15 +7313,17 @@ void RenderAppList() {
                 continue;
             }
             if (!headed) {
-                append(BuildSectionHeader(title), false);
+                auto header = BuildSectionHeader(title);
+                g_letterHeaders.emplace(key, header);
+                append(header, false);
                 headed = true;
             }
             appendRow(BuildAppRow(*app).as<FrameworkElement>());
         }
     };
     if (g_filter.empty()) {
-        section(L"Recently added", g_sections.recent);
-        section(L"Most used", g_sections.frequent);
+        section(L"Recently added", g_sections.recent, kSectionRecent);
+        section(L"Most used", g_sections.frequent, kSectionFrequent);
     }
     wchar_t current = 0;
     for (auto const& app : g_apps) {
@@ -7409,10 +7448,14 @@ void SetListWidth(double width) {
     // Pixels rather than Auto, so the column cannot grow back to fit anything.
     g_root.ColumnDefinitions().GetAt(1).Width(GridLengthHelper::FromPixels(width));
     if (g_appColumn && g_appClip) {
-        // Centered in full screen, where the column spans the screen.
+        // Centered in full screen, where the column spans the screen, and
+        // padded as the tiles are, the bottom only at the end of the scroll.
         double content = AppListWidth();
-        g_appColumn.Width(content);
-        xc::Canvas::SetLeft(g_appColumn, IsFullScreen() ? (width - content) / 2
+        double pad = IsFullScreen() ? FullScreenPadding() : 0;
+        g_appColumn.Width(content + 2 * pad);
+        g_appColumn.as<xc::Grid>().Padding(ThicknessHelper::FromLengths(pad, pad, pad, 0));
+        if (g_appList) g_appList.Margin(ThicknessHelper::FromLengths(0, 0, 0, pad));
+        xc::Canvas::SetLeft(g_appColumn, IsFullScreen() ? (width - content) / 2 - pad
                                                         : width - kListWidth);
         g_appClip.Rect({0, 0, (float)width, (float)g_height});
     }
@@ -13553,6 +13596,7 @@ void Remove() {
     g_appList = nullptr;
     g_appScroll = nullptr;
     g_jumpOverlay = nullptr;
+    g_jumpLetters = nullptr;
     g_tileColumns = nullptr;
     g_dispatcher = nullptr;
     g_injected = false;
