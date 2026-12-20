@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.11.3
+// @version         0.11.4
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -14047,13 +14047,9 @@ bool g_searchSide = false;
 std::atomic<HWND> g_searchWnd{nullptr};
 std::optional<RECT> g_searchWindows;
 HANDLE g_searchWake = nullptr;
-// The margins of Search's visible panel inside its window in DIPs: its
-// shadow's 12, plus a 12 DIP TaskbarMargin below, measured on build 26300.
-const Thickness kSearchInset{12, 12, 12, 24};
-// Search's RootGrid, whose size is fixed, and the local values StretchSearch
-// overrode on it; Search's UI thread only.
-xc::Grid g_searchRoot{nullptr};
-std::vector<std::pair<DependencyProperty, wf::IInspectable>> g_searchSaved;
+// How far below Search's visible panel its window reaches in DIPs: its
+// shadow's 12 plus a 12 DIP TaskbarMargin, measured on build 26300.
+constexpr double kSearchBottomInset = 24;
 std::thread g_searchThread;
 constexpr UINT_PTR kSearchTimer = 0x4D53;
 constexpr UINT kSearchTimerMs = 500;
@@ -14139,7 +14135,7 @@ wf::Rect StartLayoutBounds() {
 
 // START RECT PUBLISHER
 // Publishes where Start is on screen as properties of its CoreWindow for
-// SearchHost (ReadStartRect), and moves Search there once Start settles;
+// SearchHost (ReadStartRect), and asks Search to follow once Start settles;
 // call on the UI thread.
 void PublishStartRect() {
     if (!g_injected || !g_root || g_unloading) return;
@@ -14167,12 +14163,12 @@ void PublishStartRect() {
     moved = r;
     HWND search = FindSearchWindow();
     Log(L"[search] Start at %s, Search window %p", FormatRect(r).c_str(), search);
-    // Asynchronous, so a busy SearchHost cannot stall Start's UI thread.
+    // No move of its own, as FitSearch in SearchHost picks the place, and
+    // asynchronous, so a busy SearchHost cannot stall Start's UI thread.
     if (search) {
-        SetWindowPos(search, nullptr, r.left, r.top, r.right - r.left,
-                     r.bottom - r.top,
-                     SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE |
-                         SWP_ASYNCWINDOWPOS);
+        SetWindowPos(search, nullptr, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER |
+                         SWP_NOACTIVATE | SWP_FRAMECHANGED | SWP_ASYNCWINDOWPOS);
     }
 }
 
@@ -14204,94 +14200,23 @@ std::optional<RECT> ReadStartRect() {
 
 
 // SEARCH TARGET READER
-// Reads where Search's window goes: Start's rect grown by kSearchInset at
-// `hwnd`'s DPI, so that Search's visible panel covers Start.
-std::optional<RECT> SearchTarget(HWND hwnd) {
+// Reads where Search's window of `size` goes: centered across Start, with its
+// visible panel's bottom on Start's, as Search's content keeps its own size.
+std::optional<RECT> SearchTarget(HWND hwnd, SIZE size) {
     auto start = ReadStartRect();
     if (!start) return start;
     UINT dpi = GetDpiForWindow(hwnd);
     double px = (dpi ? dpi : 96) / 96.0;
-    auto grow = [px](double dips) { return (LONG)std::lround(dips * px); };
-    return RECT{start->left - grow(kSearchInset.Left),
-                start->top - grow(kSearchInset.Top),
-                start->right + grow(kSearchInset.Right),
-                start->bottom + grow(kSearchInset.Bottom)};
+    LONG x = (start->left + start->right - size.cx) / 2;
+    LONG bottom = start->bottom + (LONG)std::lround(kSearchBottomInset * px);
+    return RECT{x, bottom - size.cy, x + size.cx, bottom};
 }
 
-
-// SEARCH STRETCHER
-// Stretches Search's RootGrid across its window, or with `on` false restores
-// it; call on Search's UI thread.
-void StretchSearch(bool on) {
-    using FE = FrameworkElement;
-    try {
-        if (!g_searchRoot && on) {
-            static bool missed = false;
-            auto page = Window::Current().Content();
-            // By name, as collapsed siblings can come before it.
-            int n = page ? xm::VisualTreeHelper::GetChildrenCount(page) : 0;
-            for (int i = 0; i < n && !g_searchRoot; i++) {
-                auto grid =
-                    xm::VisualTreeHelper::GetChild(page, i).try_as<xc::Grid>();
-                if (grid && grid.Name() == L"RootGrid") g_searchRoot = grid;
-            }
-            if (!g_searchRoot) {
-                if (!missed) Log(L"[search] no RootGrid among %d children", n);
-                missed = true;
-                return;
-            }
-            Log(L"[search] RootGrid size %.0fx%.0f, min %.0fx%.0f, max "
-                L"%.0fx%.0f, align %d/%d",
-                g_searchRoot.Width(), g_searchRoot.Height(),
-                g_searchRoot.MinWidth(), g_searchRoot.MinHeight(),
-                g_searchRoot.MaxWidth(), g_searchRoot.MaxHeight(),
-                (int)g_searchRoot.HorizontalAlignment(),
-                (int)g_searchRoot.VerticalAlignment());
-        }
-        if (!g_searchRoot) return;
-        if (!on) {
-            for (auto& [prop, value] : g_searchSaved) {
-                if (value == DependencyProperty::UnsetValue()) {
-                    g_searchRoot.ClearValue(prop);
-                } else {
-                    g_searchRoot.SetValue(prop, value);
-                }
-            }
-            g_searchSaved.clear();
-            g_searchRoot = nullptr;
-            return;
-        }
-        if (g_searchSaved.empty()) {
-            for (auto const& prop :
-                 {FE::WidthProperty(), FE::HeightProperty(), FE::MaxWidthProperty(),
-                  FE::MaxHeightProperty(), FE::HorizontalAlignmentProperty(),
-                  FE::VerticalAlignmentProperty()}) {
-                g_searchSaved.push_back({prop, g_searchRoot.ReadLocalValue(prop)});
-            }
-        }
-        // Checked first, as Search may set them again each time it opens.
-        double nan = std::numeric_limits<double>::quiet_NaN();
-        if (!std::isnan(g_searchRoot.Width())) g_searchRoot.Width(nan);
-        if (!std::isnan(g_searchRoot.Height())) g_searchRoot.Height(nan);
-        double inf = std::numeric_limits<double>::infinity();
-        if (g_searchRoot.MaxWidth() != inf) g_searchRoot.MaxWidth(inf);
-        if (g_searchRoot.MaxHeight() != inf) g_searchRoot.MaxHeight(inf);
-        if (g_searchRoot.HorizontalAlignment() != HorizontalAlignment::Stretch) {
-            g_searchRoot.HorizontalAlignment(HorizontalAlignment::Stretch);
-        }
-        if (g_searchRoot.VerticalAlignment() != VerticalAlignment::Stretch) {
-            g_searchRoot.VerticalAlignment(VerticalAlignment::Stretch);
-        }
-    } catch (winrt::hresult_error const& e) {
-        Log(L"[search] stretching failed: %08X", e.code().value);
-    }
-}
 
 
 // SEARCH FITTER
-// Fits a move or resize of Search's window to SearchTarget when both are on
-// one monitor and stretches its content, remembering what Windows asked for
-// so unloading can restore it.
+// Fits a move of Search's window to SearchTarget when both are on one
+// monitor, remembering what Windows asked for so unloading can restore it.
 void FitSearch(HWND hwnd, WINDOWPOS* wp) {
     RECT now{};
     GetWindowRect(hwnd, &now);
@@ -14300,15 +14225,8 @@ void FitSearch(HWND hwnd, WINDOWPOS* wp) {
     LONG cx = (wp->flags & SWP_NOSIZE) ? now.right - now.left : wp->cx;
     LONG cy = (wp->flags & SWP_NOSIZE) ? now.bottom - now.top : wp->cy;
     RECT asked{x, y, x + cx, y + cy};
-    auto target = SearchTarget(hwnd);
-    if (!target) {
-        StretchSearch(false);
-        return;
-    }
-    if (EqualRect(&asked, &*target)) {
-        StretchSearch(true);
-        return;
-    }
+    auto target = SearchTarget(hwnd, {cx, cy});
+    if (!target || EqualRect(&asked, &*target)) return;
     if (!g_searchWindows || !EqualRect(&asked, &*g_searchWindows)) {
         g_searchWindows = asked;
         Log(L"[search] Windows asked for %s, fitting to %s",
@@ -14316,7 +14234,6 @@ void FitSearch(HWND hwnd, WINDOWPOS* wp) {
     }
     if (MonitorFromRect(&asked, MONITOR_DEFAULTTONEAREST) !=
         MonitorFromRect(&*target, MONITOR_DEFAULTTONEAREST)) {
-        StretchSearch(false);
         return;
     }
     wp->x = target->left;
@@ -14324,7 +14241,6 @@ void FitSearch(HWND hwnd, WINDOWPOS* wp) {
     wp->cx = target->right - target->left;
     wp->cy = target->bottom - target->top;
     wp->flags &= ~(SWP_NOMOVE | SWP_NOSIZE);
-    StretchSearch(true);
 }
 
 
@@ -14379,8 +14295,8 @@ void LogSearchLayout(HWND hwnd) {
 
 
 // SEARCH WATCHER
-// Fits Search to SearchTarget while it shows, in case Windows uncloaked it without a
-// move, and logs its layout the first time it has shown for a tick.
+// Fits Search to SearchTarget while it shows, in case Windows uncloaked it
+// without a move, and logs its layout the first time it has shown for a tick.
 void CALLBACK WatchSearch(HWND hwnd, UINT, UINT_PTR, DWORD) {
     static int shownTicks = 0;
     static bool logged = false;
@@ -14392,13 +14308,12 @@ void CALLBACK WatchSearch(HWND hwnd, UINT, UINT_PTR, DWORD) {
     }
     RECT now{};
     GetWindowRect(hwnd, &now);
-    auto target = SearchTarget(hwnd);
+    auto target =
+        SearchTarget(hwnd, {now.right - now.left, now.bottom - now.top});
     // The current rect again, which FitSearch rewrites to the target.
     if (target && !EqualRect(&now, &*target)) {
         SetWindowPos(hwnd, nullptr, now.left, now.top, now.right - now.left,
                      now.bottom - now.top, SWP_NOZORDER | SWP_NOACTIVATE);
-    } else if (target) {
-        StretchSearch(true);
     }
     // On the second tick, as the first can come before Search's layout.
     if (++shownTicks == 2 && !logged) {
@@ -14415,8 +14330,6 @@ LRESULT CALLBACK SearchSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     if (msg == WM_WINDOWPOSCHANGING && !g_unloading) {
         FitSearch(hwnd, reinterpret_cast<WINDOWPOS*>(lp));
     } else if (msg == WM_NCDESTROY) {
-        g_searchRoot = nullptr;
-        g_searchSaved.clear();
         KillTimer(hwnd, kSearchTimer);
         RemoveWindowSubclass(hwnd, SearchSubclassProc, 0);
         g_searchWnd = nullptr;
@@ -14443,14 +14356,13 @@ void AttachSearch() {
 
 
 // SEARCH DETACHER
-// Detaches from Search's window on its own thread, and puts it back as and
-// where Windows last asked for it.
+// Detaches from Search's window on its own thread, and puts it back where
+// Windows last asked for it.
 void DetachSearch() {
     HWND hwnd = g_searchWnd;
     if (!hwnd) return;
     KillTimer(hwnd, kSearchTimer);
     RemoveWindowSubclass(hwnd, SearchSubclassProc, 0);
-    StretchSearch(false);
     if (auto r = g_searchWindows) {
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left,
                      r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);

@@ -116,8 +116,9 @@ update breaks something.
   other processes' CoreWindows, so they are found with `FindWindowExW`.
   Start publishes its rect as properties of its CoreWindow
   (`PublishStartRect`), and the mod in SearchHost fits Search to it
-  (`FitSearch`), growing it by the margins around Search's visible panel
-  and stretching Search's `RootGrid`, which otherwise keeps its fixed size.
+  (`FitSearch`): centered across Start at its own size, with its panel's
+  bottom on Start's. Search's page lays `RootGrid` out at a fixed size that
+  no property of the grid changes, so Search is not resized to Start.
   SearchHost's log is in its package's `AC\Temp` folder. Windhawk loads
   into a SearchHost started after the mod's `Include` gained it.
 - **Notification database:** the types are `badge`, `tile`, `toast` and
