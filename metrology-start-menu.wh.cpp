@@ -6721,6 +6721,9 @@ void RunFilesThread() {
             if (g_filesAsked.exchange(false)) {
                 for (auto const& s : next) due.insert(SourceKey(s));
             }
+            // A dropped source is published too, so the UI thread lets go of
+            // its thumbnails.
+            bool changed = false;
             if (next != sources) {
                 sources = std::move(next);
                 std::set<std::wstring> keys;
@@ -6733,12 +6736,12 @@ void RunFilesThread() {
                 std::erase_if(states, [&](auto const& e) {
                     return !keys.contains(e.first);
                 });
-                std::erase_if(snap.galleries, [&](auto const& e) {
+                changed |= std::erase_if(snap.galleries, [&](auto const& e) {
                     return !keys.contains(e.first);
-                });
-                std::erase_if(snap.notes, [&](auto const& e) {
+                }) > 0;
+                changed |= std::erase_if(snap.notes, [&](auto const& e) {
                     return !keys.contains(L"notes|" + e.first);
-                });
+                }) > 0;
             }
             ULONGLONG now = GetTickCount64();
             if (!dirty.empty() && (now - dirtyLast >= kFilesQuietMs ||
@@ -6748,7 +6751,6 @@ void RunFilesThread() {
                 }
                 dirty.clear();
             }
-            bool changed = false;
             HDC dc = nullptr;
             for (auto const& s : sources) {
                 std::wstring key = SourceKey(s);
@@ -7019,6 +7021,34 @@ void RunInBackground(std::function<void()> work, std::function<void()> done) {
             }
         }
     }).detach();
+}
+
+
+// FOLDER OPENER
+// Opens a folder in File Explorer and closes Start, or only logs when the
+// folder cannot be found, so a gallery tile on a missing path shows no error.
+void OpenFolder(std::wstring const& folder) {
+    auto found = std::make_shared<bool>(false);
+    RunInBackground(
+        // Checked off the UI thread, which a share that cannot be reached
+        // would block until SMB times out.
+        [folder, found] {
+            DWORD attrs = GetFileAttributesW(folder.c_str());
+            *found = attrs != INVALID_FILE_ATTRIBUTES &&
+                     (attrs & FILE_ATTRIBUTE_DIRECTORY);
+        },
+        [folder, found] {
+            SHELLEXECUTEINFOW info{sizeof(info)};
+            info.fMask = SEE_MASK_FLAG_NO_UI;
+            info.lpVerb = L"open";
+            info.lpFile = folder.c_str();
+            info.nShow = SW_SHOWNORMAL;
+            if (!*found || !ShellExecuteExW(&info)) {
+                Log(L"[gallery] cannot open %s", folder.c_str());
+                return;
+            }
+            CloseStart();
+        });
 }
 
 
@@ -13123,8 +13153,9 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
         if (flip && flip->current < (int)flip->links.size()) {
             link = flip->links[flip->current];
         }
-        if (link.empty()) {
-            link = folder;
+        if (link.empty() && !folder.empty()) {
+            OpenFolder(folder);
+            return;
         }
         if (link.empty() && !isFeed) {
             Launch(id);
