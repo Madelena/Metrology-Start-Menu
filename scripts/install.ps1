@@ -19,7 +19,8 @@ $RegRoot = 'HKLM:\SOFTWARE\Windhawk\Engine\Mods'
 # process are fixed here rather than read from the staged source: a deploy
 # can replace this mod's DLL but never widen where Windhawk injects it.
 $ModId = 'metrology-start-menu'
-$Include = 'StartMenuExperienceHost.exe'
+# SearchHost.exe is there so Windows' search can be fitted to Start.
+$Include = 'StartMenuExperienceHost.exe|SearchHost.exe'
 $Architecture = 'x86-64'
 
 

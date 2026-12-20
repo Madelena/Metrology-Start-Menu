@@ -108,6 +108,13 @@ update breaks something.
   Installed apps and ignores the app, even with Settings closed, and no
   other link reaches an app's Advanced options, so the menus have no App
   settings item. Windows 11's own Start has none either.
+- **Search:** typing in Start opens Windows' search, a CoreWindow titled
+  "Search" in `SearchHost.exe`, an AppContainer process; at 150% it is
+  858x890 DIPs, centered on the work area's bottom. `EnumWindows` skips
+  other processes' CoreWindows, so they are found with `FindWindowExW`.
+  Start publishes its rect as properties of its CoreWindow
+  (`PublishStartRect`), and the mod in SearchHost fits Search to it
+  (`FitSearch`). SearchHost's log is in its package's `AC\Temp` folder.
 - **Notification database:** the types are `badge`, `tile`, `toast` and
   `toastCondensed`, and `toastCondensed` payloads are empty. Apps keep their
   last 20 toasts. `ExpiryTime` 0 means never expires. Join `HandlerId` to

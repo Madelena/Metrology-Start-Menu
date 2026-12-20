@@ -2,12 +2,13 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.17
+// @version         0.11.0
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
+// @include         SearchHost.exe
 // @architecture    x86-64
-// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lshell32 -luuid -lgdi32 -lpowrprof -luser32 -lshlwapi -lwinhttp -ldwmapi -lsecur32 -lnetapi32
+// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lshell32 -luuid -lgdi32 -lpowrprof -luser32 -lshlwapi -lwinhttp -ldwmapi -lsecur32 -lnetapi32 -lcomctl32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -633,6 +634,7 @@ double FullScreenPadding();
 void ShowDialog(std::shared_ptr<DialogSpec> const& spec);
 void DimReveal(bool animate);
 void ApplyPlacement();
+void PublishStartRect();
 void RequestButtonRead();
 double SideRoom();
 void UpdateGrips();
@@ -13574,6 +13576,8 @@ void Inject() {
                 QueuePlacement();
             }
         });
+        // Any layout pass can move or resize Start, which Search follows.
+        g_root.LayoutUpdated([](auto&&, auto&&) { PublishStartRect(); });
 
         for (double w : {kRailWidth, kListWidth}) {
             xc::ColumnDefinition cd;
@@ -14025,6 +14029,339 @@ void ApplySettings() {
 
 
 // =============================================================================
+// WINDOWS SEARCH
+// =============================================================================
+// Fits Windows' search panel, a window of SearchHost.exe where this mod also
+// loads, to Start: Start publishes its rect on its CoreWindow, Search reads it.
+
+// Properties of Start's CoreWindow holding Start's corners in physical pixels,
+// biased so that no real corner packs to 0, which GetPropW reads as unset.
+constexpr wchar_t kStartTopLeftProp[] = L"MetrologyStart.TopLeft";
+constexpr wchar_t kStartBottomRightProp[] = L"MetrologyStart.BottomRight";
+constexpr LONG kCornerBias = 0x10000000;
+constexpr wchar_t kCoreWindowClass[] = L"Windows.UI.Core.CoreWindow";
+
+// SearchHost only: whether this DLL loaded there, Search's CoreWindow, the
+// rect Windows last asked for it, and the thread that attaches to it.
+bool g_searchSide = false;
+std::atomic<HWND> g_searchWnd{nullptr};
+std::optional<RECT> g_searchWindows;
+HANDLE g_searchWake = nullptr;
+std::thread g_searchThread;
+constexpr UINT_PTR kSearchTimer = 0x4D53;
+constexpr UINT kSearchTimerMs = 500;
+
+
+// CORNER PACKER
+// Packs a point into a window property's value.
+HANDLE PackCorner(LONG x, LONG y) {
+    uint64_t v = (uint64_t)(uint32_t)(x + kCornerBias) |
+                 ((uint64_t)(uint32_t)(y + kCornerBias) << 32);
+    return (HANDLE)(ULONG_PTR)v;
+}
+
+
+// CORNER UNPACKER
+// Unpacks a point that PackCorner packed.
+POINT UnpackCorner(HANDLE h) {
+    uint64_t v = (uint64_t)(ULONG_PTR)h;
+    return {(LONG)(int32_t)(uint32_t)v - kCornerBias,
+            (LONG)(int32_t)(uint32_t)(v >> 32) - kCornerBias};
+}
+
+
+// RECT FORMATTER
+// Formats a rect for the log, or "none".
+std::wstring FormatRect(std::optional<RECT> const& r) {
+    if (!r) return L"none";
+    wchar_t s[64];
+    swprintf_s(s, L"%ld,%ld-%ld,%ld (%ldx%ld)", r->left, r->top, r->right,
+               r->bottom, r->right - r->left, r->bottom - r->top);
+    return s;
+}
+
+
+// PROCESS IMAGE CHECKER
+// Checks whether `hwnd` belongs to a process whose executable is `exe`.
+bool IsWindowOfImage(HWND hwnd, wchar_t const* exe) {
+    DWORD pid = 0;
+    GetWindowThreadProcessId(hwnd, &pid);
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return false;
+    wchar_t path[MAX_PATH];
+    DWORD size = ARRAYSIZE(path);
+    bool match = QueryFullProcessImageNameW(process, 0, path, &size) &&
+                 _wcsicmp(PathFindFileNameW(path), exe) == 0;
+    CloseHandle(process);
+    return match;
+}
+
+
+// SEARCH WINDOW FINDER
+// Finds Search's CoreWindow from Start's process, or nullptr while SearchHost
+// has none.
+HWND FindSearchWindow() {
+    static HWND cached = nullptr;
+    if (cached && IsWindow(cached)) return cached;
+    cached = nullptr;
+    // EnumWindows skips other processes' CoreWindows; FindWindowExW does not.
+    HWND wnd = nullptr;
+    while ((wnd = FindWindowExW(nullptr, wnd, kCoreWindowClass, nullptr))) {
+        if (IsWindowOfImage(wnd, L"SearchHost.exe")) return cached = wnd;
+    }
+    return nullptr;
+}
+
+
+// START RECT PUBLISHER
+// Publishes where Start is on screen as properties of its CoreWindow for
+// SearchHost (ReadStartRect), and moves Search there once Start settles;
+// call on the UI thread.
+void PublishStartRect() {
+    if (!g_injected || !g_root || g_unloading) return;
+    static HWND start = nullptr;
+    if (!start || !IsWindow(start)) start = FindStartWindow();
+    RECT window;
+    if (!start || !GetWindowRect(start, &window)) return;
+    UINT dpi = GetDpiForWindow(start);
+    double px = (dpi ? dpi : 96) / 96.0;
+    wf::Rect b = RootBounds();
+    if (b.Width <= 0 || b.Height <= 0) return;
+    auto at = [px](LONG origin, float dips) {
+        return origin + (LONG)std::lround(dips * px);
+    };
+    RECT r{at(window.left, b.X), at(window.top, b.Y),
+           at(window.left, b.X + b.Width), at(window.top, b.Y + b.Height)};
+    static RECT published{}, moved{};
+    if (!EqualRect(&r, &published)) {
+        published = r;
+        SetPropW(start, kStartTopLeftProp, PackCorner(r.left, r.top));
+        SetPropW(start, kStartBottomRightProp, PackCorner(r.right, r.bottom));
+    }
+    // A slide or a resize lays out every frame, and Search need not follow.
+    if (g_slideToken || g_resize.active || EqualRect(&r, &moved)) return;
+    moved = r;
+    HWND search = FindSearchWindow();
+    Log(L"[search] Start at %s, Search window %p", FormatRect(r).c_str(), search);
+    // Asynchronous, so a busy SearchHost cannot stall Start's UI thread.
+    if (search) {
+        SetWindowPos(search, nullptr, r.left, r.top, r.right - r.left,
+                     r.bottom - r.top,
+                     SWP_NOZORDER | SWP_NOOWNERZORDER | SWP_NOACTIVATE |
+                         SWP_ASYNCWINDOWPOS);
+    }
+}
+
+
+// START RECT FORGETTER
+// Forgets the rect PublishStartRect published on `start`, so Search goes
+// back to Windows' placement.
+void ForgetStartRect(HWND start) {
+    if (!start) return;
+    RemovePropW(start, kStartTopLeftProp);
+    RemovePropW(start, kStartBottomRightProp);
+}
+
+
+// START RECT READER
+// Reads the rect Start last published (PublishStartRect), from SearchHost, or
+// nothing while no Start carries one.
+std::optional<RECT> ReadStartRect() {
+    HWND wnd = nullptr;
+    while ((wnd = FindWindowExW(nullptr, wnd, kCoreWindowClass, nullptr))) {
+        HANDLE topLeft = GetPropW(wnd, kStartTopLeftProp);
+        HANDLE bottomRight = GetPropW(wnd, kStartBottomRightProp);
+        if (!topLeft || !bottomRight) continue;
+        POINT a = UnpackCorner(topLeft), b = UnpackCorner(bottomRight);
+        if (b.x > a.x && b.y > a.y) return RECT{a.x, a.y, b.x, b.y};
+    }
+    return std::nullopt;
+}
+
+
+// SEARCH FITTER
+// Fits a move or resize of Search's window to Start's rect when both are on
+// one monitor, remembering what Windows asked for so unloading can restore it.
+void FitSearch(HWND hwnd, WINDOWPOS* wp) {
+    RECT now{};
+    GetWindowRect(hwnd, &now);
+    LONG x = (wp->flags & SWP_NOMOVE) ? now.left : wp->x;
+    LONG y = (wp->flags & SWP_NOMOVE) ? now.top : wp->y;
+    LONG cx = (wp->flags & SWP_NOSIZE) ? now.right - now.left : wp->cx;
+    LONG cy = (wp->flags & SWP_NOSIZE) ? now.bottom - now.top : wp->cy;
+    RECT asked{x, y, x + cx, y + cy};
+    auto start = ReadStartRect();
+    if (!start || EqualRect(&asked, &*start)) return;
+    if (!g_searchWindows || !EqualRect(&asked, &*g_searchWindows)) {
+        g_searchWindows = asked;
+        Log(L"[search] Windows asked for %s, Start is at %s",
+            FormatRect(asked).c_str(), FormatRect(start).c_str());
+    }
+    if (MonitorFromRect(&asked, MONITOR_DEFAULTTONEAREST) !=
+        MonitorFromRect(&*start, MONITOR_DEFAULTTONEAREST)) {
+        return;
+    }
+    wp->x = start->left;
+    wp->y = start->top;
+    wp->cx = start->right - start->left;
+    wp->cy = start->bottom - start->top;
+    wp->flags &= ~(SWP_NOMOVE | SWP_NOSIZE);
+}
+
+
+// SEARCH LAYOUT LOGGER
+// Logs Search's window, its child windows and its XAML tree with bounds, from
+// which the inset of its visible panel inside the window can be measured.
+void LogSearchLayout(HWND hwnd) {
+    RECT now{};
+    GetWindowRect(hwnd, &now);
+    Log(L"[search] window %s at dpi %u, Windows asked %s, Start %s",
+        FormatRect(now).c_str(), GetDpiForWindow(hwnd),
+        FormatRect(g_searchWindows).c_str(), FormatRect(ReadStartRect()).c_str());
+    EnumChildWindows(
+        hwnd,
+        [](HWND child, LPARAM) -> BOOL {
+            wchar_t cls[96];
+            GetClassNameW(child, cls, ARRAYSIZE(cls));
+            RECT r{};
+            GetWindowRect(child, &r);
+            Log(L"[search] child %p [%s] %s %s", child, cls,
+                FormatRect(r).c_str(), IsWindowVisible(child) ? L"visible" : L"hidden");
+            return TRUE;
+        },
+        0);
+    try {
+        std::vector<std::pair<DependencyObject, int>> stack{
+            {Window::Current().Content(), 0}};
+        int lines = 0;
+        while (!stack.empty() && lines < 150) {
+            auto [node, depth] = stack.back();
+            stack.pop_back();
+            if (!node) continue;
+            if (auto fe = node.try_as<FrameworkElement>()) {
+                if (fe.Visibility() != Visibility::Visible) continue;
+                auto r = fe.TransformToVisual(nullptr).TransformBounds(
+                    {0, 0, (float)fe.ActualWidth(), (float)fe.ActualHeight()});
+                Log(L"[search] %*s%s#%s %.0f,%.0f %.0fx%.0f", depth * 2, L"",
+                    winrt::get_class_name(fe).c_str(), fe.Name().c_str(), r.X,
+                    r.Y, r.Width, r.Height);
+                lines++;
+            }
+            if (depth >= 14) continue;
+            int n = xm::VisualTreeHelper::GetChildrenCount(node);
+            for (int i = n - 1; i >= 0; i--) {
+                stack.push_back({xm::VisualTreeHelper::GetChild(node, i), depth + 1});
+            }
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[search] no XAML tree: %08X", e.code().value);
+    }
+}
+
+
+// SEARCH WATCHER
+// Fits Search to Start while it shows, in case Windows uncloaked it without a
+// move, and logs its layout the first time it has shown for a tick.
+void CALLBACK WatchSearch(HWND hwnd, UINT, UINT_PTR, DWORD) {
+    static int shownTicks = 0;
+    static bool logged = false;
+    DWORD cloaked = 0;
+    DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
+    if (cloaked || !IsWindowVisible(hwnd)) {
+        shownTicks = 0;
+        return;
+    }
+    RECT now{};
+    GetWindowRect(hwnd, &now);
+    auto start = ReadStartRect();
+    // The current rect again, which FitSearch rewrites to Start's.
+    if (start && !EqualRect(&now, &*start)) {
+        SetWindowPos(hwnd, nullptr, now.left, now.top, now.right - now.left,
+                     now.bottom - now.top, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    // On the second tick, as the first can come before Search's layout.
+    if (++shownTicks == 2 && !logged) {
+        logged = true;
+        LogSearchLayout(hwnd);
+    }
+}
+
+
+// SEARCH SUBCLASS PROCEDURE
+// Fits each move of Search's window to Start (FitSearch).
+LRESULT CALLBACK SearchSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
+                                    UINT_PTR, DWORD_PTR) {
+    if (msg == WM_WINDOWPOSCHANGING && !g_unloading) {
+        FitSearch(hwnd, reinterpret_cast<WINDOWPOS*>(lp));
+    } else if (msg == WM_NCDESTROY) {
+        KillTimer(hwnd, kSearchTimer);
+        RemoveWindowSubclass(hwnd, SearchSubclassProc, 0);
+        g_searchWnd = nullptr;
+    }
+    return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+
+// SEARCH ATTACHER
+// Attaches to Search's window on its own thread: subclasses it and starts
+// WatchSearch.
+void AttachSearch() {
+    HWND hwnd = g_searchWnd;
+    if (!hwnd || !SetWindowSubclass(hwnd, SearchSubclassProc, 0, 0)) {
+        Log(L"[search] could not subclass %p", hwnd);
+        return;
+    }
+    SetTimer(hwnd, kSearchTimer, kSearchTimerMs, WatchSearch);
+    RECT now{};
+    GetWindowRect(hwnd, &now);
+    Log(L"[search] attached to %p at %s, Start %s", hwnd, FormatRect(now).c_str(),
+        FormatRect(ReadStartRect()).c_str());
+}
+
+
+// SEARCH DETACHER
+// Detaches from Search's window on its own thread, and puts it back where
+// Windows last asked for it.
+void DetachSearch() {
+    HWND hwnd = g_searchWnd;
+    if (!hwnd) return;
+    KillTimer(hwnd, kSearchTimer);
+    RemoveWindowSubclass(hwnd, SearchSubclassProc, 0);
+    if (auto r = g_searchWindows) {
+        SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left,
+                     r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    Log(L"[search] detached from %p", hwnd);
+}
+
+
+// SEARCH THREAD RUNNER
+// Runs SearchHost's one thread until the mod unloads: attaches to each new
+// Search window, checking every 2s, then detaches.
+void RunSearchThread() {
+    while (!g_unloading) {
+        HWND own = nullptr;
+        while ((own = FindWindowExW(nullptr, own, kCoreWindowClass, nullptr))) {
+            DWORD pid = 0;
+            GetWindowThreadProcessId(own, &pid);
+            if (pid == GetCurrentProcessId()) break;
+        }
+        if (own && own != g_searchWnd) {
+            g_searchWnd = own;
+            g_searchWindows.reset();
+            RunFromWindowThread(own, AttachSearch);
+        }
+        WaitForSingleObject(g_searchWake, 2000);
+    }
+    HWND wnd = g_searchWnd;
+    if (wnd && IsWindow(wnd)) {
+        RunFromWindowThread(wnd, DetachSearch);
+    }
+}
+
+
+
+// =============================================================================
 // WINDHAWK ENTRY POINTS
 // =============================================================================
 // A worker enumerates apps and keeps the UI injected while the mod is loaded.
@@ -14213,8 +14550,8 @@ void RunWorker() {
 
 
 // THE MOD INITIALIZER
-// Initializes the mod: pins its DLL, loads the settings, then starts the
-// worker (RunWorker), the button thread (RunButtonThread), the jump thread
+// Initializes the mod: in SearchHost starts RunSearchThread only, in Start
+// pins its DLL, loads the settings, then starts the worker (RunWorker), the button thread (RunButtonThread), the jump thread
 // (RunJumpThread), the media session watcher (WatchMedia) and the taskbar
 // thread (RunTaskbarThread).
 BOOL Wh_ModInit() {
@@ -14222,6 +14559,16 @@ BOOL Wh_ModInit() {
     g_unloading = false;
     g_unloaded = false;
     Log(L"init %s", WH_MOD_VERSION);
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    // SearchHost runs only the search side, and its DLL is not pinned, as
+    // DetachSearch leaves nothing there to call back into it.
+    if (_wcsicmp(PathFindFileNameW(exe), L"SearchHost.exe") == 0) {
+        g_searchSide = true;
+        g_searchWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        g_searchThread = std::thread(RunSearchThread);
+        return TRUE;
+    }
     // XAML releases the removed UI's handlers on a later tick, as late as
     // Start's next opening, and each release calls into this DLL, so it stays
     // mapped until Start exits.
@@ -14264,11 +14611,18 @@ BOOL Wh_ModInit() {
 
 
 // THE MOD UNINITIALIZER
-// Uninitializes the mod: stops the worker, the button, jump and taskbar
-// threads and the media session watcher, and restores Start.
+// Uninitializes the mod: in SearchHost stops RunSearchThread, in Start stops
+// the worker, the button, jump and taskbar threads and the media session
+// watcher, and restores Start.
 void Wh_ModUninit() {
     Log(L"[uninit] %s", WH_MOD_VERSION);
     g_unloading = true;
+    if (g_searchSide) {
+        SetEvent(g_searchWake);
+        if (g_searchThread.joinable()) g_searchThread.join();
+        g_unloaded = true;
+        return;
+    }
     if (g_workerWake) {
         SetEvent(g_workerWake);
     }
@@ -14304,6 +14658,7 @@ void Wh_ModUninit() {
     if (wnd) {
         RunFromWindowThread(wnd, Remove);
     }
+    ForgetStartRect(wnd);
     Log(L"[uninit] done");
     g_unloaded = true;
 }
@@ -14313,6 +14668,7 @@ void Wh_ModUninit() {
 // Handles a settings change from Windhawk's settings page: reloads the
 // settings, then applies them on Start's UI thread without a restart.
 void Wh_ModSettingsChanged() {
+    if (g_searchSide) return;
     LoadSettings();
     if (HWND wnd = FindStartWindow()) {
         RunFromWindowThread(wnd, ApplySettings);
