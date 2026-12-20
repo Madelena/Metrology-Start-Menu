@@ -120,6 +120,17 @@ update breaks something.
   and stretching Search's `RootGrid`, which otherwise keeps its fixed size.
   SearchHost's log is in its package's `AC\Temp` folder. Windhawk loads
   into a SearchHost started after the mod's `Include` gained it.
+- **Steam:** `HKCU\Software\Valve\Steam\SteamPath` (forward slashes) is
+  Steam's folder; `steamapps\libraryfolders.vdf` lists the libraries, and
+  each installed app has a `steamapps\appmanifest_<appid>.acf` there, tools
+  included (`kSteamTools`). A game's Start menu shortcut, when Steam made
+  one, has the AppsFolder id `steam://rungameid/<appid>`, the mod's tile id.
+  Art is in `appcache\librarycache\<appid>\`, partly in hashed subfolders,
+  and on `shared.akamai.steamstatic.com/store_item_assets/steam/apps/<appid>/`.
+  Play stats are under `UserLocalConfigStore > Software > Valve > Steam >
+  apps` in `userdata\<account id>\config\localconfig.vdf`, which also
+  holds the friends list, so only that subtree is parsed. The shortcut id
+  and the art and stats were read from cached data, with no game installed.
 - **Notification database:** the types are `badge`, `tile`, `toast` and
   `toastCondensed`, and `toastCondensed` payloads are empty. Apps keep their
   last 20 toasts. `ExpiryTime` 0 means never expires. Join `HandlerId` to
@@ -184,6 +195,11 @@ update breaks something.
   is the package's `%LOCALAPPDATA%\Packages` folder's or the Start menu
   shortcut's creation, and launch counts come from UserAssist. Start
   policies are ignored.
+- Steam tiles have no Playing now or Updating face, no player count and no
+  achievements, though Steam keeps the signed-in user's achievements in
+  `userdata\<account id>\config\librarycache\<appid>.json`. Their news
+  is Steam's English feed. Tools are told from games by a fixed list of
+  appids and the word Redistributable, not by Steam's own app type.
 - The Windhawk settings page can show a column count, theme, tile style,
   background or full screen mode that a menu choice has since overridden
   (see "Settings that also have a menu"). Setting it back to the value it

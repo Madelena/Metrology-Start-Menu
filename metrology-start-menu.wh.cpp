@@ -304,15 +304,18 @@ struct AppEntry {
     std::wstring id;  // AppsFolder parsing name, launched as shell:AppsFolder\id
     int w = 0, h = 0;
     std::vector<uint8_t> bgra;  // premultiplied, top-down
+    bool steam = false;     // an installed Steam game (AddSteamGames)
+    bool unlisted = false;  // out of the All apps list, with no Start shortcut
 };
 
 // Live tile source bits of Tile::sources.
 constexpr int kSourceTile = 1;    // the app's tile notifications
 constexpr int kSourceToasts = 2;  // its recent toasts, as toast faces
 constexpr int kSourceBadge = 4;
-constexpr int kSourceFeed = 8;    // an RSS tile's own feed
+constexpr int kSourceFeed = 8;    // an RSS tile's own feed, a Steam game's news
 constexpr int kSourceMedia = 16;  // its player's track (Now playing)
 constexpr int kSourceRecent = 32; // thumbnails of its recent files (Jump List)
+constexpr int kSourceStats = 64;  // a Steam game's Play stats
 
 // A feed added to a tile, shown on it while `on`.
 struct TileFeed {
@@ -509,6 +512,9 @@ std::vector<std::pair<std::wstring, int>> g_bigIconQueue;
 // Physical pixels per XAML pixel, read when the tiles render.
 double g_iconScale = 1;
 std::map<std::wstring, std::wstring> g_names;
+// The installed Steam games' ids and names, by name, that Pin a Steam game
+// offers (ApplyPendingApps).
+std::vector<std::pair<std::wstring, std::wstring>> g_steamGames;
 // Strong, like every reference the mod keeps to an element without event
 // handlers: XAML drops such an element's WinRT wrapper while the element
 // stays on screen, and a weak reference to it then resolves to null.
@@ -585,6 +591,9 @@ struct DialogSpec {
     std::wstring resetLabel;     // the Reset button's label, with `reset`
     std::function<void()> reset;  // null for no Reset button
     std::wstring iconTile;  // Change icon's tile id, for its preview and Browse
+    // A pick list's choices, ids and names, which the typed text filters and
+    // whose id picked `submit` gets in place of the text (Pin a Steam game).
+    std::vector<std::pair<std::wstring, std::wstring>> choices;
     bool closed = false;    // submitted, reset or cancelled
     bool picking = false;   // a file picker is open for it
 };
@@ -596,6 +605,7 @@ struct DialogSpec {
 xc::Grid g_dialog{nullptr};
 std::shared_ptr<DialogSpec> g_dialogSpec;
 xc::TextBox g_dialogBox{nullptr};
+xc::ListView g_dialogList{nullptr};
 xc::TextBlock g_dialogError{nullptr};
 xc::Button g_dialogBrowse{nullptr};
 // Change icon's preview: the tile's own icon, the typed image over it once it
@@ -644,6 +654,10 @@ void PlaceCompanion();
 double CompanionRoom();
 void ToggleCompanion();
 void UpdateCompanionButton();
+std::string HttpGet(std::wstring const& url, DWORD* status = nullptr);
+uint64_t Ticks(FILETIME const& ft);
+void AddSteamGames(std::vector<AppEntry>& apps,
+                   std::set<std::wstring> const* known, HDC dc);
 
 
 // FULL SCREEN CHECKER
@@ -998,7 +1012,7 @@ void SaveLayout() {
             }
             if (t.sources >= 0) {
                 jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(
-                                                 t.sources & (15 | kSourceRecent)));
+                    t.sources & (15 | kSourceRecent | kSourceStats)));
                 // Now playing is saved only when off, so the sources of layouts
                 // saved before it existed load with it on (LoadLayout).
                 if (!(t.sources & kSourceMedia) && !t.id.starts_with(L"rss:")) {
@@ -1189,7 +1203,8 @@ bool LoadLayout() {
             int sources = (int)jt.GetNamedNumber(L"sources", -1);
             bool nowPlaying = jt.GetNamedBoolean(L"nowPlaying", true);
             t.sources = sources < 0 ? -1
-                                    : (sources & (15 | kSourceRecent)) |
+                                    : (sources & (15 | kSourceRecent |
+                                                  kSourceStats)) |
                                           (nowPlaying ? kSourceMedia : 0);
             t.showName = jt.GetNamedBoolean(L"showName", true);
             std::wstring iconSize(jt.GetNamedString(L"iconSize", L""));
@@ -1331,10 +1346,11 @@ bool ReadIcon(IShellItem* item, int px, HDC dc, AppEntry& app) {
 
 
 // APP ENUMERATOR
-// Enumerates every app in shell:AppsFolder with its name, id and a kIconPx
-// icon, sorted by name; runs on the worker thread. Given `known`, it reads
-// icons only for ids not in it or whose package family is in `stale`, and
-// leaves the rest without pixels, which ApplyPendingApps reads as unchanged.
+// Enumerates every app in shell:AppsFolder and every installed Steam game
+// (AddSteamGames) with its name, id and a kIconPx icon, sorted by name; runs
+// on the worker thread. Given `known`, it reads icons only for ids not in it
+// or whose package family is in `stale`, and leaves the rest without pixels,
+// which ApplyPendingApps reads as unchanged.
 std::vector<AppEntry> EnumerateApps(
     std::set<std::wstring> const* known = nullptr,
     std::set<std::wstring> const& stale = {}) {
@@ -1376,6 +1392,7 @@ std::vector<AppEntry> EnumerateApps(
             apps.push_back(std::move(app));
         }
     }
+    AddSteamGames(apps, known, dc);
     ReleaseDC(nullptr, dc);
 
     std::sort(apps.begin(), apps.end(), [](auto const& a, auto const& b) {
@@ -2411,6 +2428,696 @@ std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base
 
 
 // =============================================================================
+// STEAM GAMES
+// =============================================================================
+// Worker side of Steam tiles: installed games from Steam's own files, and the
+// art and play stats of the games pinned (ReadSteamTiles).
+
+// A Steam game's tile id, which Steam's own Start menu shortcut for it also
+// has in AppsFolder, so a game pinned either way is one tile.
+constexpr wchar_t kSteamRunPrefix[] = L"steam://rungameid/";
+// Apps Steam installs that are not games, which no local file marks as such.
+constexpr uint32_t kSteamTools[] = {
+    228980,   // Steamworks Common Redistributables
+    1007,     // Steamworks SDK Redist
+    250820,   // SteamVR
+    1070560,  // Steam Linux Runtime
+    1391110,  // Steam Linux Runtime - Soldier
+    1628350,  // Steam Linux Runtime - Sniper
+    1493710,  // Proton Experimental
+};
+// A SteamID64 is a Steam account id plus this.
+constexpr uint64_t kSteamIdBase = 76561197960265728ULL;
+// How long an art file the CDN did not give waits to be asked for again.
+constexpr ULONGLONG kSteamArtRetryMs = 24 * 60 * 60 * 1000ULL;
+
+// One key of Valve's text KeyValues, the format of Steam's .vdf and .acf
+// files: its lowercased name, its values and its subtrees, all UTF-8.
+struct VdfNode {
+    std::string key;
+    std::map<std::string, std::string> values;
+    std::vector<VdfNode> children;
+};
+
+// What a pinned Steam game's tile shows, in LiveSnapshot::steam: file URIs
+// of its art, empty for none, and its play stats from localconfig.vdf.
+struct SteamInfo {
+    std::wstring header, hero, heroBlur, logo, cover;
+    bool statsRead = false;  // the account's localconfig.vdf was found
+    int64_t lastPlayed = 0;  // Unix seconds, 0 for never
+    int playtime = 0;        // minutes, all time
+    int playtime2wks = 0;    // minutes, in the last two weeks
+    bool operator==(SteamInfo const&) const = default;
+};
+
+// One game's play stats in localconfig.vdf.
+struct SteamStats {
+    int64_t lastPlayed = 0;
+    int playtime = 0, playtime2wks = 0;
+};
+
+// One kind of art: its name in the log, its SteamInfo field, its names in
+// Steam's library cache, the 2025 name first, and its name on Steam's CDN,
+// null for none there.
+struct SteamArtKind {
+    wchar_t const* label;
+    std::wstring SteamInfo::*field;
+    std::array<wchar_t const*, 2> names;
+    wchar_t const* cdn;
+};
+const SteamArtKind kSteamArt[] = {
+    {L"header", &SteamInfo::header, {L"library_header.jpg", L"header.jpg"},
+     L"header.jpg"},
+    {L"hero", &SteamInfo::hero, {L"library_hero.jpg", nullptr}, L"library_hero.jpg"},
+    {L"blurred hero", &SteamInfo::heroBlur, {L"library_hero_blur.jpg", nullptr},
+     nullptr},
+    {L"logo", &SteamInfo::logo, {L"logo.png", nullptr}, L"logo.png"},
+    {L"cover", &SteamInfo::cover, {L"library_capsule.jpg", L"library_600x900.jpg"},
+     L"library_600x900.jpg"},
+};
+
+
+// STEAM APP ID READER
+// Reads the appid from a Steam game's tile id, returning 0 for any other id,
+// a non-Steam shortcut's 64-bit game id included.
+uint32_t SteamAppId(std::wstring const& id) {
+    if (!id.starts_with(kSteamRunPrefix)) {
+        return 0;
+    }
+    std::wstring digits = id.substr(std::size(kSteamRunPrefix) - 1);
+    if (digits.empty() || digits.size() > 10 ||
+        digits.find_first_not_of(L"0123456789") != std::wstring::npos) {
+        return 0;
+    }
+    uint64_t appid = wcstoull(digits.c_str(), nullptr, 10);
+    return appid <= 0xFFFFFFFF ? (uint32_t)appid : 0;
+}
+
+
+// STEAM TILE ID MAKER
+// Makes the tile id that launches Steam game `appid` through Steam.
+std::wstring SteamTileId(uint32_t appid) {
+    return kSteamRunPrefix + std::to_wstring(appid);
+}
+
+
+// STEAM NEWS URL MAKER
+// Makes the address of Steam's RSS feed of game `appid`'s news.
+std::wstring SteamNewsUrl(uint32_t appid) {
+    return L"https://store.steampowered.com/feeds/news/app/" +
+           std::to_wstring(appid) + L"/?l=english";
+}
+
+
+// STEAM FOLDER FINDER
+// Finds Steam's install folder from the registry, or "" without Steam, which
+// makes every Steam feature a no-op.
+std::wstring SteamFolder() {
+    wchar_t path[MAX_PATH] = L"";
+    DWORD size = sizeof(path);
+    // Lowercase with forward slashes; InstallPath is the machine's fallback.
+    if (RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam", L"SteamPath",
+                     RRF_RT_REG_SZ, nullptr, path, &size) != ERROR_SUCCESS) {
+        size = sizeof(path);
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Valve\\Steam",
+                         L"InstallPath", RRF_RT_REG_SZ, nullptr, path,
+                         &size) != ERROR_SUCCESS) {
+            return {};
+        }
+    }
+    std::wstring folder = path;
+    std::replace(folder.begin(), folder.end(), L'/', L'\\');
+    while (!folder.empty() && folder.back() == L'\\') {
+        folder.pop_back();
+    }
+    DWORD attrs = GetFileAttributesW(folder.c_str());
+    bool found = attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_DIRECTORY);
+    return found ? folder : L"";
+}
+
+
+// VDF PARSER
+// Parses KeyValues text from `p` to its closing brace or `end` into `node`,
+// keeping only what lies under the lowercase keys `path` names in turn, all
+// of it when `path` is empty, and nothing when `node` is null.
+void ParseVdf(char const*& p, char const* end, VdfNode* node,
+              std::vector<std::string> const& path, size_t depth = 0) {
+    // Nesting this deep is no file Steam wrote, so the rest is dropped.
+    if (depth > 64) {
+        p = end;
+        return;
+    }
+    auto space = [](char c) {
+        return c == ' ' || c == '\t' || c == '\r' || c == '\n';
+    };
+    // Reads the next quoted or bare string, or a brace, into `tok`.
+    auto next = [&](std::string& tok, bool& quoted) {
+        tok.clear();
+        for (;;) {
+            while (p < end && space(*p)) p++;
+            if (p + 1 < end && p[0] == '/' && p[1] == '/') {
+                while (p < end && *p != '\n') p++;
+                continue;
+            }
+            break;
+        }
+        if (p >= end) {
+            return false;
+        }
+        quoted = *p == '"';
+        if (*p == '{' || *p == '}') {
+            tok = *p++;
+        } else if (quoted) {
+            for (p++; p < end && *p != '"'; p++) {
+                // Steam escapes only backslashes, quotes, tabs and newlines.
+                if (*p == '\\' && p + 1 < end) {
+                    char c = *++p;
+                    tok += c == 'n' ? '\n' : c == 't' ? '\t' : c;
+                } else {
+                    tok += *p;
+                }
+            }
+            if (p < end) p++;
+        } else {
+            while (p < end && !space(*p) && *p != '"' && *p != '{' && *p != '}') {
+                tok += *p++;
+            }
+        }
+        return true;
+    };
+    std::string key, value;
+    bool quoted = false;
+    while (next(key, quoted)) {
+        if (!quoted && key == "}") {
+            return;
+        }
+        // A platform condition such as [$WIN32] may follow a key or a value.
+        if (!quoted && (key == "{" || key.starts_with("["))) {
+            continue;
+        }
+        if (!next(value, quoted) || (!quoted && value == "}")) {
+            return;
+        }
+        std::transform(key.begin(), key.end(), key.begin(),
+                       [](unsigned char c) { return (char)tolower(c); });
+        bool keep = node && (depth >= path.size() || key == path[depth]);
+        if (!quoted && value == "{") {
+            VdfNode* child = nullptr;
+            if (keep) {
+                node->children.push_back({key});
+                child = &node->children.back();
+            }
+            ParseVdf(p, end, child, path, depth + 1);
+        } else if (keep && depth >= path.size()) {
+            node->values[key] = value;
+        }
+    }
+}
+
+
+// VDF FILE READER
+// Reads a KeyValues file into a root whose children are its top-level keys,
+// kept as ParseVdf's `path` allows; empty when it cannot be read.
+VdfNode ReadVdfFile(std::wstring const& file,
+                    std::vector<std::string> const& path = {}) {
+    VdfNode root;
+    // Shared for writing too, as Steam may hold the file open.
+    HANDLE h = CreateFileW(file.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return root;
+    }
+    std::string text;
+    LARGE_INTEGER size{};
+    // Steam's largest, localconfig.vdf, is tens of KB.
+    if (GetFileSizeEx(h, &size) && size.QuadPart < 32 * 1024 * 1024) {
+        text.resize((size_t)size.QuadPart);
+        DWORD read = 0;
+        ReadFile(h, text.data(), (DWORD)text.size(), &read, nullptr);
+        text.resize(read);
+    }
+    CloseHandle(h);
+    char const* p = text.data();
+    ParseVdf(p, p + text.size(), &root, path);
+    return root;
+}
+
+
+// VDF CHILD FINDER
+// Finds `node`'s subtree under lowercase `key`, or null, also for a null node.
+VdfNode const* VdfChild(VdfNode const* node, std::string_view key) {
+    if (!node) {
+        return nullptr;
+    }
+    for (auto const& c : node->children) {
+        if (c.key == key) return &c;
+    }
+    return nullptr;
+}
+
+
+// VDF VALUE READER
+// Reads `node`'s value under lowercase `key`, "" when it has none.
+std::string VdfValue(VdfNode const* node, std::string const& key) {
+    if (!node) {
+        return {};
+    }
+    auto it = node->values.find(key);
+    return it == node->values.end() ? "" : it->second;
+}
+
+
+// STEAM LIBRARY LISTER
+// Lists the steamapps folder of every Steam library, Steam's own first, from
+// libraryfolders.vdf in its current format or the one before 2021.
+std::vector<std::wstring> SteamLibraries(std::wstring const& steam) {
+    std::vector<std::wstring> libs{steam + L"\\steamapps"};
+    VdfNode root = ReadVdfFile(steam + L"\\steamapps\\libraryfolders.vdf");
+    VdfNode const* folders = VdfChild(&root, "libraryfolders");
+    std::vector<std::string> paths;
+    if (folders) {
+        for (auto const& lib : folders->children) {
+            paths.push_back(VdfValue(&lib, "path"));
+        }
+        // The older format gave each library's path under its number.
+        for (auto const& [key, value] : folders->values) {
+            if (!key.empty() && isdigit((unsigned char)key[0])) paths.push_back(value);
+        }
+    }
+    for (auto const& path : paths) {
+        if (path.empty()) {
+            continue;
+        }
+        std::wstring lib(winrt::to_hstring(path));
+        while (!lib.empty() && lib.back() == L'\\') {
+            lib.pop_back();
+        }
+        lib += L"\\steamapps";
+        if (std::none_of(libs.begin(), libs.end(), [&](std::wstring const& l) {
+                return !_wcsicmp(l.c_str(), lib.c_str());
+            })) {
+            libs.push_back(lib);
+        }
+    }
+    return libs;
+}
+
+
+// STEAM TOOL CHECKER
+// Checks whether Steam app `appid` named `name` is a tool rather than a game:
+// one of kSteamTools, or a redistributable by its name.
+bool IsSteamTool(uint32_t appid, std::wstring const& name) {
+    return std::find(std::begin(kSteamTools), std::end(kSteamTools), appid) !=
+               std::end(kSteamTools) ||
+           StrStrIW(name.c_str(), L"Redistributable") || name.ends_with(L"Redist");
+}
+
+
+// STEAM CACHE LISTER
+// Lists game `appid`'s files in Steam's library cache, by lowercased name to
+// the newest of that name: its folder, that folder's hashed subfolders, and
+// the older flat layout's "<appid>_<name>" files.
+std::map<std::wstring, std::wstring> ListSteamCache(std::wstring const& steam,
+                                                    uint32_t appid) {
+    std::wstring cache = steam + L"\\appcache\\librarycache";
+    std::wstring app = std::to_wstring(appid);
+    std::map<std::wstring, std::pair<uint64_t, std::wstring>> newest;
+    std::vector<std::wstring> subdirs;
+    // Lists `dir`'s files matching `spec`, named without their first `skip`
+    // characters, and queues its subfolders when `deeper`.
+    auto scan = [&](std::wstring const& dir, std::wstring const& spec, size_t skip,
+                    bool deeper) {
+        WIN32_FIND_DATAW fd;
+        HANDLE find = FindFirstFileW((dir + L"\\" + spec).c_str(), &fd);
+        if (find == INVALID_HANDLE_VALUE) return;
+        do {
+            std::wstring name = fd.cFileName;
+            std::wstring path = dir + L"\\" + name;
+            if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                if (deeper && name != L"." && name != L"..") subdirs.push_back(path);
+                continue;
+            }
+            auto& slot = newest[Lower(name.substr(skip))];
+            uint64_t written = Ticks(fd.ftLastWriteTime);
+            if (written >= slot.first) slot = {written, path};
+        } while (FindNextFileW(find, &fd));
+        FindClose(find);
+    };
+    scan(cache + L"\\" + app, L"*", 0, true);
+    for (auto const& dir : std::vector(std::move(subdirs))) {
+        scan(dir, L"*", 0, false);
+    }
+    scan(cache, app + L"_*", app.size() + 1, false);
+    std::map<std::wstring, std::wstring> files;
+    for (auto& [name, found] : newest) {
+        files[name] = std::move(found.second);
+    }
+    return files;
+}
+
+
+// STEAM ICON READER
+// Reads game `appid`'s icon into `app` from its client icon in Steam's
+// library cache, a small JPEG named by its hash, else Steam's own icon.
+void ReadSteamIcon(std::wstring const& steam, uint32_t appid, HDC dc,
+                   AppEntry& app) {
+    std::wstring file;
+    for (auto const& [name, path] : ListSteamCache(steam, appid)) {
+        // A 40-digit hex hash, or the flat layout's name for the icon.
+        bool hashed = name.size() == 44 && name.ends_with(L".jpg") &&
+                      name.find_first_not_of(L"0123456789abcdef") == 40;
+        if (hashed || name == L"icon.jpg") file = path;
+    }
+    winrt::com_ptr<IShellItem> item;
+    if (!file.empty() &&
+        SUCCEEDED(SHCreateItemFromParsingName(file.c_str(), nullptr,
+                                              IID_PPV_ARGS(item.put()))) &&
+        ReadImage(item.get(), kIconPx, SIIGBF_THUMBNAILONLY, dc, app)) {
+        return;
+    }
+    item = nullptr;
+    std::wstring exe = steam + L"\\steam.exe";
+    if (SUCCEEDED(SHCreateItemFromParsingName(exe.c_str(), nullptr,
+                                              IID_PPV_ARGS(item.put())))) {
+        ReadIcon(item.get(), kIconPx, dc, app);
+    }
+}
+
+
+// STEAM GAME ADDER
+// Adds every installed Steam game but tools (IsSteamTool) to `apps` under
+// its tile id, unlisted unless its Start menu shortcut listed it already,
+// reading icons only for ids not in `known`; runs on the worker.
+void AddSteamGames(std::vector<AppEntry>& apps,
+                   std::set<std::wstring> const* known, HDC dc) {
+    std::wstring steam = SteamFolder();
+    if (steam.empty()) {
+        return;
+    }
+    std::map<std::wstring, size_t> listed;
+    for (size_t i = 0; i < apps.size(); i++) {
+        if (apps[i].id.starts_with(kSteamRunPrefix)) listed[apps[i].id] = i;
+    }
+    auto libs = SteamLibraries(steam);
+    std::set<uint32_t> seen;
+    size_t tools = 0, shortcuts = 0;
+    for (auto const& lib : libs) {
+        WIN32_FIND_DATAW fd;
+        HANDLE find = FindFirstFileW((lib + L"\\appmanifest_*.acf").c_str(), &fd);
+        if (find == INVALID_HANDLE_VALUE) {
+            continue;
+        }
+        do {
+            VdfNode root = ReadVdfFile(lib + L"\\" + fd.cFileName, {"appstate"});
+            VdfNode const* state = VdfChild(&root, "appstate");
+            auto appid = (uint32_t)strtoul(VdfValue(state, "appid").c_str(), nullptr, 10);
+            std::wstring name(winrt::to_hstring(VdfValue(state, "name")));
+            long flags = strtol(VdfValue(state, "stateflags").c_str(), nullptr, 10);
+            // Uninstalled (1) or uninstalling (2048) can leave a manifest.
+            if (!appid || name.empty() || flags == 1 || (flags & 2048) ||
+                !seen.insert(appid).second) {
+                continue;
+            }
+            if (IsSteamTool(appid, name)) {
+                tools++;
+                continue;
+            }
+            std::wstring id = SteamTileId(appid);
+            if (auto it = listed.find(id); it != listed.end()) {
+                apps[it->second].steam = true;
+                shortcuts++;
+                continue;
+            }
+            AppEntry app;
+            app.name = name;
+            app.id = id;
+            app.steam = app.unlisted = true;
+            if (!known || !known->contains(id)) {
+                ReadSteamIcon(steam, appid, dc, app);
+            }
+            apps.push_back(std::move(app));
+        } while (!g_unloading && FindNextFileW(find, &fd));
+        FindClose(find);
+    }
+    // Logged on a change only, as every opening of Start enumerates again.
+    static std::wstring lastLine;
+    wchar_t line[256];
+    swprintf_s(line, L"[steam] %zu games in %zu libraries, %zu with a Start menu "
+                     L"shortcut, %zu tools left out",
+               seen.size() - tools, libs.size(), shortcuts, tools);
+    if (lastLine != line) {
+        lastLine = line;
+        Log(L"%s", line);
+    }
+}
+
+
+// STEAM ART FOLDER FINDER
+// Finds the folder beside layout.json that downloaded Steam art is cached in,
+// or its subfolder for game `appid` when nonzero, creating them when `create`.
+std::wstring SteamArtFolder(uint32_t appid, bool create = true) {
+    std::wstring layout = LayoutPath();
+    std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\steam";
+    if (create) CreateDirectoryW(dir.c_str(), nullptr);
+    if (appid) {
+        dir += L"\\" + std::to_wstring(appid);
+        if (create) CreateDirectoryW(dir.c_str(), nullptr);
+    }
+    return dir;
+}
+
+
+// STEAM ART DOWNLOADER
+// Downloads game `appid`'s art file `name` from Steam's CDN into the art
+// cache unless it is there, returning its path, or "" when the CDN gave none,
+// which is asked for again only after kSteamArtRetryMs.
+std::wstring DownloadSteamArt(uint32_t appid, wchar_t const* name) {
+    std::wstring path = SteamArtFolder(appid) + L"\\" + name;
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return path;
+    }
+    // Worker only: when each file was last asked for and not given.
+    static std::map<std::wstring, ULONGLONG> failedAt;
+    ULONGLONG now = GetTickCount64();
+    if (auto it = failedAt.find(path);
+        it != failedAt.end() && now - it->second < kSteamArtRetryMs) {
+        return {};
+    }
+    DWORD status = 0;
+    std::string bytes = HttpGet(
+        L"https://shared.akamai.steamstatic.com/store_item_assets/steam/apps/" +
+            std::to_wstring(appid) + L"/" + name,
+        &status);
+    // An error page is not art, so only a JPEG or a PNG is kept.
+    bool image = bytes.starts_with("\xFF\xD8") || bytes.starts_with("\x89PNG");
+    bool saved = false;
+    if (status == 200 && image && !g_unloading) {
+        std::wstring part = path + L".part";
+        HANDLE h = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr,
+                               CREATE_ALWAYS, 0, nullptr);
+        if (h != INVALID_HANDLE_VALUE) {
+            DWORD written = 0;
+            saved = WriteFile(h, bytes.data(), (DWORD)bytes.size(), &written,
+                              nullptr) &&
+                    written == bytes.size();
+            CloseHandle(h);
+            // Renamed whole, so a download cut short is never taken for art.
+            saved = saved && MoveFileExW(part.c_str(), path.c_str(),
+                                         MOVEFILE_REPLACE_EXISTING);
+            if (!saved) DeleteFileW(part.c_str());
+        }
+    }
+    if (!saved) {
+        failedAt[path] = now;
+        Log(L"[steam] %u: no %s from the CDN (HTTP %u)", appid, name, status);
+        return {};
+    }
+    Log(L"[steam] %u: downloaded %s, %zu bytes", appid, name, bytes.size());
+    return path;
+}
+
+
+// STEAM ART FINDER
+// Finds game `appid`'s art of each kSteamArt kind into `info` as file URIs,
+// from Steam's library cache, else from the CDN (DownloadSteamArt).
+void FindSteamArt(std::wstring const& steam, uint32_t appid, SteamInfo& info) {
+    auto cache = ListSteamCache(steam, appid);
+    std::wstring sources;
+    for (auto const& kind : kSteamArt) {
+        std::wstring path;
+        for (auto name : kind.names) {
+            if (name && cache.contains(name)) {
+                path = cache[name];
+                break;
+            }
+        }
+        wchar_t const* from = L"cache";
+        if (path.empty() && kind.cdn) {
+            path = DownloadSteamArt(appid, kind.cdn);
+            from = L"cdn";
+        }
+        info.*kind.field = path.empty() ? L"" : FileUri(path);
+        sources += std::wstring(sources.empty() ? L"" : L", ") + kind.label +
+                   L" " + (path.empty() ? L"none" : from);
+    }
+    // Worker only: what was last logged per game, so each change logs once.
+    static std::map<uint32_t, std::wstring> logged;
+    if (logged[appid] != sources) {
+        logged[appid] = sources;
+        Log(L"[steam] %u art: %s", appid, sources.c_str());
+    }
+}
+
+
+// STEAM USER FINDER
+// Finds the userdata folder of the Steam account signed in now, else of the
+// one that signed in last by loginusers.vdf, or "" when there is none.
+std::wstring SteamUserFolder(std::wstring const& steam) {
+    DWORD user = 0, size = sizeof(user);
+    RegGetValueW(HKEY_CURRENT_USER, L"Software\\Valve\\Steam\\ActiveProcess",
+                 L"ActiveUser", RRF_RT_REG_DWORD, nullptr, &user, &size);
+    // 0 while Steam is closed.
+    if (!user) {
+        VdfNode root = ReadVdfFile(steam + L"\\config\\loginusers.vdf", {"users"});
+        int64_t newest = -1;
+        if (auto users = VdfChild(&root, "users")) {
+            for (auto const& u : users->children) {
+                uint64_t id64 = strtoull(u.key.c_str(), nullptr, 10);
+                int64_t when = strtoll(VdfValue(&u, "timestamp").c_str(), nullptr, 10);
+                if (id64 > kSteamIdBase && when > newest) {
+                    newest = when;
+                    user = (DWORD)(id64 - kSteamIdBase);
+                }
+            }
+        }
+    }
+    return user ? steam + L"\\userdata\\" + std::to_wstring(user) : L"";
+}
+
+
+// STEAM STATS READER
+// Reads every game's play stats from the Steam account's localconfig.vdf,
+// parsing only its apps subtree, as it also holds the friends list, and only
+// when it changed; `read` is false when there is no such file.
+std::map<uint32_t, SteamStats> ReadSteamStats(std::wstring const& steam,
+                                              bool& read) {
+    // Worker only: the file last parsed, its write time, and what it held.
+    static std::wstring lastFile;
+    static uint64_t lastWrite = 0;
+    static std::map<uint32_t, SteamStats> stats;
+    std::wstring user = SteamUserFolder(steam);
+    std::wstring file = user.empty() ? L"" : user + L"\\config\\localconfig.vdf";
+    WIN32_FILE_ATTRIBUTE_DATA data;
+    read = !file.empty() &&
+           GetFileAttributesExW(file.c_str(), GetFileExInfoStandard, &data);
+    if (!read) {
+        lastFile.clear();
+        stats.clear();
+        return stats;
+    }
+    uint64_t write = Ticks(data.ftLastWriteTime);
+    if (file == lastFile && write == lastWrite) {
+        return stats;
+    }
+    lastFile = file;
+    lastWrite = write;
+    stats.clear();
+    VdfNode root = ReadVdfFile(
+        file, {"userlocalconfigstore", "software", "valve", "steam", "apps"});
+    VdfNode const* apps = VdfChild(
+        VdfChild(VdfChild(VdfChild(VdfChild(&root, "userlocalconfigstore"),
+                                   "software"),
+                          "valve"),
+                 "steam"),
+        "apps");
+    for (auto const& app : apps ? apps->children : std::vector<VdfNode>{}) {
+        auto appid = (uint32_t)strtoul(app.key.c_str(), nullptr, 10);
+        if (!appid) continue;
+        SteamStats& s = stats[appid];
+        s.lastPlayed = strtoll(VdfValue(&app, "lastplayed").c_str(), nullptr, 10);
+        s.playtime = atoi(VdfValue(&app, "playtime").c_str());
+        s.playtime2wks = atoi(VdfValue(&app, "playtime2wks").c_str());
+    }
+    Log(L"[steam] play stats read for %zu games", stats.size());
+    return stats;
+}
+
+
+// STEAM ART PRUNER
+// Prunes the Steam art cache down to the games whose appids `keep` holds.
+void PruneSteamArt(std::set<std::wstring> const& keep) {
+    if (g_unloading) {
+        return;
+    }
+    std::wstring dir = SteamArtFolder(0, false);
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    do {
+        std::wstring name = fd.cFileName;
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || name == L"." ||
+            name == L".." || keep.contains(name)) {
+            continue;
+        }
+        std::wstring game = dir + L"\\" + name;
+        WIN32_FIND_DATAW art;
+        HANDLE files = FindFirstFileW((game + L"\\*").c_str(), &art);
+        if (files != INVALID_HANDLE_VALUE) {
+            do {
+                if (!(art.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                    DeleteFileW((game + L"\\" + art.cFileName).c_str());
+                }
+            } while (FindNextFileW(files, &art));
+            FindClose(files);
+        }
+        if (RemoveDirectoryW(game.c_str())) {
+            Log(L"[steam] %s: art cache removed, no longer pinned", name.c_str());
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+}
+
+
+// STEAM TILES READER
+// Reads the art and play stats of the Steam games among tile ids `ids`, by
+// tile id, empty without Steam, and prunes the art cache of the rest.
+std::map<std::wstring, SteamInfo> ReadSteamTiles(std::vector<std::wstring> const& ids) {
+    std::map<std::wstring, SteamInfo> tiles;
+    bool any = std::any_of(ids.begin(), ids.end(),
+                           [](std::wstring const& id) { return SteamAppId(id) != 0; });
+    std::wstring steam = any ? SteamFolder() : L"";
+    bool statsRead = false;
+    auto stats = steam.empty() ? std::map<uint32_t, SteamStats>{}
+                               : ReadSteamStats(steam, statsRead);
+    std::set<std::wstring> pinned;
+    for (auto const& id : ids) {
+        uint32_t appid = SteamAppId(id);
+        if (!appid || steam.empty() || g_unloading) {
+            continue;
+        }
+        SteamInfo& info = tiles[id];
+        FindSteamArt(steam, appid, info);
+        info.statsRead = statsRead;
+        if (auto it = stats.find(appid); it != stats.end()) {
+            info.lastPlayed = it->second.lastPlayed;
+            info.playtime = it->second.playtime;
+            info.playtime2wks = it->second.playtime2wks;
+        }
+        pinned.insert(std::to_wstring(appid));
+    }
+    // Not before the tiles first render, which publishes the ids.
+    if (!ids.empty()) {
+        PruneSteamArt(pinned);
+    }
+    return tiles;
+}
+
+
+
+// =============================================================================
 // APP LIST REFRESH
 // =============================================================================
 // Worker side of keeping the app list current: package events, changes to the
@@ -2474,8 +3181,9 @@ void RequestSectionsPick() {
 
 // APP WATCHER
 // Watches for installs and uninstalls: package catalog events for packaged
-// apps, and file changes under the user's and all users' Start Menu Programs
-// folders for desktop apps, whose shortcuts AppsFolder lists.
+// apps, file changes under the user's and all users' Start Menu Programs
+// folders for desktop apps, whose shortcuts AppsFolder lists, and in Steam's
+// libraries for Steam games.
 AppWatch WatchApps() {
     namespace am = winrt::Windows::ApplicationModel;
     AppWatch w;
@@ -2519,8 +3227,21 @@ AppWatch WatchApps() {
         }
         CoTaskMemFree(path);
     }
-    Log(L"[apps] watching %s and %zu Start Menu folders",
-        w.catalog ? L"package events" : L"no package events", w.folders.size());
+    // Steam's libraries, where a game's manifest comes and goes with it.
+    size_t steamLibs = 0;
+    if (std::wstring steam = SteamFolder(); !steam.empty()) {
+        for (auto const& lib : SteamLibraries(steam)) {
+            HANDLE h = FindFirstChangeNotificationW(lib.c_str(), FALSE,
+                                                    FILE_NOTIFY_CHANGE_FILE_NAME);
+            if (h != INVALID_HANDLE_VALUE) {
+                w.folders.push_back(h);
+                steamLibs++;
+            }
+        }
+    }
+    Log(L"[apps] watching %s, %zu Start Menu folders and %zu Steam libraries",
+        w.catalog ? L"package events" : L"no package events",
+        w.folders.size() - steamLibs, steamLibs);
     return w;
 }
 
@@ -2545,6 +3266,14 @@ void UnwatchApps(AppWatch& w) {
 }
 
 
+// KNOWN NAME MAKER
+// Makes the name RefreshApps compares an app by, marked for a game out of the
+// All apps list, so that its Start menu shortcut appearing is a change.
+std::wstring KnownName(AppEntry const& app) {
+    return app.unlisted ? L"\t" + app.name : app.name;
+}
+
+
 // APP LIST REFRESHER
 // Re-enumerates AppsFolder, reading icons only for new or updated apps, and
 // publishes the list for ApplyPendingApps when it differs from `known`, the
@@ -2565,7 +3294,7 @@ bool RefreshApps(std::map<std::wstring, std::wstring>& known) {
     std::map<std::wstring, std::wstring> now;
     int added = 0, reread = 0;
     for (auto const& app : apps) {
-        now[app.id] = app.name;
+        now[app.id] = KnownName(app);
         bool had = known.contains(app.id);
         added += !had;
         reread += had && !app.bgra.empty();
@@ -3967,6 +4696,8 @@ struct LiveSnapshot {
     std::map<std::wstring, Feed> feeds;
     // Web origins of the app tiles that are installed web apps (WebAppOrigin).
     std::map<std::wstring, std::wstring> webOrigins;
+    // Art and play stats of the Steam tiles, by tile id (ReadSteamTiles).
+    std::map<std::wstring, SteamInfo> steam;
 };
 
 constexpr int kTileQueueMax = 5;
@@ -4358,8 +5089,12 @@ std::wstring WebAppOrigin(std::wstring const& id) {
 
 
 // HTTP GETTER
-// Gets a URL's body over WinHTTP, following redirects; empty on failure.
-std::string HttpGet(std::wstring const& url) {
+// Gets a URL's body over WinHTTP, following redirects, and its HTTP status
+// into `status` when given; empty on failure.
+std::string HttpGet(std::wstring const& url, DWORD* status) {
+    if (status) {
+        *status = 0;
+    }
     URL_COMPONENTS uc{sizeof(uc)};
     wchar_t host[256], path[2048];
     uc.lpszHostName = host;
@@ -4387,6 +5122,12 @@ std::string HttpGet(std::wstring const& url) {
     if (r && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
                                 WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(r, nullptr)) {
+        DWORD size = sizeof(DWORD);
+        if (status) {
+            WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                                WINHTTP_HEADER_NAME_BY_INDEX, status, &size,
+                                WINHTTP_NO_HEADER_INDEX);
+        }
         DWORD avail = 0;
         while (WinHttpQueryDataAvailable(r, &avail) && avail &&
                body.size() < 4 * 1024 * 1024) {
@@ -4495,6 +5236,12 @@ std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
     for (auto const& [id, origin] : snap.webOrigins) {
         sig += id + L"=" + origin + L";";
     }
+    for (auto const& [id, s] : snap.steam) {
+        sig += id + L"=" + s.header + L"|" + s.hero + L"|" + s.heroBlur + L"|" +
+               s.logo + L"|" + s.cover + L"|" + (s.statsRead ? L"r" : L"") +
+               std::to_wstring(s.lastPlayed) + L"/" + std::to_wstring(s.playtime) +
+               L"/" + std::to_wstring(s.playtime2wks) + L";";
+    }
     return sig;
 }
 
@@ -4511,10 +5258,10 @@ bool FeedDue(LiveSnapshot const& last, std::wstring const& url) {
 
 
 // LIVE DATA POLLER
-// Polls the notification database and the app tiles' web origins when
-// notifications is true and any due feeds, keeping the last data for any read
-// skipped or failed, and hands a snapshot to the UI thread when anything
-// changed.
+// Polls the notification database, the app tiles' web origins and the Steam
+// tiles' art and stats when notifications is true, and any due feeds, keeping
+// the last data for any read skipped or failed, and hands a snapshot to the
+// UI thread when anything changed.
 void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
                   bool notifications) {
     std::vector<std::wstring> urls;
@@ -4535,17 +5282,21 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
     if (!notifications) {
         snap->apps = last.apps;
         snap->webOrigins = last.webOrigins;
+        snap->steam = last.steam;
     } else {
         if (!ReadNotifications(snap->apps)) {
             // Empty data would turn every live tile static until the next poll.
             snap->apps = last.apps;
             Log(L"[live] keeping the last %zu apps' live data", snap->apps.size());
         }
+        std::vector<std::wstring> ids;
         for (auto const& app : tileApps) {
             if (g_unloading) break;
             std::wstring origin = WebAppOrigin(app.id);
             if (!origin.empty()) snap->webOrigins[app.id] = origin;
+            ids.push_back(app.id);
         }
+        snap->steam = ReadSteamTiles(ids);
     }
 
     for (auto const& url : urls) {
@@ -5147,7 +5898,8 @@ xc::Image AppImage(std::wstring const& id, double size, bool sharpen = false) {
     }
     img.Source(it->second);
     int need = (int)std::ceil(size * g_iconScale);
-    if (!sharpen || need <= kIconPx) {
+    // A Steam game's art covers its icon, and most have no AppsFolder item.
+    if (!sharpen || need <= kIconPx || SteamAppId(id)) {
         return img;
     }
     int px = kBigIconPx[std::size(kBigIconPx) - 1];
@@ -7994,8 +8746,8 @@ void ApplyPendingLive() {
     if (snap) {
         bool badgesOnly =
             LiveFingerprint(*snap, false) == LiveFingerprint(g_live, false);
-        Log(L"[live] new snapshot: %zu apps, %zu feeds; %s",
-            snap->apps.size(), snap->feeds.size(),
+        Log(L"[live] new snapshot: %zu apps, %zu feeds, %zu Steam tiles; %s",
+            snap->apps.size(), snap->feeds.size(), snap->steam.size(),
             badgesOnly ? L"updating badges" : L"redrawing tiles");
         g_live = std::move(*snap);
         redraw = !badgesOnly;
@@ -8026,14 +8778,26 @@ AppLive const* FindLive(std::wstring const& id) {
 }
 
 
+// STEAM INFO FINDER
+// Finds what g_live holds for a Steam tile's id, or nullptr.
+SteamInfo const* FindSteamInfo(std::wstring const& id) {
+    auto it = g_live.steam.find(id);
+    return it == g_live.steam.end() ? nullptr : &it->second;
+}
+
+
 // TILE SOURCE RESOLVER
 // Resolves a tile's live tile sources to kSource bits: its saved choice, else
-// today's default of an RSS tile's own feed, or an app's tile notifications
-// for the tile's size when it has some and its toasts when not, plus badge
-// and Now playing; Recent files is never on by default.
+// today's default of an RSS tile's own feed, a Steam game's news and Play
+// stats, or an app's tile notifications for the tile's size when it has some
+// and its toasts when not, plus badge and Now playing; Recent files is never
+// on by default.
 int TileSources(Tile const& tile) {
     if (tile.id.starts_with(L"rss:")) {
         return tile.sources < 0 ? kSourceFeed : tile.sources & kSourceFeed;
+    }
+    if (SteamAppId(tile.id)) {
+        return tile.sources < 0 ? kSourceFeed | kSourceStats : tile.sources;
     }
     if (tile.sources >= 0) {
         return tile.sources & ~kSourceFeed;
@@ -8472,13 +9236,157 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
 }
 
 
+// PLAY AGE FORMATTER
+// Formats how long ago Unix time `when` was in whole days: "today",
+// "yesterday", "3 days ago", or past 60 days in months.
+std::wstring PlayAgeText(int64_t when) {
+    int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+    int64_t days = std::max<int64_t>(0, now - when) / 86400;
+    if (days == 0) return L"today";
+    if (days == 1) return L"yesterday";
+    if (days < 60) return std::to_wstring(days) + L" days ago";
+    return std::to_wstring(days / 30) + L" months ago";
+}
+
+
+// PLAYTIME FORMATTER
+// Formats minutes played as "45 minutes", "2.5 hours" or "679 hours".
+std::wstring PlayTimeText(int minutes) {
+    if (minutes < 60) {
+        return std::to_wstring(minutes) + (minutes == 1 ? L" minute" : L" minutes");
+    }
+    if (minutes < 600) {
+        wchar_t text[32];
+        swprintf_s(text, L"%.1f hours", minutes / 60.0);
+        return text;
+    }
+    return std::to_wstring(minutes / 60) + L" hours";
+}
+
+
+// STEAM ART FACE MAKER
+// Makes a Steam tile's static face `w` by `h` from its game's art cropped to
+// fill it, the header on Wide, the hero under the logo on Medium and Large,
+// the cover's top on Small, each falling back to the next that exists, laid
+// over `iconFace`, which shows until the art loads and stays if it never does.
+xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info, int size,
+                      double w, double h) {
+    // Medium takes Steam's pre-blurred hero, as Windows 10's Xbox tiles did.
+    std::wstring const& hero =
+        size == 1 && !info.heroBlur.empty() ? info.heroBlur : info.hero;
+    std::wstring base, logo;
+    // The cover holds the title near its top, so it is cropped from there.
+    bool cover = false;
+    if (size == 2 && !info.header.empty()) {
+        base = info.header;
+    } else if (size != 0 && !hero.empty() && !info.logo.empty()) {
+        base = hero;
+        logo = info.logo;
+    } else if (!info.cover.empty()) {
+        base = info.cover;
+        cover = true;
+    } else if (!info.header.empty()) {
+        base = info.header;
+    } else {
+        base = hero;
+    }
+    if (base.empty()) {
+        return iconFace;
+    }
+    try {
+        xm::Imaging::BitmapImage bitmap;
+        // Decoded only as large as the crop needs: the cover, taller than any
+        // tile, by width, the wider art by height.
+        bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+        if (cover) {
+            bitmap.DecodePixelWidth((int)w);
+        } else {
+            bitmap.DecodePixelHeight((int)h);
+        }
+        bitmap.UriSource(wf::Uri(base));
+        xm::ImageBrush brush;
+        brush.ImageSource(bitmap);
+        brush.Stretch(xm::Stretch::UniformToFill);
+        brush.AlignmentY(cover ? xm::AlignmentY::Top : xm::AlignmentY::Center);
+        xc::Grid art;
+        art.Background(brush);
+        if (auto img = UriImage(logo, xm::Stretch::Uniform)) {
+            // A light shade keeps a pale logo readable on a pale hero.
+            xc::Grid shade;
+            shade.Background(Brush(0x33, 0, 0, 0));
+            art.Children().Append(shade);
+            img.Margin(ThicknessHelper::FromUniformLength(std::min(w, h) * 0.12));
+            art.Children().Append(img);
+        }
+        // Transparent rather than collapsed, so that the brush still loads.
+        art.Opacity(0);
+        xc::Grid face;
+        face.Children().Append(iconFace);
+        face.Children().Append(art);
+        g_held.push_back(art);
+        g_held.push_back(iconFace);
+        auto opened = brush.ImageOpened(
+            [weakArt = winrt::make_weak(art),
+             weakIcon = winrt::make_weak(iconFace)](auto&&, auto&&) {
+                if (auto a = weakArt.get()) a.Opacity(1);
+                if (auto i = weakIcon.get()) i.Opacity(0);
+            });
+        g_imageRevokes.push_back([brush, opened] { brush.ImageOpened(opened); });
+        return face;
+    } catch (...) {
+        return iconFace;
+    }
+}
+
+
+// STEAM STATS FACE MAKER
+// Makes a Steam tile's Play stats face over its darkened art: when its game
+// was last played, its hours, and on Wide and Large its last two weeks'
+// hours; nullptr on Small or when no Steam account was found.
+FrameworkElement SteamStatsFace(SteamInfo const& info, Tile const& tile,
+                                TileChrome& chrome) {
+    if (tile.size == 0 || !info.statsRead) {
+        return nullptr;
+    }
+    std::wstring const& wide = info.header.empty() ? info.hero : info.header;
+    std::wstring const& square = info.hero.empty() ? info.header : info.hero;
+    auto face = FaceFrame(tile.size == 2 ? wide : square, 60, chrome, true, true);
+    auto stack = ContentStack(true);
+    // Adds a line of stats, up to `maxLines` long.
+    auto add = [&](std::wstring const& text, wchar_t const* style, int maxLines) {
+        xc::TextBlock t;
+        t.Text(text);
+        StyleText(t, style);
+        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
+        t.TextTrimming(TextTrimming::CharacterEllipsis);
+        t.MaxLines(maxLines);
+        stack.Children().Append(t);
+    };
+    add(info.lastPlayed ? L"Last played " + PlayAgeText(info.lastPlayed)
+                        : std::wstring(L"Not played yet"),
+        tile.size == 3 ? L"subtitle" : L"base", 2);
+    if (info.playtime > 0) {
+        add(PlayTimeText(info.playtime) + L" played", L"captionSubtle", 1);
+    }
+    if (tile.size >= 2 && info.playtime2wks > 0) {
+        add(PlayTimeText(info.playtime2wks) + L" in the last 2 weeks",
+            L"captionSubtle", 1);
+    }
+    face.Children().Append(stack);
+    return face;
+}
+
+
 // FACE BUILDER
 // Builds a tile's faces in flip order from its TileSources and the feeds
 // switched on, filling toastFace (-1 for none), toastFaces and per-face links:
 // the track Now playing, tile notifications for its size (each after its peek
 // image), recent toasts (on Large, one face listing 3), recent files, each
-// feed's headlines, then the icon face after any toast, recent file or
-// added feed; empty means the tile stays static.
+// feed's headlines, a Steam game's news first, its Play stats, then the
+// static face after any toast, recent file, added feed or Steam face; empty
+// means the tile stays static, as a Small Steam tile always does.
 std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
                                              std::vector<std::wstring>& links,
@@ -8486,6 +9394,10 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     toastFace = -1;
     toastFaces = 0;
     std::vector<FrameworkElement> faces;
+    uint32_t steamApp = SteamAppId(tile.id);
+    if (steamApp && tile.size == 0) {
+        return faces;
+    }
     bool branded = tile.size != 0;
     int sources = TileSources(tile);
     // Toasts and added feeds are not the tile's own content, so the icon face
@@ -8612,13 +9524,20 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     }
 
     if (sources & kSourceFeed) {
-        addFeed(tile.id.substr(4));
+        addFeed(steamApp ? SteamNewsUrl(steamApp) : tile.id.substr(4));
     }
     for (auto const& feed : tile.feeds) {
         size_t before = faces.size();
         if (feed.on) addFeed(feed.url);
         withIcon |= faces.size() > before;
     }
+    auto steam = steamApp && (sources & kSourceStats) ? FindSteamInfo(tile.id)
+                                                      : nullptr;
+    if (auto face = steam ? SteamStatsFace(*steam, tile, chrome) : nullptr) {
+        faces.push_back(face);
+    }
+    // A Steam game's art is its own content, so it flips with the rest.
+    withIcon |= steamApp && !faces.empty();
     if (withIcon) {
         faces.push_back(iconFace);
     }
@@ -9626,6 +10545,21 @@ std::wstring FeedStatus(std::wstring const& url) {
 }
 
 
+// STEAM STATUS DESCRIBER
+// Describes what g_live holds now for a Steam tile's news (FeedStatus) or
+// Play stats, as BuildSourcesMenu shows it.
+std::wstring SteamStatus(Tile const& tile, int bit) {
+    if (bit == kSourceFeed) {
+        return FeedStatus(SteamNewsUrl(SteamAppId(tile.id)));
+    }
+    auto info = FindSteamInfo(tile.id);
+    if (!info) return L"not read yet";
+    if (!info->statsRead) return L"no Steam account found";
+    return info->lastPlayed ? L"last played " + PlayAgeText(info->lastPlayed)
+                            : std::wstring(L"not played yet");
+}
+
+
 // FEED DIALOG SHOWER
 // Shows a dialog asking for a feed URL under `title`, that hands the
 // normalized URL to `apply` (FeedUrl) and refuses blank text.
@@ -9649,6 +10583,46 @@ void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
 }
 
 
+// UNPINNED STEAM GAME LISTER
+// Lists the installed Steam games, ids and names, that no tile shows, hidden
+// missing tiles included.
+std::vector<std::pair<std::wstring, std::wstring>> UnpinnedSteamGames() {
+    std::set<std::wstring> pinned;
+    for (auto const& g : g_layout.groups) {
+        for (auto const* tiles : {&g.tiles, &g.missing}) {
+            for (auto const& t : *tiles) pinned.insert(t.id);
+        }
+    }
+    std::vector<std::pair<std::wstring, std::wstring>> games;
+    for (auto const& game : g_steamGames) {
+        if (!pinned.contains(game.first)) games.push_back(game);
+    }
+    return games;
+}
+
+
+// STEAM PICKER SHOWER
+// Shows Pin a Steam game, a dialog listing the installed Steam games not
+// pinned yet, which pins the one picked to the end of the first group.
+void ShowSteamPicker() {
+    auto spec = std::make_shared<DialogSpec>();
+    spec->title = L"Pin a Steam game";
+    spec->placeholder = L"Search installed games";
+    spec->action = L"Pin";
+    spec->choices = UnpinnedSteamGames();
+    spec->submit = [](std::wstring const& id) {
+        if (id.empty()) {
+            return std::wstring(L"No installed game matches.");
+        }
+        Log(L"[steam] pinned %s", id.c_str());
+        AppendTile(FirstGroupTiles(), {id, 1, true});
+        Commit();
+        return std::wstring();
+    };
+    ShowDialog(spec);
+}
+
+
 // LIVE SOURCE MENU BUILDER
 // Builds the Live tile sources submenu, disabled while live tile is off: a
 // check per source the tile offers with its status from g_live, a submenu per
@@ -9656,6 +10630,7 @@ void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
 xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     std::wstring id = tile.id;
     bool isFeed = id.starts_with(L"rss:");
+    bool steam = SteamAppId(id) != 0;
     int sources = TileSources(tile);
     xc::MenuFlyoutSubItem sub;
     sub.Text(L"Live tile sources");
@@ -9669,14 +10644,19 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
         item.Text(text);
         // The accelerator text column is the menu's only right-aligned,
         // secondary-colored text, and needs no accelerator to show.
-        item.KeyboardAcceleratorTextOverride(SourceStatus(tile, bit));
+        item.KeyboardAcceleratorTextOverride(steam ? SteamStatus(tile, bit)
+                                                   : SourceStatus(tile, bit));
         item.IsChecked(sources & bit);
         item.Click([gi, ti, id, bit](auto&&, auto&&) {
             EditTile(gi, ti, id, [bit](Tile& t) { t.sources = TileSources(t) ^ bit; });
         });
         sub.Items().Append(item);
     };
-    if (!isFeed) {
+    if (steam) {
+        addSource(L"Steam news", kSourceFeed);
+        addSource(L"Play stats", kSourceStats);
+        sub.Items().Append(xc::MenuFlyoutSeparator());
+    } else if (!isFeed) {
         addSource(L"Now playing", kSourceMedia);
         addSource(L"Tile notifications", kSourceTile);
         addSource(L"Notifications", kSourceToasts);
@@ -9759,7 +10739,8 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
 // TILE BUILDER
 // Builds one tile at its cell on the group canvas: the tile style's fill,
 // corners and elevation (TileFill, AddElevation), Reveal (AddReveal), icon,
-// label, tap to launch, drag to move, and the tile menu on right-click;
+// label or a Steam game's art (SteamArtFace), tap to launch, drag to move,
+// and the tile menu on right-click;
 // `revealFrame` is the group canvas's frame in the tile area's Reveal.
 xc::Grid BuildTile(int gi, int ti, int revealFrame) {
     Tile const& tile = g_layout.groups[gi].tiles[ti];
@@ -9834,7 +10815,11 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
     icon.VerticalAlignment(VerticalAlignment::Center);
     iconFace.Children().Append(icon);
     AddBranding(iconFace, *chrome, true, false);
-    auto flip = AttachLiveFaces(t, tile, chrome, iconFace);
+    // A custom icon replaces a Steam game's art, as it does any app's icon.
+    auto steam = tile.image.empty() ? FindSteamInfo(tile.id) : nullptr;
+    auto staticFace = steam ? SteamArtFace(iconFace, *steam, tile.size, w, h)
+                            : iconFace;
+    auto flip = AttachLiveFaces(t, tile, chrome, staticFace);
     if (fluent) {
         AddElevation(t);
     }
@@ -9907,6 +10892,11 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
                 EditTile(gi, ti, id, [](Tile& t) { t.live = !t.live; });
             }, L"\uECA5"));
         more.Items().Append(BuildSourcesMenu(gi, ti, *tile));
+        if (uint32_t appid = SteamAppId(id)) {
+            more.Items().Append(MenuItem(L"Open in Steam", [appid] {
+                Launch(L"steam://nav/games/details/" + std::to_wstring(appid));
+            }, L"\uE7FC"));
+        }
         if (withApp) {
             AddAppItems(menu, more, id);
         } else {
@@ -10465,6 +11455,11 @@ void RenderTiles() {
                 } else {
                     auto name = g_names.find(t.id);
                     apps.push_back({t.id, name == g_names.end() ? L"" : name->second});
+                    // A Steam game's news, fetched only while it would show.
+                    uint32_t appid = SteamAppId(t.id);
+                    if (appid && t.live && (TileSources(t) & kSourceFeed)) {
+                        add(SteamNewsUrl(appid));
+                    }
                 }
                 for (auto const& f : t.feeds) add(f.url);
             }
@@ -10548,7 +11543,7 @@ void RefitColumns() {
 // TILE AREA BUILDER
 // Builds the scrolling tile area, which tracks the pointer for Reveal and whose
 // right-click menu sets the number of group columns, full screen mode, the
-// theme, tile style and background, and adds feed tiles.
+// theme, tile style and background, and adds feed tiles and Steam games.
 UIElement BuildTileArea() {
     xc::ScrollViewer scroll;
     // Before RenderTiles, whose FitStart shows or hides it (EndSlide).
@@ -10600,6 +11595,11 @@ UIElement BuildTileArea() {
                 Commit();
             });
         }));
+        if (!UnpinnedSteamGames().empty()) {
+            menu.Items().Append(MenuItem(L"Pin a Steam game...", [] {
+                ShowSteamPicker();
+            }));
+        }
     };
     xc::MenuFlyout menu;
     fillMenu(menu);
@@ -10647,6 +11647,7 @@ void ForgetDialogCard() {
         g_previewTimer.Stop();
     }
     g_dialogBox = nullptr;
+    g_dialogList = nullptr;
     g_dialogError = nullptr;
     g_dialogBrowse = nullptr;
     g_previewIcon = nullptr;
@@ -10682,14 +11683,26 @@ void CloseDialog(wchar_t const* how) {
 
 
 // DIALOG SUBMITTER
-// Submits the typed text to the dialog's spec, then closes the dialog, or
-// keeps it open with the error the spec returns.
-void SubmitDialog() {
+// Submits the typed text to the dialog's spec, or with a pick list the id
+// `picked`, else the one selected, then closes the dialog, or keeps it open
+// with the error the spec returns.
+void SubmitDialog(std::wstring const& picked = {}) {
     auto spec = g_dialogSpec;
     if (!spec || !spec->submit || !g_dialogBox || g_unloading) {
         return;
     }
-    std::wstring error = spec->submit(std::wstring(g_dialogBox.Text()));
+    std::wstring answer(g_dialogBox.Text());
+    if (!spec->choices.empty()) {
+        answer = picked;
+        auto selected = g_dialogList
+                            ? g_dialogList.SelectedItem().try_as<FrameworkElement>()
+                            : nullptr;
+        if (answer.empty() && selected) {
+            answer = std::wstring(
+                winrt::unbox_value_or<winrt::hstring>(selected.Tag(), L""));
+        }
+    }
+    std::wstring error = spec->submit(answer);
     if (error.empty()) {
         CloseDialog(L"submitted");
         return;
@@ -11088,9 +12101,68 @@ xc::Grid BuildIconPicker(DialogSpec const& spec) {
 }
 
 
+// DIALOG CHOICE FILLER
+// Fills the dialog's pick list with the choices whose names hold the typed
+// text, each with its app's icon, and selects the first.
+void FillDialogChoices() {
+    auto spec = g_dialogSpec;
+    if (!spec || !g_dialogList || !g_dialogBox) {
+        return;
+    }
+    std::wstring filter = Trim(std::wstring(g_dialogBox.Text()));
+    g_dialogList.Items().Clear();
+    for (auto const& [id, name] : spec->choices) {
+        if (!filter.empty() && !StrStrIW(name.c_str(), filter.c_str())) {
+            continue;
+        }
+        xc::StackPanel row;
+        row.Orientation(xc::Orientation::Horizontal);
+        auto icon = AppImage(id, 24);
+        icon.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
+        row.Children().Append(icon);
+        xc::TextBlock text;
+        text.Text(name);
+        text.VerticalAlignment(VerticalAlignment::Center);
+        text.TextTrimming(TextTrimming::CharacterEllipsis);
+        row.Children().Append(text);
+        xc::ListViewItem item;
+        item.Content(row);
+        // Both, as a click reports either the item or its content.
+        item.Tag(winrt::box_value(id));
+        row.Tag(winrt::box_value(id));
+        g_dialogList.Items().Append(item);
+    }
+    if (g_dialogList.Items().Size() > 0) {
+        g_dialogList.SelectedIndex(0);
+    }
+}
+
+
+// CHOICE LIST BUILDER
+// Builds the dialog's pick list (FillDialogChoices), where a click or Enter
+// on a choice submits it.
+xc::ListView BuildChoiceList() {
+    xc::ListView list;
+    list.SelectionMode(xc::ListViewSelectionMode::Single);
+    list.IsItemClickEnabled(true);
+    // Short enough for the card to fit the shortest Start.
+    list.MaxHeight(std::clamp(g_height - 280, 96.0, 280.0));
+    list.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
+    list.ItemClick([](auto&&, xc::ItemClickEventArgs const& e) {
+        if (auto el = e.ClickedItem().try_as<FrameworkElement>()) {
+            SubmitDialog(std::wstring(
+                winrt::unbox_value_or<winrt::hstring>(el.Tag(), L"")));
+        }
+    });
+    g_dialogList = list;
+    return list;
+}
+
+
 // DIALOG CARD BUILDER
 // Builds the card for `spec`: its title, Change icon's preview and Browse,
-// the text box, an error line, then Reset, the primary button and Cancel.
+// the text box, any pick list, an error line, then Reset, the primary button
+// and Cancel.
 xc::Border BuildDialogCard(DialogSpec const& spec) {
     bool fluent = g_layout.tileStyle.value == kFluent;
     xc::Border card;
@@ -11132,9 +12204,20 @@ xc::Border BuildDialogCard(DialogSpec const& spec) {
     box.CornerRadius(
         CornerRadiusHelper::FromUniformRadius(fluent ? kTileRadius : 0));
     box.KeyDown([](auto&&, xi::KeyRoutedEventArgs const& e) {
-        if (e.Key() == winrt::Windows::System::VirtualKey::Enter) {
+        using winrt::Windows::System::VirtualKey;
+        if (e.Key() == VirtualKey::Enter) {
             e.Handled(true);
             SubmitDialog();
+            return;
+        }
+        // Up and Down move a pick list's selection while the box keeps focus.
+        int n = g_dialogList ? (int)g_dialogList.Items().Size() : 0;
+        int step = e.Key() == VirtualKey::Down ? 1 : e.Key() == VirtualKey::Up ? -1 : 0;
+        if (n && step) {
+            e.Handled(true);
+            g_dialogList.SelectedIndex(
+                std::clamp(g_dialogList.SelectedIndex() + step, 0, n - 1));
+            g_dialogList.ScrollIntoView(g_dialogList.SelectedItem());
         }
     });
     box.TextChanged([icon](auto&&, auto&&) {
@@ -11142,10 +12225,14 @@ xc::Border BuildDialogCard(DialogSpec const& spec) {
             QueuePreview();
         } else {
             ShowDialogError(L"");
+            FillDialogChoices();
         }
     });
     g_dialogBox = box;
     stack.Children().Append(box);
+    if (!spec.choices.empty()) {
+        stack.Children().Append(BuildChoiceList());
+    }
     xc::TextBlock error;
     error.FontSize(12);
     error.TextWrapping(TextWrapping::Wrap);
@@ -11216,6 +12303,7 @@ void DrawDialog() {
     g_dialog.Children().Append(lifted);
     g_dialog.Visibility(Visibility::Visible);
     PreviewIcon(true);
+    FillDialogChoices();
 }
 
 
@@ -13357,8 +14445,10 @@ xc::Panel FindFrameRoot() {
 
 // APPS APPLIER
 // Applies apps the worker enumerated: builds new icons and keeps the rest,
-// seeds a layout if there is none yet, hides or shows tiles as their apps
-// went or came back (ReconcileMissingTiles), and redraws the list and tiles.
+// lists only Steam games with a Start menu shortcut, as Windows does, but
+// offers all of them to Pin a Steam game (g_steamGames), seeds a layout if
+// there is none yet, hides or shows tiles as their apps went or came back
+// (ReconcileMissingTiles), and redraws the list and tiles.
 // During a drag it leaves them pending, as redrawing would end the drag.
 void ApplyPendingApps() {
     if (g_dragActive) {
@@ -13389,6 +14479,11 @@ void ApplyPendingApps() {
             g_icons.emplace(app.id, it->second);
         }
     }
+    g_steamGames.clear();
+    for (auto const& app : g_apps) {
+        if (app.steam) g_steamGames.emplace_back(app.id, app.name);
+    }
+    std::erase_if(g_apps, [](AppEntry const& a) { return a.unlisted; });
     std::erase_if(g_bigIcons, [&](auto const& big) {
         std::wstring id = big.first.substr(0, big.first.rfind(L'@'));
         return reread.contains(id) || !g_names.contains(id);
@@ -13397,7 +14492,8 @@ void ApplyPendingApps() {
         std::wstring id = key.substr(0, key.rfind(L'@'));
         return reread.contains(id) || !g_names.contains(id);
     });
-    Log(L"[apps] %zu apps, %zu icons", g_apps.size(), g_icons.size());
+    Log(L"[apps] %zu apps, %zu icons, %zu Steam games", g_apps.size(),
+        g_icons.size(), g_steamGames.size());
     if (g_layout.groups.empty() && !LoadLayout()) {
         SeedLayout();
     }
@@ -14504,7 +15600,7 @@ void RunWorker() {
     auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
     // The ids and names last published, which a refresh compares against.
     std::map<std::wstring, std::wstring> known;
-    for (auto const& app : *apps) known[app.id] = app.name;
+    for (auto const& app : *apps) known[app.id] = KnownName(app);
     {
         std::lock_guard lock(g_pendingMutex);
         g_pendingApps = apps;
