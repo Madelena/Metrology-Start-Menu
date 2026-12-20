@@ -4888,9 +4888,14 @@ void OnEdgeScrollTick() {
         g_edgeScrollTimer.Stop();
         return;
     }
+    double offset = g_tileScroll.VerticalOffset();
+    // A finger held still in the band may raise no drag events, so a scroll
+    // that still moves keeps OnFlipTick from timing the drag out under it.
+    if (g_edgeScrollStep > 0 ? offset < g_tileScroll.ScrollableHeight() : offset > 0) {
+        g_dragStartTick = GetTickCount64();
+    }
     g_tileScroll.ChangeView(
-        nullptr, wf::IReference<double>(g_tileScroll.VerticalOffset() + g_edgeScrollStep),
-        nullptr, true);
+        nullptr, wf::IReference<double>(offset + g_edgeScrollStep), nullptr, true);
 }
 
 
@@ -5105,6 +5110,7 @@ void EnableDrag(UIElement const& el) {
         bool pressed = false;  // a mouse's left button, not yet dragged
         bool touch = false;    // a touch or pen contact is down
         bool armed = false;    // that contact was held, so moving now drags
+        bool captured = false; // the held contact's pointer is captured here
         // From a contact's end until its last input is handled (endTouch).
         bool settling = false;
         wf::Point start{};     // where pressed or held, in window DIPs
@@ -5122,7 +5128,7 @@ void EnableDrag(UIElement const& el) {
         if (st->armed) {
             LiftElement(self, false);
         }
-        st->touch = st->armed = false;
+        st->touch = st->armed = st->captured = false;
         st->pointer = nullptr;
         st->settling = true;
         auto restore = [st, weak = winrt::make_weak(self)] {
@@ -5152,7 +5158,20 @@ void EnableDrag(UIElement const& el) {
         // the menu as a mouse's does.
         if (mouse || props.IsBarrelButtonPressed() || props.IsRightButtonPressed() ||
             props.IsEraser()) {
-            if (st->menu && !st->touch) {
+            // A contact still marked down here lost its end to another
+            // element, and is dropped at once, since endTouch's settling
+            // would swallow this click's menu request.
+            if (st->touch) {
+                Log(L"[drag] mouse or pen button press dropped a touch contact "
+                    L"that never ended here");
+                if (st->armed) {
+                    LiftElement(self, false);
+                }
+                st->touch = st->armed = st->captured = false;
+                st->pointer = nullptr;
+            }
+            st->settling = false;
+            if (st->menu) {
                 self.ContextFlyout(st->menu);
                 st->menu = nullptr;
             }
@@ -5185,10 +5204,10 @@ void EnableDrag(UIElement const& el) {
         // it and keep its moves from this element.
         bool freed = self.CancelDirectManipulations();
         // Captured, so moves past the element's edge still reach it.
-        bool captured = st->pointer && self.CapturePointer(st->pointer);
+        st->captured = st->pointer && self.CapturePointer(st->pointer);
         LiftElement(self, true);
         Log(L"[drag] held by touch or pen: lifted, pan cancelled %d, captured %d",
-            freed, captured);
+            freed, st->captured);
     });
     el.PointerMoved([st, endTouch](wf::IInspectable const& s,
                                    xi::PointerRoutedEventArgs const& e) {
@@ -5251,6 +5270,18 @@ void EnableDrag(UIElement const& el) {
     };
     el.PointerCaptureLost(cancel);
     el.PointerCanceled(cancel);
+    // Touch is not captured unless held, so a contact that slides off without
+    // the ScrollViewer taking it ends on another element, unseen here.
+    el.PointerExited([st, endTouch](wf::IInspectable const& s,
+                                    xi::PointerRoutedEventArgs const& e) {
+        if (!st->touch || (st->armed && st->captured) || !st->pointer ||
+            e.Pointer().PointerId() != st->pointer.PointerId()) {
+            return;
+        }
+        Log(L"[drag] touch contact left the element %s: ended",
+            st->armed ? L"after a hold that was not captured" : L"before a hold");
+        endTouch(s.as<UIElement>());
+    });
 }
 
 
