@@ -17651,7 +17651,8 @@ void ShowCustomizeStart() {
                       L"both it and Acrylic show as flat color while "
                       L"Transparency effects is off. Picture shows the "
                       L"background picture.",
-                      choice(kBackgroundChoice), [](xc::StackPanel const& kids) {
+                      choice(kBackgroundChoice),
+                      [](xc::StackPanel const& kids) {
             auto box = SettingsTextBox(
                 BackgroundPicture(), L"Picture path or http(s) URL",
                 [](std::wstring const& text) {
