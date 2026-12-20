@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.14.5
+// @version         0.15.0
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -130,11 +130,15 @@ tile sizes, drag and drop, live tiles and RSS tiles.
     - glass: Glass
 - background: acrylic
   $name: Background
-  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. Both show as flat color while Windows' Transparency effects is off. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Acrylic.
+  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. Both show as flat color while Windows' Transparency effects is off. Picture shows the Background picture whether or not Transparency effects is on. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Acrylic.
   $options:
     - acrylic: Acrylic
     - mica: Mica
     - flat: Flat color
+    - picture: Picture
+- backgroundPicture: ""
+  $name: Background picture
+  $description: The picture behind Start when Background is Picture, the full path of an image file or an http(s) URL. It fills Start, cropped and centered, under a tint in the theme's color. A picture that is missing or cannot be read shows Acrylic instead. A picture chosen in Start holds until this value next changes.
 - startPosition: startButton
   $name: Start position
   $description: Where Start opens on the screen whose taskbar opened it. Start button puts Start's left edge at the Start button, wherever the taskbar alignment puts it, as Windows 10 did. Windows default leaves Start where Windows 11 puts its own. Fixed position uses the two settings below. Default is Start button.
@@ -432,7 +436,7 @@ struct Group {
 // Values of the appearance choices, each indexing its ChoiceSpec's names.
 enum ThemeChoice { kAutomatic, kLight, kDark };
 enum TileStyle { kMetro, kFluent };
-enum Backdrop { kAcrylic, kMica, kFlat };
+enum Backdrop { kAcrylic, kMica, kFlat, kPicture };
 enum FullScreen { kWindowed, kFullScreen };
 enum IconStyle { kColorIcons, kGlassIcons };
 
@@ -459,6 +463,11 @@ struct Layout {
     Choice background;
     Choice fullScreen;
     Choice iconStyle;
+    // The background picture, a full path or http(s) URL (PictureSource), and
+    // the backgroundPicture setting last seen, none for never; see
+    // ReconcileAppearance.
+    std::wstring picture;
+    std::optional<std::wstring> pictureSeen;
     std::vector<Group> groups;
 };
 
@@ -488,6 +497,10 @@ struct Settings {
     std::atomic<int> across;      // a FixedAcross
     std::atomic<int> upDown;      // a FixedUpDown
     std::atomic<int> edgePadding; // DIPs
+    // The backgroundPicture setting as PictureSource normalized it, read
+    // through PictureSetting.
+    std::mutex pictureMutex;
+    std::wstring picture;
 };
 
 // Values of the Start position settings (ApplyPlacement).
@@ -503,8 +516,8 @@ enum TileAnimation { kAnimSlide, kAnimFlip };
 struct ChoiceSpec {
     wchar_t const* key;
     wchar_t const* menu;
-    std::array<wchar_t const*, 3> names;
-    std::array<wchar_t const*, 3> labels;
+    std::array<wchar_t const*, 4> names;
+    std::array<wchar_t const*, 4> labels;
     Choice Layout::*field;
     std::atomic<int> Settings::*setting;
 };
@@ -513,14 +526,17 @@ const ChoiceSpec kChoices[] = {
      {L"Automatic", L"Light", L"Dark"}, &Layout::theme, &Settings::theme},
     {L"tileStyle", L"Tile style", {L"metro", L"fluent", nullptr},
      {L"Metro", L"Fluent", nullptr}, &Layout::tileStyle, &Settings::tileStyle},
-    {L"background", L"Background", {L"acrylic", L"mica", L"flat"},
-     {L"Acrylic", L"Mica", L"Flat color"}, &Layout::background,
+    {L"background", L"Background", {L"acrylic", L"mica", L"flat", L"picture"},
+     {L"Acrylic", L"Mica", L"Flat color", L"Picture"}, &Layout::background,
      &Settings::background},
     {L"fullScreen", L"Full screen", {L"off", L"on", nullptr},
      {L"Off", L"On", nullptr}, &Layout::fullScreen, &Settings::fullScreen},
     {L"iconStyle", L"Icon style", {L"color", L"glass", nullptr},
      {L"Color", L"Glass", nullptr}, &Layout::iconStyle, &Settings::iconStyle},
 };
+// The kChoices entry of the Background row, whose Picture value has a
+// Background picture child row (ShowCustomizeStart).
+constexpr int kBackgroundChoice = 2;
 // The kChoices entries for full screen mode, set only by its Windhawk
 // setting, and for icon style.
 constexpr int kFullScreenChoice = 3;
@@ -649,6 +665,15 @@ wc::SpriteVisual g_backdropSprite{nullptr};
 int g_backdropAsked = -1;
 int g_backdropShown = kAcrylic;
 bool g_backdropTransparency = true;
+// The picture the sprite was last asked to show, "" for none; one that failed
+// to load, shown as acrylic until chosen again or the UI is rebuilt
+// (FailPicture); and the count of picture loads, so a stale one is dropped.
+std::wstring g_backdropPicture;
+std::wstring g_pictureFailed;
+int g_pictureLoads = 0;
+// The tint over the background picture in ApplyTheme's XAML fallback, whose
+// picture is g_root's background (ShowFallbackPicture); null otherwise.
+xc::Grid g_pictureTint{nullptr};
 // Rounded clips of the window frame in Fluent style, on g_root's visual and
 // on g_backdropSprite, resized with g_root; null in Metro style.
 wc::CompositionRoundedRectangleGeometry g_frameClip{nullptr};
@@ -819,6 +844,9 @@ void AddSteamGames(std::vector<AppEntry>& apps,
                    std::set<std::wstring> const* known, HDC dc);
 std::wstring Trim(std::wstring const& s);
 void ApplyPendingFiles();
+void ApplyTheme();
+void ApplyAppearance();
+bool ChooseBackgroundPicture(std::wstring const& text);
 
 
 // FULL SCREEN CHECKER
@@ -1187,6 +1215,15 @@ void SaveLayout() {
                                wj::JsonValue::CreateStringValue(spec.names[c.seen]));
         }
     }
+    if (!g_layout.picture.empty()) {
+        root.SetNamedValue(L"backgroundPicture",
+                           wj::JsonValue::CreateStringValue(g_layout.picture));
+    }
+    if (g_layout.pictureSeen) {
+        root.SetNamedValue(
+            L"backgroundPictureSetting",
+            wj::JsonValue::CreateStringValue(*g_layout.pictureSeen));
+    }
     root.SetNamedValue(L"cells", wj::JsonValue::CreateNumberValue(g_grid.cells));
     wj::JsonArray jgroups;
     for (auto const& g : groups) {
@@ -1350,11 +1387,20 @@ bool ReconcileColumns() {
 }
 
 
+// PICTURE SETTING READER
+// Reads the backgroundPicture setting as LoadSettings normalized it; safe on
+// any thread.
+std::wstring PictureSetting() {
+    std::lock_guard lock(g_settings.pictureMutex);
+    return g_settings.picture;
+}
+
+
 // APPEARANCE RECONCILER
-// Reconciles g_layout's theme, tile style, background, full screen mode and
-// icon style with their Windhawk settings, each of which wins only when it
-// changed since last seen; returns true when any value or last-seen setting
-// changed.
+// Reconciles g_layout's theme, tile style, background, full screen mode, icon
+// style and background picture with their Windhawk settings, each of which
+// wins only when it changed since last seen; returns true when any value or
+// last-seen setting changed.
 // Unlike ReconcileColumns, a never-seen setting wins, since layouts saved
 // before these settings existed hold no menu choice to keep.
 bool ReconcileAppearance() {
@@ -1366,6 +1412,14 @@ bool ReconcileAppearance() {
             c.value = c.seen = setting;
             changed = true;
         }
+    }
+    std::wstring picture = PictureSetting();
+    if (g_layout.pictureSeen != picture) {
+        g_layout.picture = picture;
+        g_layout.pictureSeen = picture;
+        // Setting a picture again chooses it again, so a failed one is retried.
+        g_pictureFailed.clear();
+        changed = true;
     }
     return changed;
 }
@@ -1454,6 +1508,11 @@ bool LoadLayout() {
         c.value = ChoiceIndex(spec, root.GetNamedString(spec.key, L""), 0);
         c.seen = ChoiceIndex(
             spec, root.GetNamedString(std::wstring(spec.key) + L"Setting", L""), -1);
+    }
+    layout.picture = root.GetNamedString(L"backgroundPicture", L"");
+    if (root.HasKey(L"backgroundPictureSetting")) {
+        layout.pictureSeen =
+            std::wstring(root.GetNamedString(L"backgroundPictureSetting", L""));
     }
     // Layouts saved before the tiles per group setting are 6 cells across.
     bool reflow = (int)root.GetNamedNumber(L"cells", 6) != g_grid.cells;
@@ -1588,6 +1647,8 @@ void SeedLayout() {
     seeded.theme = g_layout.theme;
     seeded.tileStyle = g_layout.tileStyle;
     seeded.background = g_layout.background;
+    seeded.picture = g_layout.picture;
+    seeded.pictureSeen = g_layout.pictureSeen;
     seeded.fullScreen = g_layout.fullScreen;
     g_layout = std::move(seeded);
     g_layout.columns = g_layout.columnsSetting = g_settings.columns;
@@ -13866,6 +13927,33 @@ std::wstring LocalPath(std::wstring const& text) {
 }
 
 
+// WEB PICTURE CHECKER
+// Checks whether a background picture is an http(s) URL rather than a path.
+bool IsWebPicture(std::wstring const& picture) {
+    std::wstring head = Lower(picture.substr(0, 8));
+    return head.starts_with(L"http://") || head.starts_with(L"https://");
+}
+
+
+// PICTURE SOURCE NORMALIZER
+// Normalizes typed text into a background picture, an http(s) URL that parses
+// or else a full path (LocalPath), "" when it names neither; touches no disk.
+std::wstring PictureSource(std::wstring const& text) {
+    std::wstring s = Trim(text);
+    if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"') {
+        s = Trim(s.substr(1, s.size() - 2));
+    }
+    if (!IsWebPicture(s)) {
+        return LocalPath(s);
+    }
+    try {
+        return std::wstring(wf::Uri(s).AbsoluteUri());
+    } catch (winrt::hresult_error const&) {
+        return {};
+    }
+}
+
+
 // REPEAT NOTES DROPPER
 // Drops a tile's notes sources that repeat an earlier one, in any case, as an
 // edit can make them.
@@ -16842,6 +16930,7 @@ void DropBackdrop() {
     g_backdropSprite = nullptr;
     g_backdropClip = nullptr;
     g_backdropAsked = -1;
+    g_backdropPicture.clear();
 }
 
 
@@ -16890,21 +16979,253 @@ void LogBackdropContext() {
 }
 
 
+// The tint's opacity over a background picture, in the dark and light themes:
+// a white picture under the dark tint, or a black one under the light, still
+// gives text over 4.5:1 contrast.
+constexpr uint8_t kPictureTintDark = 0xA6;
+constexpr uint8_t kPictureTintLight = 0x99;
+// The most a background picture file may weigh, so a stray huge file cannot
+// fill memory.
+constexpr LONGLONG kPictureMaxBytes = 64LL << 20;
+
+
+// USABLE PICTURE READER
+// Reads the background picture to show, "" when none is set or it failed to
+// load (FailPicture).
+std::wstring UsablePicture() {
+    return g_layout.picture == g_pictureFailed ? L"" : g_layout.picture;
+}
+
+
+// PICTURE FAILURE MARKER
+// Marks `picture` failed for the reason `why`, so Start shows acrylic in its
+// place, unless it is no longer the background picture.
+// The re-theme waits for the dispatcher, as this can run inside ApplyTheme.
+void FailPicture(std::wstring const& picture, std::wstring const& why) {
+    if (picture != g_layout.picture || picture == g_pictureFailed) {
+        return;
+    }
+    g_pictureFailed = picture;
+    Log(L"[backdrop] picture %s %s, showing acrylic", picture.c_str(),
+        why.c_str());
+    if (auto d = g_dispatcher) {
+        d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
+            if (!g_unloading && g_injected) ApplyTheme();
+        });
+    }
+}
+
+
+// PICTURE STREAM READER
+// Reads the picture file at `path` into a stream for LoadedImageSurface, or
+// returns null with the reason in `why`; call it off the UI thread.
+wss::IRandomAccessStream ReadPictureStream(std::wstring const& path,
+                                           std::wstring& why) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE |
+                               FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        why = L"cannot be opened (error " + std::to_wstring(GetLastError()) +
+              L")";
+        return nullptr;
+    }
+    LARGE_INTEGER size{};
+    std::vector<uint8_t> bytes;
+    if (GetFileSizeEx(h, &size) && size.QuadPart > 0 &&
+        size.QuadPart <= kPictureMaxBytes) {
+        bytes.resize((size_t)size.QuadPart);
+        DWORD read = 0;
+        ReadFile(h, bytes.data(), (DWORD)bytes.size(), &read, nullptr);
+        bytes.resize(read);
+    }
+    CloseHandle(h);
+    if (bytes.empty()) {
+        why = L"is empty, unreadable or over 64MB";
+        return nullptr;
+    }
+    try {
+        wss::InMemoryRandomAccessStream stream;
+        wss::DataWriter writer(stream);
+        writer.WriteBytes(bytes);
+        writer.StoreAsync().get();
+        writer.DetachStream();
+        stream.Seek(0);
+        return stream;
+    } catch (winrt::hresult_error const& e) {
+        why = L"cannot be buffered (" + std::to_wstring(e.code().value) + L")";
+        return nullptr;
+    }
+}
+
+
+// PICTURE SIDE MEASURER
+// Measures the longer side of Start's monitor in DIPs, which PictureCap
+// decodes a background picture's shorter side to cover.
+float PictureSide() {
+    HWND wnd = FindStartWindow();
+    MONITORINFO mi{sizeof mi};
+    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
+    float side = 2560;
+    HMONITOR monitor = MonitorFromWindow(wnd, MONITOR_DEFAULTTOPRIMARY);
+    if (GetMonitorInfoW(monitor, &mi)) {
+        LONG px = (std::max)(mi.rcMonitor.right - mi.rcMonitor.left,
+                             mi.rcMonitor.bottom - mi.rcMonitor.top);
+        side = (float)px * 96 / (dpi ? dpi : GetDpiForSystem());
+    }
+    return side;
+}
+
+
+// PICTURE SIZE CAPPER
+// Caps the size the picture in `stream` decodes at, in DIPs, to a square that
+// brings its shorter side to `side` (PictureSide), so UniformToFill never
+// stretches it, portrait or landscape; call it off the UI thread.
+wf::Size PictureCap(wss::IRandomAccessStream const& stream, float side) {
+    float ratio = 1;
+    try {
+        auto decoder = wgi::BitmapDecoder::CreateAsync(stream).get();
+        float w = (float)decoder.PixelWidth(), h = (float)decoder.PixelHeight();
+        if (w > 0 && h > 0) {
+            ratio = (std::max)(w, h) / (std::min)(w, h);
+        }
+    } catch (winrt::hresult_error const&) {
+        // WatchPicture reports a picture that does not decode.
+    }
+    stream.Seek(0);
+    // A square, as EXIF orientation may turn the picture after decoding;
+    // past 3:1 a panorama decodes smaller, as its full height costs too much.
+    side *= (std::min)(ratio, 3.0f);
+    return {side, side};
+}
+
+
+// PICTURE LOAD WATCHER
+// Watches `surface` load `picture`, logging its size, or marking it failed
+// (FailPicture), and returns the surface.
+xm::LoadedImageSurface WatchPicture(xm::LoadedImageSurface const& surface,
+                                    std::wstring const& picture) {
+    surface.LoadCompleted(
+        [picture](xm::LoadedImageSurface const& sender,
+                  xm::LoadedImageSourceLoadCompletedEventArgs const& e) {
+            if (g_unloading) {
+                return;
+            }
+            using Status = xm::LoadedImageSourceLoadStatus;
+            auto status = e.Status();
+            if (status == Status::Success) {
+                auto px = sender.DecodedPhysicalSize();
+                Log(L"[backdrop] picture loaded at %.0fx%.0fpx", px.Width,
+                    px.Height);
+                return;
+            }
+            FailPicture(picture, status == Status::InvalidFormat
+                                     ? L"does not decode"
+                                 : status == Status::NetworkError
+                                     ? L"cannot be downloaded"
+                                     : L"does not load");
+        });
+    return surface;
+}
+
+
+// PICTURE BRUSH MAKER
+// Makes the backdrop sprite's brush for `picture`, filling the sprite cropped
+// and centered as it resizes, and starts loading the picture into it, a web
+// picture capped at twice PictureSide, as its shape is unknown until loaded.
+// A file is read on a thread of its own, as a share that cannot be reached
+// would block the UI thread.
+wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
+                                  std::wstring const& picture) {
+    auto brush = compositor.CreateSurfaceBrush();
+    brush.Stretch(wc::CompositionStretch::UniformToFill);
+    brush.HorizontalAlignmentRatio(0.5f);
+    brush.VerticalAlignmentRatio(0.5f);
+    float side = PictureSide();
+    int load = ++g_pictureLoads;
+    if (IsWebPicture(picture)) {
+        // Caught here, as SwitchBackdrop drops the whole backdrop on a throw.
+        try {
+            brush.Surface(WatchPicture(
+                xm::LoadedImageSurface::StartLoadFromUri(
+                    wf::Uri(picture), {side * 2, side * 2}),
+                picture));
+        } catch (winrt::hresult_error const& e) {
+            FailPicture(picture, L"does not load (" +
+                                     std::to_wstring(e.code().value) + L")");
+        }
+        return brush;
+    }
+    struct Read {
+        wss::IRandomAccessStream stream{nullptr};
+        std::wstring why;
+        wf::Size cap{};
+    };
+    auto read = std::make_shared<Read>();
+    RunInBackground(
+        [picture, read, side] {
+            read->stream = ReadPictureStream(picture, read->why);
+            if (read->stream) {
+                read->cap = PictureCap(read->stream, side);
+            }
+        },
+        [picture, read, load] {
+            // A later load, or another backdrop, has taken the sprite since.
+            if (load != g_pictureLoads || !g_backdropSprite) {
+                return;
+            }
+            auto brush =
+                g_backdropSprite.Brush().try_as<wc::CompositionSurfaceBrush>();
+            if (!brush) {
+                return;
+            }
+            if (!read->stream) {
+                FailPicture(picture, read->why);
+                return;
+            }
+            try {
+                brush.Surface(WatchPicture(
+                    xm::LoadedImageSurface::StartLoadFromStream(read->stream,
+                                                                read->cap),
+                    picture));
+            } catch (winrt::hresult_error const& e) {
+                FailPicture(picture, L"does not load (" +
+                                         std::to_wstring(e.code().value) +
+                                         L")");
+            }
+        });
+    return brush;
+}
+
+
 // BACKDROP SWITCHER
 // Switches the backdrop sprite to show `kind`, returning the Backdrop it
-// shows: acrylic where Windows lacks Mica's blurred wallpaper brush, and Flat
-// color while Transparency effects is off.
+// shows: acrylic where Windows lacks Mica's blurred wallpaper brush or there
+// is no usable picture, and Flat color while Transparency effects is off,
+// which a picture ignores.
 // On failure it drops the composition backdrop (DropBackdrop) and returns
 // what ApplyTheme's XAML fallback shows.
 int SwitchBackdrop(int kind) {
-    bool transparency = IsTransparencyOn();
-    if (kind == g_backdropAsked && transparency == g_backdropTransparency) {
+    std::wstring picture = kind == kPicture ? UsablePicture() : L"";
+    // A picture needs no blur, so Transparency effects never redraws it.
+    bool transparency = !picture.empty() || IsTransparencyOn();
+    if (kind == g_backdropAsked && transparency == g_backdropTransparency &&
+        picture == g_backdropPicture) {
         return g_backdropShown;
     }
     try {
         auto compositor = g_backdropSprite.Compositor();
         wc::CompositionBrush brush{nullptr};
-        int shown = transparency ? kind : kFlat;
+        int shown = kind == kPicture && picture.empty() ? kAcrylic : kind;
+        if (kind == kPicture && picture.empty()) {
+            Log(L"[backdrop] no picture to show, using acrylic");
+        }
+        if (!transparency) {
+            shown = kFlat;
+        }
+        if (shown == kPicture) {
+            brush = PictureBrush(compositor, picture);
+        }
         if (shown == kMica) {
             // Windows 11 only; older builds lack the interface.
             if (auto wallpaper = compositor.try_as<
@@ -16926,11 +17247,13 @@ int SwitchBackdrop(int kind) {
         g_backdropAsked = kind;
         g_backdropTransparency = transparency;
         g_backdropShown = shown;
+        g_backdropPicture = picture;
         Log(L"[backdrop] asked %s, showing %s (%s), transparency effects %s",
             kChoices[2].names[kind], kChoices[2].names[shown],
-            shown == kAcrylic ? L"backdrop brush, blurred and saturated"
-            : shown == kMica  ? L"blurred wallpaper brush"
-                              : L"no brush",
+            shown == kAcrylic   ? L"backdrop brush, blurred and saturated"
+            : shown == kMica    ? L"blurred wallpaper brush"
+            : shown == kPicture ? picture.c_str()
+                                : L"no brush",
             transparency ? L"on" : L"off");
     } catch (winrt::hresult_error const& e) {
         Log(L"[backdrop] switching to %s failed, using XAML acrylic: %08X",
@@ -16950,6 +17273,8 @@ int SwitchBackdrop(int kind) {
 // Start on every launch and drag; the composition brush has no such policy.
 void BuildBackdrop() {
     DropBackdrop();
+    // A new UI tries again a picture that failed, which may have come back.
+    g_pictureFailed.clear();
     LogBackdropContext();
     try {
         int span = (int)g_root.ColumnDefinitions().Size();
@@ -16994,8 +17319,8 @@ void RoundFrame() {
         g_layout.tileStyle.value == kFluent && !IsFullScreen() ? kFrameRadius : 0;
     auto corners = CornerRadiusHelper::FromUniformRadius(radius);
     g_root.CornerRadius(corners);
-    if (g_tintLayer) {
-        g_tintLayer.CornerRadius(corners);
+    for (auto const& tint : {g_tintLayer, g_pictureTint}) {
+        if (tint) tint.CornerRadius(corners);
     }
     if (g_frameStroke) {
         HWND wnd = FindStartWindow();
@@ -17025,10 +17350,64 @@ void RoundFrame() {
 }
 
 
+// FALLBACK PICTURE DROPPER
+// Drops the tint that ShowFallbackPicture laid over g_root's picture.
+void DropFallbackPicture() {
+    uint32_t index = 0;
+    if (g_pictureTint && g_root &&
+        g_root.Children().IndexOf(g_pictureTint, index)) {
+        g_root.Children().RemoveAt(index);
+    }
+    g_pictureTint = nullptr;
+}
+
+
+// FALLBACK PICTURE SHOWER
+// Shows the background picture as XAML when the composition backdrop failed,
+// an ImageBrush on g_root under g_pictureTint, which ApplyTheme colors;
+// returns false when there is no usable picture.
+bool ShowFallbackPicture() {
+    std::wstring picture = UsablePicture();
+    if (picture.empty()) {
+        return false;
+    }
+    try {
+        xm::Imaging::BitmapImage bitmap;
+        bitmap.ImageFailed(
+            [picture](auto&&, ExceptionRoutedEventArgs const& e) {
+                if (!g_unloading) {
+                    FailPicture(picture, L"does not load: " +
+                                             std::wstring(e.ErrorMessage()));
+                }
+            });
+        bitmap.UriSource(
+            wf::Uri(IsWebPicture(picture) ? picture : FileUri(picture)));
+        xm::ImageBrush brush;
+        brush.ImageSource(bitmap);
+        brush.Stretch(xm::Stretch::UniformToFill);
+        g_root.Background(brush);
+    } catch (winrt::hresult_error const& e) {
+        FailPicture(picture,
+                    L"has no URI (" + std::to_wstring(e.code().value) + L")");
+        return false;
+    }
+    if (!g_pictureTint) {
+        g_pictureTint = xc::Grid();
+        xc::Grid::SetColumnSpan(g_pictureTint,
+                                (int)g_root.ColumnDefinitions().Size());
+        // First, so it lies under all of Start's content.
+        g_root.Children().InsertAt(0, g_pictureTint);
+    }
+    Log(L"[backdrop] showing picture %s as XAML", picture.c_str());
+    return true;
+}
+
+
 // THEME APPLIER
 // Applies the theme, background and frame corners to the root: XAML theme,
-// backdrop and its tint, or XAML acrylic when the composition backdrop
-// failed; redraws an open dialog and remakes Reveal's lights to match.
+// backdrop and its tint, or XAML acrylic or a picture when the composition
+// backdrop failed; redraws an open dialog and remakes Reveal's lights to
+// match.
 void ApplyTheme() {
     g_dark = IsDarkMode();
     if (!g_root) {
@@ -17037,6 +17416,13 @@ void ApplyTheme() {
     int asked = g_layout.background.value;
     int shown = g_tintLayer ? SwitchBackdrop(asked)
                             : asked == kFlat ? kFlat : kAcrylic;
+    // Checked after SwitchBackdrop, which drops the composition backdrop when
+    // it fails.
+    if (!g_tintLayer && asked == kPicture && ShowFallbackPicture()) {
+        shown = kPicture;
+    } else {
+        DropFallbackPicture();
+    }
     // Mica's base colours are Windows 11's, the others Windows 10's Start.
     auto tint = shown == kMica
                     ? (g_dark ? wui::ColorHelper::FromArgb(0xFF, 0x20, 0x20, 0x20)
@@ -17050,8 +17436,13 @@ void ApplyTheme() {
             tint.A = g_dark ? 0xCC : 0x80;
         } else if (shown == kAcrylic) {
             tint.A = g_dark ? 0xA6 : 0x99;
+        } else if (shown == kPicture) {
+            tint.A = g_dark ? kPictureTintDark : kPictureTintLight;
         }
         g_tintLayer.Background(xm::SolidColorBrush(tint));
+    } else if (shown == kPicture) {
+        tint.A = g_dark ? kPictureTintDark : kPictureTintLight;
+        g_pictureTint.Background(xm::SolidColorBrush(tint));
     } else if (shown == kFlat) {
         g_root.Background(xm::SolidColorBrush(tint));
     } else {
@@ -17137,6 +17528,49 @@ void ApplyAppearance() {
 }
 
 
+// BACKGROUND PICTURE CHOOSER
+// Chooses `text`, a picture's path or http(s) URL, as the background picture
+// and shows it, turning Background to Picture, or clears it for blank text;
+// returns false, changing nothing, for text naming no picture (PictureSource).
+// Like Customize Start's choices, it holds until the backgroundPicture
+// setting next changes.
+bool ChooseBackgroundPicture(std::wstring const& text) {
+    std::wstring picture = PictureSource(text);
+    bool blank = Trim(text).empty();
+    if (picture.empty() && !blank) {
+        return false;
+    }
+    g_layout.picture = picture;
+    // Chosen again, even the same picture loads afresh.
+    g_pictureFailed.clear();
+    g_backdropAsked = -1;
+    bool switched = !blank && g_layout.background.value != kPicture;
+    if (switched) {
+        g_layout.background.value = kPicture;
+    }
+    Log(L"[backdrop] picture chosen: %s", blank ? L"none" : picture.c_str());
+    if (g_layoutLoaded) {
+        SaveLayout();
+    }
+    // A new picture alone needs only the backdrop; a new Background also
+    // redraws the tiles.
+    if (switched) {
+        ApplyAppearance();
+    } else {
+        ApplyTheme();
+    }
+    return true;
+}
+
+
+// BACKGROUND PICTURE READER
+// Reads the background picture in effect, a full path or http(s) URL, "" for
+// none, for the Customize Start dialog to show.
+std::wstring BackgroundPicture() {
+    return g_layout.picture;
+}
+
+
 // THEME CHANGE HANDLER
 // Re-themes and redraws when Windows' mode, accent or Transparency effects
 // changes; UISettings raises this off the UI thread, so it hops onto Start's
@@ -17191,6 +17625,8 @@ void ShowCustomizeStart() {
     }
     int columns = g_layout.columns;
     int columnsSetting = g_layout.columnsSetting;
+    std::wstring picture = g_layout.picture;
+    auto pictureSeen = g_layout.pictureSeen;
     auto page = std::make_shared<SettingsPage>();
     page->fill = [](xc::StackPanel const& rows) {
         // Makes kChoices[`ci`]'s dropdown, which previews each pick.
@@ -17213,11 +17649,33 @@ void ShowCustomizeStart() {
         SettingsGroup(rows, L"background", L"Background",
                       L"The material behind Start. Mica needs Windows 11, and "
                       L"both it and Acrylic show as flat color while "
-                      L"Transparency effects is off.",
-                      choice(2), [](xc::StackPanel const&) {
-            // TODO: #49 appends its Background picture row here: name this
-            // parameter and append RowCard(..., kRowChild | kRowBelow),
-            // disabled unless Background is Picture.
+                      L"Transparency effects is off. Picture shows the "
+                      L"background picture.",
+                      choice(kBackgroundChoice), [](xc::StackPanel const& kids) {
+            auto box = SettingsTextBox(
+                BackgroundPicture(), L"Picture path or http(s) URL",
+                [](std::wstring const& text) {
+                    // Unchanged text, as on losing focus, does not reload it.
+                    if (PictureSource(text) == g_layout.picture) {
+                        return std::wstring();
+                    }
+                    return ChooseBackgroundPicture(text)
+                               ? std::wstring()
+                               : std::wstring(L"Type the full path or the "
+                                              L"http(s) address of a picture.");
+                },
+                0, false, {kPickPicture});
+            auto row = RowCard(L"Background picture",
+                               L"A picture file or http(s) address that fills "
+                               L"Start, cropped to fit.",
+                               box, kRowChild | kRowBelow);
+            // Usable only while Background is Picture; the dialog redraws on
+            // every appearance change, so this follows it.
+            if (g_layout.background.value != kPicture) {
+                row.Opacity(0.4);
+                row.IsHitTestVisible(false);
+            }
+            kids.Children().Append(row);
         });
         rows.Children().Append(RowCard(
             L"Icon style",
@@ -17236,8 +17694,16 @@ void ShowCustomizeStart() {
     page->ok = [] {
         if (g_layoutLoaded) SaveLayout();
     };
-    page->cancel = [before, columns, columnsSetting] {
+    page->cancel = [before, columns, columnsSetting, picture, pictureSeen] {
         bool appearance = false;
+        // As for the choices, unless the backgroundPicture setting has won.
+        if (g_layout.pictureSeen == pictureSeen &&
+            g_layout.picture != picture) {
+            g_layout.picture = picture;
+            g_pictureFailed.clear();
+            g_backdropAsked = -1;
+            appearance = true;
+        }
         for (int ci = 0; ci < (int)std::size(kChoices); ci++) {
             auto& c = g_layout.*kChoices[ci].field;
             // A setting changed meanwhile has won (ReconcileAppearance), and
@@ -20067,6 +20533,8 @@ void Remove() {
     g_blurHost = nullptr;
     g_backdropSprite = nullptr;
     g_backdropAsked = -1;
+    g_backdropPicture.clear();
+    g_pictureTint = nullptr;
     g_frameClip = nullptr;
     g_backdropClip = nullptr;
     g_appList = nullptr;
@@ -20206,6 +20674,16 @@ void LoadSettings() {
         option(L"liveTileAnimation", {L"slide", L"flip"});
     // 0 is both the default and what a missing value reads.
     g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
+    PCWSTR picture = Wh_GetStringSetting(L"backgroundPicture");
+    std::wstring source = PictureSource(picture);
+    if (source.empty() && !Trim(picture).empty()) {
+        Log(L"[settings] background picture %s names no picture", picture);
+    }
+    Wh_FreeStringSetting(picture);
+    {
+        std::lock_guard lock(g_settings.pictureMutex);
+        g_settings.picture = source;
+    }
     Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
         L"%ds by %s, %d toasts, theme %s, tiles %s, background %s, %d "
         L"cells a group, %dpx tiles %dpx apart, columns %dpx apart, groups "
@@ -20221,12 +20699,13 @@ void LoadSettings() {
         g_settings.tileGap.load(), g_settings.columnGap.load(),
         g_settings.groupGap.load());
     Log(L"[settings] position %d (across %d, up and down %d), edge padding %dpx, "
-        L"full screen %s at %d%%, icon style %s",
+        L"full screen %s at %d%%, icon style %s, background picture %s",
         g_settings.position.load(), g_settings.across.load(),
         g_settings.upDown.load(), g_settings.edgePadding.load(),
         kChoices[kFullScreenChoice].names[g_settings.fullScreen.load()],
         g_settings.fullScreenScale.load(),
-        kChoices[kIconStyleChoice].names[g_settings.iconStyle.load()]);
+        kChoices[kIconStyleChoice].names[g_settings.iconStyle.load()],
+        source.empty() ? L"none" : source.c_str());
 }
 
 

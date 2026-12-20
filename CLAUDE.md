@@ -57,13 +57,14 @@ UI also changes can disagree with it. A choice made there, now in the
 Customize Start dialog (`ShowCustomizeStart`), is saved in layout.json with
 the setting value last seen, and wins until the setting next changes.
 `ReconcileColumns` applies this to the group column count, and
-`ReconcileAppearance` to the theme, tile style, background, full screen
-mode and icon style, which, having no older menu choice to keep, take the
-setting the first time they see it; give any new one the same rule. `ReconcileAllApps` keeps
-the hamburger button in step with Windows' own All apps option, which the
-button also writes, by the `ReconcileColumns` rule: a layout saved before
-the mod followed that option keeps its choice and writes it to Windows, and
-Windows' value wins on first sight only when there is no layout yet.
+`ReconcileAppearance` to the theme, tile style, background, background
+picture, full screen mode and icon style, which, having no older menu
+choice to keep, take the setting the first time they see it; give any new
+one the same rule. `ReconcileAllApps` keeps the hamburger button in step
+with Windows' own All apps option, which the button also writes, by the
+`ReconcileColumns` rule: a layout saved before the mod followed that option
+keeps its choice and writes it to Windows, and Windows' value wins on first
+sight only when there is no layout yet.
 
 ## Design rules
 
@@ -209,7 +210,7 @@ update breaks something.
   is Steam's English feed. Tools are told from games by a fixed list of
   appids and the word Redistributable, not by Steam's own app type.
 - The Windhawk settings page can show a column count, theme, tile style,
-  background or icon style that a Customize Start choice has since
-  overridden (see "Settings that Start also changes"). Setting it
-  back to the value it shows changes nothing; pick a different value, or use
+  background, background picture or icon style that a Customize Start
+  choice has since overridden (see "Settings that Start also changes").
+  Setting it back to the value it shows changes nothing; pick a different value, or use
   Customize Start.
