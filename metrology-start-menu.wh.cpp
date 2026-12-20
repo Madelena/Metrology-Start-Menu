@@ -1359,6 +1359,14 @@ wchar_t const* ReadCloak() {
 }
 
 
+// START SHOWN TESTER
+// Tests whether Start is on screen, its CoreWindow visible and not cloaked;
+// call on the UI thread.
+bool IsStartShown() {
+    return Window::Current().Visible() && wcscmp(ReadCloak(), L"clear") == 0;
+}
+
+
 // WINDOWS KEY PRESSER
 // Presses and releases the Windows key for the user, which toggles Start, and
 // starts DetectOpening's 1s window in which only a reopened Start is opening.
@@ -1979,6 +1987,8 @@ constexpr ULONGLONG kAppsMaxWaitMs = 10000;
 constexpr ULONGLONG kAppsRecheckMs = 5000;
 
 std::atomic<int> g_appsAsked{0};
+// Set when Start hides, for the worker to pick the sections (RunWorker).
+std::atomic<bool> g_sectionsAsked{false};
 // Wakes the worker's wait early (Wh_ModInit); auto-reset.
 HANDLE g_workerWake = nullptr;
 // Package families updated since the last refresh, whose icons it reads again.
@@ -2001,6 +2011,20 @@ void RequestAppsRefresh(int ask) {
         return;
     }
     g_appsAsked |= ask;
+    if (g_workerWake) {
+        SetEvent(g_workerWake);
+    }
+}
+
+
+// SECTIONS PICK REQUESTER
+// Requests a new Recently added and Most used pick from the worker, which
+// makes it kSectionsDelayMs later; safe on any thread.
+void RequestSectionsPick() {
+    if (g_unloading) {
+        return;
+    }
+    g_sectionsAsked = true;
     if (g_workerWake) {
         SetEvent(g_workerWake);
     }
@@ -2241,14 +2265,10 @@ std::wstring ReadUserSid() {
 
 
 // ACCOUNT NAME READER
-// Reads the account's display name: the directory's for a domain account,
-// else the local account's full name, else the user name.
+// Reads the local account's full name, else the user name, without asking a
+// domain controller.
 std::wstring ReadUserName() {
     wchar_t name[256];
-    ULONG n = ARRAYSIZE(name);
-    if (GetUserNameExW(NameDisplay, name, &n) && name[0]) {
-        return name;
-    }
     DWORD m = ARRAYSIZE(name);
     if (!GetUserNameW(name, &m)) {
         return L"";
@@ -2263,6 +2283,20 @@ std::wstring ReadUserName() {
         NetApiBufferFree(info);
     }
     return user;
+}
+
+
+// DISPLAY NAME READER
+// Reads a domain account's display name from the directory, "" for none; it
+// can block while no domain controller answers, so the worker reads it only
+// once the UI is in.
+std::wstring ReadDisplayName() {
+    wchar_t name[256];
+    ULONG n = ARRAYSIZE(name);
+    if (GetUserNameExW(NameDisplay, name, &n) && name[0]) {
+        return name;
+    }
+    return L"";
 }
 
 
@@ -2287,9 +2321,10 @@ std::wstring FindAccountPicture(std::wstring const& sid) {
 
 
 // START SETTINGS READER
-// Reads Windows' Start settings, a missing value at Windows' default: no
-// folders, every switch on and the account shown; runs on the worker.
-StartSettings ReadStartSettings() {
+// Reads Windows' Start settings, with `userName` as the account name and a
+// missing value at Windows' default: no folders, every switch on and the
+// account shown; runs on the worker.
+StartSettings ReadStartSettings(std::wstring const& userName) {
     StartSettings s;
     BYTE places[16 * 32];
     DWORD size = sizeof(places);
@@ -2312,11 +2347,9 @@ StartSettings ReadStartSettings() {
                  ReadDword(HKEY_CURRENT_USER, kAdvancedKey, L"Start_TrackProgs", 1);
     s.allApps = ReadDword(HKEY_CURRENT_USER, kStartKey, L"ShowAllAppsSection", 1);
     s.showUser = !ReadDword(HKEY_CURRENT_USER, kStartKey, L"HideUserInformation", 0);
-    // Read once, as Windows shows a new name only after signing in again.
     static std::wstring const sid = ReadUserSid();
-    static std::wstring const name = ReadUserName();
     s.picture = sid.empty() ? L"" : FindAccountPicture(sid);
-    s.userName = name;
+    s.userName = userName;
     return s;
 }
 
@@ -2368,10 +2401,12 @@ void UnwatchStartSettings(StartWatch& w) {
 
 
 // START SETTINGS PUBLISHER
-// Reads the Start settings and publishes them for ApplyPendingStart when they
-// differ from `last`, the read published before; returns true when it did.
-bool PublishStartSettings(std::optional<StartSettings>& last) {
-    StartSettings now = ReadStartSettings();
+// Reads the Start settings, with `userName` as the account name, and
+// publishes them for ApplyPendingStart when they differ from `last`, the read
+// published before; returns true when it did.
+bool PublishStartSettings(std::optional<StartSettings>& last,
+                          std::wstring const& userName) {
+    StartSettings now = ReadStartSettings(userName);
     if (last && *last == now) {
         return false;
     }
@@ -3193,6 +3228,9 @@ constexpr size_t kMostUsedMax = 6;
 constexpr uint64_t kRecentlyAddedDays = 7;
 constexpr uint64_t kMostUsedDays = 30;
 constexpr uint64_t kTicksPerDay = 864000000000ULL;  // FILETIME's 100ns ticks
+// How long after Start hides the sections are picked, so the launch that hid
+// it has reached UserAssist.
+constexpr ULONGLONG kSectionsDelayMs = 2000;
 // Windows' UserAssist record of launched programs and apps, whose value
 // names are AppsFolder ids in ROT13 and whose data holds a launch count at
 // byte 4 and the last launch's FILETIME at byte 60.
@@ -10751,7 +10789,8 @@ winrt::event_token g_visibilityToken{};
 
 // HIDDEN MARKER
 // Marks Start as hidden by `signal`, so its next activation is an opening,
-// dims the Reveal lights so it opens dark, and asks for the Start buttons.
+// dims the Reveal lights so it opens dark, and asks for the Start buttons and
+// a new Recently added and Most used pick.
 void MarkHidden(wchar_t const* signal) {
     g_hiddenBy = signal;
     g_hiddenAt = GetTickCount64();
@@ -10761,6 +10800,9 @@ void MarkHidden(wchar_t const* signal) {
     // Taskbar buttons come and go while Start is hidden, moving a centered
     // taskbar's Start button.
     RequestButtonRead();
+    // Picked while Start is out of sight, so the list never rebuilds under
+    // the pointer, and after the launch that closed it.
+    RequestSectionsPick();
 }
 
 
@@ -12422,10 +12464,18 @@ void ApplyPendingStart() {
 
 // SECTIONS APPLIER
 // Applies the Recently added and Most used pick the worker made last,
-// redrawing the app list; during a drag it leaves it pending, as the redraw
-// would end a drag from the list.
+// redrawing the app list, once Start is hidden and no drag is running.
 void ApplyPendingSections() {
-    if (g_dragActive) {
+    // Left pending, as the redraw would end a drag from the list, or replace
+    // every row, the one under the pointer too, while Start shows.
+    bool shown = g_injected && IsStartShown();
+    if (g_dragActive || shown) {
+        static bool logged = false;
+        std::lock_guard lock(g_startMutex);
+        if (g_pendingSections && !logged) {
+            Log(L"[sections] pick waits for Start to hide or a drag to end");
+        }
+        logged = g_pendingSections.has_value();
         return;
     }
     std::optional<AppSections> next;
@@ -12437,6 +12487,8 @@ void ApplyPendingSections() {
         return;
     }
     g_sections = std::move(*next);
+    Log(L"[sections] list redrawn with %zu recently added, %zu most used",
+        g_sections.recent.size(), g_sections.frequent.size());
     RenderAppList();
 }
 
@@ -12943,7 +12995,9 @@ void ApplySettings() {
 // fetches due feeds, reads notifications when notificationPollSeconds has
 // passed and re-injects in case Start rebuilt, refreshes the app list once a
 // burst of changes WatchApps or RequestAppsRefresh reported is over, and
-// reads the Start settings when WatchStartSettings' keys change or Start opens.
+// reads the Start settings when WatchStartSettings' keys change or Start
+// opens, and picks the app list's sections when those or the list change or
+// Start hides.
 void RunWorker() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
@@ -12966,12 +13020,18 @@ void RunWorker() {
     // The Start settings read published last, and whether to read them again.
     std::optional<StartSettings> lastStart;
     bool startDue = true;
+    // The account name, first the local one, then once a pass has reached
+    // Start's window, the directory's (ReadDisplayName).
+    std::wstring userName = ReadUserName();
+    bool displayNameDue = true, reachedStart = false;
     // When each listed app was first installed, read again after the list
     // changes; the sections picked last; and whether to pick them again.
     std::map<std::wstring, uint64_t> installed;
     bool installedDue = true;
     std::optional<AppSections> lastSections;
     bool sectionsDue = true;
+    // When to pick the sections once Start has hidden, 0 for never.
+    ULONGLONG sectionsAt = 0;
     LiveSnapshot lastLive;
     std::string lastSignature;
     ULONGLONG lastPoll = 0, lastPass = 0;
@@ -12987,13 +13047,29 @@ void RunWorker() {
             askedLast = now;
             // Start opening reads the Start settings too, in case a watch failed.
             startDue |= (ask & kAskOpen) != 0;
-            // A launch from the last opening changes Most used.
-            sectionsDue |= (ask & kAskOpen) != 0;
+        }
+        // Launches from the last opening change Most used.
+        if (g_sectionsAsked.exchange(false)) {
+            sectionsAt = now + kSectionsDelayMs;
+        }
+        if (sectionsAt && now >= sectionsAt) {
+            sectionsAt = 0;
+            sectionsDue = true;
+        }
+        if (displayNameDue && reachedStart) {
+            displayNameDue = false;
+            std::wstring display = ReadDisplayName();
+            Log(L"[start] directory display name: %s",
+                display.empty() ? L"none" : display.c_str());
+            if (!display.empty() && display != userName) {
+                userName = std::move(display);
+                startDue = true;
+            }
         }
         bool startPublished = false;
         if (startDue) {
             startDue = false;
-            startPublished = PublishStartSettings(lastStart);
+            startPublished = PublishStartSettings(lastStart, userName);
             sectionsDue |= startPublished;
         }
         if (recheckAt && now >= recheckAt) {
@@ -13040,6 +13116,7 @@ void RunWorker() {
             }
             if (HWND wnd = FindStartWindow()) {
                 RunFromWindowThread(wnd, Inject);
+                reachedStart = true;
             }
         }
         // After the pass, so a new list shows before its install times are read.
@@ -13065,6 +13142,8 @@ void RunWorker() {
         ULONGLONG timeout = 2000 - std::min<ULONGLONG>(2000, t - lastPass);
         if (asked) timeout = std::min<ULONGLONG>(timeout, 250);
         if (recheckAt) timeout = std::min<ULONGLONG>(timeout, recheckAt > t ? recheckAt - t : 0);
+        if (sectionsAt) timeout = std::min<ULONGLONG>(timeout, sectionsAt > t ? sectionsAt - t : 0);
+        if (displayNameDue && reachedStart) timeout = 0;
         // Pumps messages too, so COM can call into this apartment while it waits.
         DWORD r = MsgWaitForMultipleObjects((DWORD)waits.size(), waits.data(), FALSE,
                                             (DWORD)timeout, QS_ALLINPUT);
