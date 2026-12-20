@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.14.1
+// @version         0.14.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -362,10 +362,15 @@ struct TileNote {
 
 // Values of Tile::galleryOrder, indexing the names layout.json and the Order
 // submenu use for them.
-enum GalleryOrder { kOrderName, kOrderDate, kOrderShuffle };
-constexpr wchar_t const* kGalleryOrderKeys[] = {L"name", L"date", L"shuffle"};
-constexpr wchar_t const* kGalleryOrderNames[] = {L"By name", L"By date",
-                                                 L"Shuffled"};
+// "date" is the date modified, kept from before By date created existed.
+enum GalleryOrder { kOrderName, kOrderDate, kOrderShuffle, kOrderCreated };
+constexpr wchar_t const* kGalleryOrderKeys[] = {L"name", L"date", L"shuffle",
+                                                L"created"};
+constexpr wchar_t const* kGalleryOrderNames[] = {
+    L"By name", L"By date modified", L"Shuffled", L"By date created"};
+// The Order submenu's order of them.
+constexpr int kGalleryOrderMenu[] = {kOrderName, kOrderDate, kOrderCreated,
+                                     kOrderShuffle};
 // What a gallery tile's id holds before its folder's path.
 constexpr std::wstring_view kGalleryPrefix = L"gallery:";
 
@@ -689,6 +694,9 @@ struct DialogSpec {
     std::vector<std::pair<std::wstring, std::wstring>> choices;
     std::vector<int> picks;  // PickKinds of Browse buttons under the text box
     std::wstring hint;       // a line under those buttons
+    // A checkbox under them, with its label, none when empty, and its state.
+    std::wstring checkLabel;
+    bool checked = false;
     bool closed = false;    // submitted, reset or cancelled
     bool picking = false;   // a file picker is open for it
 };
@@ -7167,6 +7175,7 @@ struct FoundFile {
     uint64_t time = 0;  // last written, in FILETIME units
     uint64_t size = 0;
     DWORD attrs = 0;
+    uint64_t created = 0;  // in FILETIME units
 };
 
 // Pictures a gallery cycles at most, to bound memory, and the types it takes.
@@ -7291,7 +7300,7 @@ bool ListFolder(std::wstring const& folder, wchar_t const* const (&exts)[N],
         files.push_back({base + fd.cFileName, fd.cFileName,
                          Ticks(fd.ftLastWriteTime),
                          ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow,
-                         attrs});
+                         attrs, Ticks(fd.ftCreationTime)});
     } while (!g_unloading && FindNextFileW(h, &fd));
     FindClose(h);
     for (auto const& sub : subfolders) {
@@ -7380,6 +7389,11 @@ std::optional<Gallery> ReadGallery(FileSource const& s, FileState& st, HDC dc) {
         std::stable_sort(files.begin(), files.end(),
                          [](auto const& a, auto const& b) {
             return a.time > b.time;
+        });
+    } else if (s.order == kOrderCreated) {
+        std::stable_sort(files.begin(), files.end(),
+                         [](auto const& a, auto const& b) {
+            return a.created > b.created;
         });
     } else {
         // Explorer's order, so "2.jpg" comes before "10.jpg", by path so a
@@ -7763,7 +7777,7 @@ std::optional<NoteSet> ReadNotes(std::wstring const& path, bool deep,
             files.push_back({path, PathFindFileNameW(path.c_str()),
                              Ticks(a.ftLastWriteTime),
                              ((uint64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow,
-                             a.dwFileAttributes});
+                             a.dwFileAttributes, Ticks(a.ftCreationTime)});
         }
     }
     std::wstring listing = SignListing(files, found);
@@ -8727,20 +8741,31 @@ xc::Image AddShadow(xc::Grid const& host, ShadowSpec const& spec) {
 }
 
 
-// TILE ELEVATION ADDER
-// Adds a Fluent tile's elevation, as Windows 11 draws a card: a soft drop
-// shadow beneath its faces and a faint 1px stroke above them.
-// AttachLiveFaces rounds the faces instead of the tile, which the shadow
-// reaches past.
-void AddElevation(xc::Grid const& tile) {
-    AddShadow(tile, kTileShadow);
+// ELEVATION STROKE MAKER
+// Makes a Fluent tile's faint 1px stroke, drawn above its faces.
+xc::Border ElevationStroke() {
     xc::Border stroke;
     stroke.BorderThickness(ThicknessHelper::FromUniformLength(1));
     stroke.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
     stroke.BorderBrush(g_dark ? Brush(0x17, 0xFF, 0xFF, 0xFF)
                               : Brush(0x12, 0x00, 0x00, 0x00));
     stroke.IsHitTestVisible(false);
-    tile.Children().Append(stroke);
+    return stroke;
+}
+
+
+// TILE ELEVATION ADDER
+// Adds a Fluent tile's elevation, as Windows 11 draws a card: a soft drop
+// shadow beneath its faces and, with `stroke`, the stroke above them
+// (ElevationStroke); returns the shadow.
+// AttachLiveFaces rounds the faces instead of the tile, which the shadow
+// reaches past.
+xc::Image AddElevation(xc::Grid const& tile, bool stroke = true) {
+    auto shadow = AddShadow(tile, kTileShadow);
+    if (stroke) {
+        tile.Children().Append(ElevationStroke());
+    }
+    return shadow;
 }
 
 
@@ -11396,6 +11421,7 @@ struct FlipState {
     wc::CompositionScopedBatch turnBatch{nullptr};  // the last 3D flip's
     winrt::event_token turned{};  // turnBatch's Completed handler
     bool turning = false;         // turnBatch has not completed yet
+    wc::Visual shadow{nullptr};   // a Fluent tile's, faded by a 3D flip
 };
 
 LiveSnapshot g_live;
@@ -11431,6 +11457,10 @@ void StopTurn(FlipState& flip) {
         flip.turnBatch = nullptr;
     }
     flip.turning = false;
+    if (flip.shadow) {
+        flip.shadow.StopAnimation(L"Opacity");
+        flip.shadow.Opacity(1);
+    }
     for (auto const& visual : flip.visuals) {
         // A stopped animation leaves its last value behind, not the base one.
         visual.StopAnimation(L"RotationAngleInDegrees");
@@ -12844,6 +12874,15 @@ void TurnFaces(std::shared_ptr<FlipState> const& flip, int prev) {
         compositor.CreateScopedBatch(wc::CompositionBatchTypes::Animation);
     old.StartAnimation(L"RotationAngleInDegrees", away);
     now.StartAnimation(L"RotationAngleInDegrees", in);
+    if (flip->shadow) {
+        // The shadow goes as the card turns edge-on and returns as it lands.
+        auto fade = compositor.CreateScalarKeyFrameAnimation();
+        fade.InsertKeyFrame(0, 1);
+        fade.InsertKeyFrame(0.5f, 0, easeIn);
+        fade.InsertKeyFrame(1, 1, easeOut);
+        fade.Duration(std::chrono::milliseconds(700));
+        flip->shadow.StartAnimation(L"Opacity", fade);
+    }
     batch.End();
     std::weak_ptr<FlipState> weak = flip;
     flip->turned = batch.Completed([weak, prev](auto&&, auto&&) {
@@ -13064,6 +13103,23 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         depth.m34 = -1.0f / (3 * (float)h);
         // The faces' parent: the host, or for a 3D flip a stage inside it.
         xc::Panel parent = host;
+        if (flip->turn) {
+            // Each face turns in a card holding the tile's fill and, in
+            // Fluent, its stroke, so nothing flat is left behind; the tile
+            // keeps a clear fill for hit-testing.
+            auto fill = tileRoot.Background();
+            tileRoot.Background(Brush(0, 0, 0, 0));
+            bool fluent = g_layout.tileStyle.value == kFluent;
+            for (auto& face : faces) {
+                xc::Grid card;
+                card.Background(fill);
+                // MatchBadge reads the theme of the face shown, now the card.
+                card.RequestedTheme(face.RequestedTheme());
+                card.Children().Append(face);
+                if (fluent) card.Children().Append(ElevationStroke());
+                face = card;
+            }
+        }
         try {
             if (flip->turn) {
                 // Perspective on an unclipped parent, not on each face, whose
@@ -13089,22 +13145,6 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
             StopTurn(*flip);
             flip->visuals.clear();
             flip->turn = false;
-        }
-        if (flip->turn) {
-            // Each face carries the tile's fill, so the whole tile turns over
-            // with no flat card left behind; the tile keeps a clear fill for
-            // hit-testing.
-            auto fill = tileRoot.Background();
-            tileRoot.Background(Brush(0, 0, 0, 0));
-            for (auto const& face : faces) {
-                if (auto panel = face.try_as<xc::Panel>();
-                    panel && !panel.Background()) {
-                    panel.Background(fill);
-                } else if (auto border = face.try_as<xc::Border>();
-                           border && !border.Background()) {
-                    border.Background(fill);
-                }
-            }
         }
         for (size_t i = 0; i < faces.size(); i++) {
             if (!flip->turn) {
@@ -14020,12 +14060,15 @@ void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
 
 // PATH DIALOG SHOWER
 // Shows a dialog asking for a gallery's folder or, when `notes`, a Markdown
-// file or folder, with Browse buttons, that hands the full path to `apply`
-// (LocalPath) and refuses blank or relative text.
+// file or folder, with Browse buttons and an Include subfolders box checked
+// when `deep`, that hands the full path (LocalPath) and the box to `apply`,
+// refusing blank or relative text.
 void ShowPathDialog(wchar_t const* title, std::wstring const& path,
-                    wchar_t const* action, bool notes,
-                    std::function<void(std::wstring const&)> apply) {
+                    bool deep, wchar_t const* action, bool notes,
+                    std::function<void(std::wstring const&, bool)> apply) {
     auto spec = std::make_shared<DialogSpec>();
+    spec->checkLabel = L"Include subfolders";
+    spec->checked = deep;
     spec->title = title;
     spec->placeholder =
         notes ? L"Markdown file or folder path" : L"Folder path";
@@ -14037,17 +14080,18 @@ void ShowPathDialog(wchar_t const* title, std::wstring const& path,
                      L" most recently changed notes.";
     } else {
         spec->picks = {kPickFolder};
-        spec->hint =
-            L"Pictures in the folder show, not those in its subfolders.";
     }
-    spec->submit = [apply, notes](std::wstring const& text) {
+    // Weak, as the spec holds this function.
+    std::weak_ptr<DialogSpec> weak = spec;
+    spec->submit = [apply, notes, weak](std::wstring const& text) {
         std::wstring full = LocalPath(text);
         if (full.empty()) {
             return std::wstring(
                 notes ? L"Type the full path of a Markdown file or a folder."
                       : L"Type the full path of a folder.");
         }
-        apply(full);
+        auto spec = weak.lock();
+        apply(full, spec && spec->checked);
         return std::wstring();
     };
     ShowDialog(spec);
@@ -14232,12 +14276,17 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
             });
             notes.Items().Append(deep);
         }
-        notes.Items().Append(MenuItem(L"Edit notes...", [gi, ti, id, path] {
-            ShowPathDialog(L"Edit notes", path, L"Save", true,
-                           [gi, ti, id, path](std::wstring const& changed) {
+        bool deep = n.subfolders;
+        notes.Items().Append(MenuItem(L"Edit notes...", [gi, ti, id, path,
+                                                         deep] {
+            ShowPathDialog(L"Edit notes", path, deep, L"Save", true,
+                           [gi, ti, id, path](std::wstring const& changed,
+                                              bool sub) {
                 EditTile(gi, ti, id, [&](Tile& t) {
                     for (auto& x : t.notes) {
-                        if (x.path == path) x.path = changed;
+                        if (x.path != path) continue;
+                        x.path = changed;
+                        x.subfolders = sub;
                     }
                     DropRepeatNotes(t);
                 });
@@ -14278,8 +14327,8 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
         ShowFeedDialog(L"Add calendar", L"", L"Add calendar", add, true);
     }, L"\uE787"));
     sub.Items().Append(MenuItem(L"Add notes...", [gi, ti, id] {
-        ShowPathDialog(L"Add notes", L"", L"Add notes", true,
-                       [gi, ti, id](std::wstring const& path) {
+        ShowPathDialog(L"Add notes", L"", false, L"Add notes", true,
+                       [gi, ti, id](std::wstring const& path, bool sub) {
             EditTile(gi, ti, id, [&](Tile& t) {
                 // Notes the tile has already are switched on instead.
                 auto it = std::find_if(t.notes.begin(), t.notes.end(),
@@ -14288,8 +14337,9 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
                 });
                 if (it != t.notes.end()) {
                     it->on = true;
+                    it->subfolders = sub;
                 } else {
-                    t.notes.push_back({path, true});
+                    t.notes.push_back({path, true, sub});
                 }
             });
         });
@@ -14303,18 +14353,21 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
 void AddGalleryItems(xc::MenuFlyout const& menu, int gi, int ti,
                      Tile const& tile) {
     std::wstring id = tile.id;
-    menu.Items().Append(MenuItem(L"Change folder...", [gi, ti, id] {
-        ShowPathDialog(L"Change folder", GalleryFolder(id), L"Save", false,
-                       [gi, ti, id](std::wstring const& folder) {
+    bool deep = tile.gallerySubfolders;
+    menu.Items().Append(MenuItem(L"Change folder...", [gi, ti, id, deep] {
+        ShowPathDialog(L"Change folder", GalleryFolder(id), deep, L"Save",
+                       false,
+                       [gi, ti, id](std::wstring const& folder, bool sub) {
             EditTile(gi, ti, id, [&](Tile& t) {
                 t.id = std::wstring(kGalleryPrefix) + folder;
+                t.gallerySubfolders = sub;
             });
         });
     }, L"\uE838"));
     xc::MenuFlyoutSubItem order;
     order.Text(L"Order");
     order.Icon(Glyph(L"\uE8CB"));
-    for (int v = 0; v < (int)std::size(kGalleryOrderNames); v++) {
+    for (int v : kGalleryOrderMenu) {
         xc::ToggleMenuFlyoutItem item;
         item.Text(kGalleryOrderNames[v]);
         item.IsChecked(tile.galleryOrder == v);
@@ -14324,15 +14377,15 @@ void AddGalleryItems(xc::MenuFlyout const& menu, int gi, int ti,
         order.Items().Append(item);
     }
     menu.Items().Append(order);
-    xc::ToggleMenuFlyoutItem deep;
-    deep.Text(L"Include subfolders");
-    deep.IsChecked(tile.gallerySubfolders);
-    deep.Click([gi, ti, id](auto&&, auto&&) {
+    xc::ToggleMenuFlyoutItem subfolders;
+    subfolders.Text(L"Include subfolders");
+    subfolders.IsChecked(tile.gallerySubfolders);
+    subfolders.Click([gi, ti, id](auto&&, auto&&) {
         EditTile(gi, ti, id, [](Tile& t) {
             t.gallerySubfolders = !t.gallerySubfolders;
         });
     });
-    menu.Items().Append(deep);
+    menu.Items().Append(subfolders);
 }
 
 
@@ -14421,7 +14474,13 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
                             : iconFace;
     auto flip = AttachLiveFaces(t, tile, chrome, staticFace);
     if (fluent) {
-        AddElevation(t);
+        // A 3D flip's cards carry the stroke, and its turn fades the shadow.
+        bool turns = flip && flip->turn;
+        auto shadow = AddElevation(t, !turns);
+        if (turns) {
+            flip->shadow =
+                Hosting::ElementCompositionPreview::GetElementVisual(shadow);
+        }
     }
     AddReveal(t, revealFrame, tile);
     xc::ToolTipService::SetToolTip(t, winrt::box_value(name));
@@ -15263,10 +15322,11 @@ UIElement BuildTileArea() {
             });
         }));
         menu.Items().Append(MenuItem(L"Add gallery tile...", [] {
-            ShowPathDialog(L"Add gallery tile", L"", L"Add tile", false,
-                           [](std::wstring const& folder) {
-                AppendTile(FirstGroupTiles(),
-                           NewTile(std::wstring(kGalleryPrefix) + folder, 2));
+            ShowPathDialog(L"Add gallery tile", L"", false, L"Add tile", false,
+                           [](std::wstring const& folder, bool sub) {
+                Tile tile = NewTile(std::wstring(kGalleryPrefix) + folder, 2);
+                tile.gallerySubfolders = sub;
+                AppendTile(FirstGroupTiles(), tile);
                 Commit();
             });
         }));
@@ -15926,6 +15986,18 @@ xc::StackPanel BuildBrowseRow(DialogSpec const& spec) {
         row.Children().Append(button);
     }
     stack.Children().Append(row);
+    if (!spec.checkLabel.empty()) {
+        xc::CheckBox check;
+        check.Content(winrt::box_value(spec.checkLabel));
+        check.IsChecked(spec.checked);
+        check.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
+        // Kept on the spec, so a redraw (RedrawDialog) keeps it.
+        check.Click([](wf::IInspectable const& sender, auto&&) {
+            auto on = sender.as<xc::CheckBox>().IsChecked();
+            if (auto spec = g_dialogSpec) spec->checked = on && on.Value();
+        });
+        stack.Children().Append(check);
+    }
     if (!spec.hint.empty()) {
         xc::TextBlock hint;
         hint.Text(spec.hint);
