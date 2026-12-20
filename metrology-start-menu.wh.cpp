@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.15
+// @version         0.10.16
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -1512,7 +1512,6 @@ struct AppActions {
     bool uninstall = false;
     bool app = false;            // an app the taskbar could pin (AddTaskbarItem)
     bool taskbarPinned = false;  // the shell offers to unpin it from the taskbar
-    std::wstring familyName;   // packaged only
 };
 
 // ReadAppActions' answers per AppsFolder id, kept because building an app's
@@ -1598,9 +1597,6 @@ AppActions ReadAppActions(std::wstring const& id) {
     }
     AppActions a;
     a.packaged = id.find(L'!') != std::wstring::npos;
-    if (a.packaged) {
-        a.familyName = id.substr(0, id.find(L'!'));
-    }
     // Not cached: a failed parse may be transient, and caching it would hide
     // the items for the rest of the session.
     auto item = ParseAppItem(id);
@@ -7166,13 +7162,6 @@ void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
         more.Items().Append(MenuItem(L"Open file location", [id] {
             InvokeAppVerb(id, "OpenFileLocation");
         }, L"\uE838"));
-    }
-    if (a.packaged) {
-        std::wstring uri = L"ms-settings:appsfeatures-app?" + a.familyName;
-        more.Items().Append(MenuItem(L"App settings", [uri] {
-            AllowSetForegroundWindow(ASFW_ANY);
-            Launch(uri);
-        }, L"\uE713"));
     }
     if (more.Items().Size() > 0) {
         menu.Items().Append(more);
