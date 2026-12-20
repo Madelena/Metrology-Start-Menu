@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.13.0
+// @version         0.13.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -8712,10 +8712,11 @@ UIElement BuildAppRow(AppEntry const& app) {
     row.ColumnDefinitions().Append(c0);
     row.ColumnDefinitions().Append(xc::ColumnDefinition());
 
-    bool glass = g_settings.glassIcons;
-    auto img = AppImage(app.id, glass ? 24 : 28, false, true);
+    // Metro only: a Fluent list keeps bare glass icons.
+    bool plated = g_settings.glassIcons && g_layout.tileStyle.value == kMetro;
+    auto img = AppImage(app.id, plated ? 24 : 28, false, true);
     FrameworkElement icon = img;
-    if (glass) {
+    if (plated) {
         // On the Metro fill, as Windows 10's list drew app icons, since white
         // icons would vanish on the light theme's list.
         if (!g_plateBrush) g_plateBrush = xm::SolidColorBrush(MetroFill());
@@ -10019,6 +10020,21 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
         base = hero;
     }
     auto img = UriImage(logo, xm::Stretch::Uniform);
+    // In glass the logo waits for its decode (DecodeGlassUris redraws), on
+    // the icon face, and is left out if it cannot be decoded.
+    bool glassLogo = img && g_settings.glassIcons;
+    if (glassLogo) {
+        bool failed = false;
+        auto bitmap = GlassUriBitmap(logo, std::max(w, h), &failed);
+        if (!bitmap && !failed) {
+            return iconFace;
+        }
+        img = bitmap ? xc::Image() : nullptr;
+        if (img) {
+            img.Stretch(xm::Stretch::Uniform);
+            img.Source(bitmap);
+        }
+    }
     if (base.empty() && !img) {
         return iconFace;
     }
@@ -10054,13 +10070,16 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
         if (img) {
             img.Margin(ThicknessHelper::FromUniformLength(std::min(w, h) * 0.12));
             art.Children().Append(img);
-            if (!watched) watched = img.Source().as<xm::Imaging::BitmapImage>();
+            if (!watched) {
+                watched = img.Source().try_as<xm::Imaging::BitmapImage>();
+            }
         }
         if (!keepIcon) {
             AddBranding(art, chrome, true, false);
         }
-        // Transparent rather than collapsed, so that the images still load.
-        art.Opacity(0);
+        // Transparent rather than collapsed, so that the images still load;
+        // a glass logo alone is decoded already, so shows at once.
+        art.Opacity(watched ? 0 : 1);
         xc::Grid face;
         if (keepIcon) {
             face.Children().Append(art);
@@ -10071,6 +10090,10 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
         }
         g_held.push_back(art);
         g_held.push_back(iconFace);
+        if (!watched) {
+            iconFace.Opacity(0);
+            return face;
+        }
         auto opened = watched.ImageOpened(
             [weakArt = winrt::make_weak(art),
              weakIcon = winrt::make_weak(iconFace), keepIcon](auto&&, auto&&) {
@@ -10672,6 +10695,22 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
             StopTurn(*flip);
             flip->visuals.clear();
             flip->turn = false;
+        }
+        if (flip->turn) {
+            // Each face carries the tile's fill, so the whole tile turns over
+            // with no flat card left behind; the tile keeps a clear fill for
+            // hit-testing.
+            auto fill = tileRoot.Background();
+            tileRoot.Background(Brush(0, 0, 0, 0));
+            for (auto const& face : faces) {
+                if (auto panel = face.try_as<xc::Panel>();
+                    panel && !panel.Background()) {
+                    panel.Background(fill);
+                } else if (auto border = face.try_as<xc::Border>();
+                           border && !border.Background()) {
+                    border.Background(fill);
+                }
+            }
         }
         for (size_t i = 0; i < faces.size(); i++) {
             if (!flip->turn) {
@@ -13789,6 +13828,14 @@ void ApplyAppearance() {
     ApplyScreenMode();
     ApplyTheme();
     RedrawTiles();
+    // The list's glass icon squares follow the tile style (BuildAppRow).
+    if (g_settings.glassIcons) {
+        if (g_dragActive) {
+            g_listPending = true;
+        } else {
+            RenderAppList();
+        }
+    }
 }
 
 
