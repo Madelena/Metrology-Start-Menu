@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.16.0
+// @version         0.16.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -12547,22 +12547,10 @@ xc::Grid DescriptionBody(xc::TextBlock const& headline,
     text.LineStackingStrategy(LineStackingStrategy::BlockLineHeight);
     text.LineHeight(kDescriptionLine);
     text.Margin(ThicknessHelper::FromLengths(0, kDescriptionGap, 0, 0));
-    // Hidden until its room is known, so no cut-off line shows first.
-    text.Visibility(Visibility::Collapsed);
-    // Fills the star row, so its size is the room the headline leaves.
-    xc::Border room;
-    xc::Grid::SetRow(room, 1);
-    room.Child(text);
-    room.SizeChanged([weak = winrt::make_weak(text)](
-                         auto&&, SizeChangedEventArgs const& e) {
-        auto t = weak.get();
-        if (!t || g_unloading) return;
-        int lines = (int)((e.NewSize().Height - kDescriptionGap) /
-                          kDescriptionLine);
-        t.MaxLines(std::max(lines, 1));
-        t.Visibility(lines > 0 ? Visibility::Visible : Visibility::Collapsed);
-    });
-    body.Children().Append(room);
+    text.VerticalAlignment(VerticalAlignment::Top);
+    // Bounded by the star row, so its trimming ends it on a whole line.
+    xc::Grid::SetRow(text, 1);
+    body.Children().Append(text);
     return body;
 }
 
