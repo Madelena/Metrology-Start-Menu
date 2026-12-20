@@ -35,9 +35,9 @@ The narrow column of buttons on Start's far left.
 | Term | Meaning |
 | --- | --- |
 | **Rail button** | One icon button in the rail. |
-| **Account button** | Opens the account menu: Lock, Sign out. It should show the profile picture *(planned, #7)*. |
-| **Folder buttons** | Documents and Pictures today. Later the folders chosen in Windows' Start settings *(planned, #7)*. |
-| **Settings button** | Opens Windows Settings. |
+| **Account button** | Opens the account menu: Lock, Sign out. It shows the account picture in a circle, with the account name as its tooltip, or a person glyph while Windows' Start settings hide the account name and picture, or when the account has no picture. |
+| **Folder buttons** | The folders chosen under Folders in Windows' Start settings, in Windows' order, between the account button and the power button: any of File Explorer, Settings, Documents, Downloads, Music, Pictures, Videos, Network and Personal folder. None when none are chosen. |
+| **Settings button** | The folder button that opens Windows Settings. |
 | **Power button** | Opens the power menu: Sleep, Shut down, Restart. |
 | **Mobile device button** | Above the Account button, shown only while Windows offers its own mobile device toggle, which the mod hides with the rest of Windows' Start. It shows or hides the mobile device panel through that toggle, so Windows keeps the choice. |
 | **Hamburger button** | Top of the rail. It shows and hides the All apps list, or in full screen mode switches between the tiles and the All apps view. Its tooltip says which a click will do. |
@@ -46,7 +46,7 @@ The narrow column of buttons on Start's far left.
 
 ## All apps list
 
-The scrolling, alphabetical list of every installed app, between the rail and the tile area. It follows installs and uninstalls while Start runs, within a few seconds of the change or at the latest when Start next opens. The hamburger button hides it, together with its search box, with the All apps slide; Start then narrows by the list's width. Following the "All" layout option in Windows' Start settings is *(planned, #7)*.
+The scrolling, alphabetical list of every installed app, between the rail and the tile area. It follows installs and uninstalls while Start runs, within a few seconds of the change or at the latest when Start next opens. The hamburger button hides it, together with its search box, with the All apps slide; Start then narrows by the list's width. It stays in step with the All apps option in Windows' Start settings (`ShowAllAppsSection`) both ways: a hamburger click changes Windows' option too, and a change there shows or hides the list live, without a slide. A layout saved before the mod followed Windows' option keeps its choice and writes it to Windows.
 
 | Term | Meaning |
 | --- | --- |
@@ -54,7 +54,9 @@ The scrolling, alphabetical list of every installed app, between the rail and th
 | **App row** | One app in the list: icon and name. Click to launch, right-click for the app menu, drag to pin. |
 | **Letter header** | The letter above each alphabetical section. Click it to open the jump grid. |
 | **Jump grid** | The overlay grid of letters that scrolls the list to a section. Letters with no apps are dimmed. |
-| **Recently added, Most used** | Sections at the top of the list, as in Windows 10 *(planned, #7)*. |
+| **Recently added** | A section at the top of the list, as in Windows 10, while Windows' Show recently added apps is on: up to 3 apps first installed in the last 7 days, newest first. A packaged app's install time is when its data folder in `%LOCALAPPDATA%\Packages` was made, which updates leave alone; a desktop app's is its Start menu shortcut's. Hidden while the list is filtered. |
+| **Most used** | A section under Recently added, as in Windows 10, while Windows' Show most used apps is on: up to 6 apps launched in the last 30 days, most launched first, by the counts Windows keeps in UserAssist. Hidden while the list is filtered. Both sections are picked again each time Start hides, and never redrawn while Start shows, so a launch counts from the next opening. |
+| **Section header** | The title above Recently added or Most used, styled as a letter header but taking no clicks. |
 
 
 ## Tile area
@@ -136,7 +138,7 @@ All are right-click menus, also called context menus.
 | **Reorder** | Change the order of tiles in a group, or of groups in a group column, by dragging. |
 | **Reflow** | What changing tiles per group (6 or 8 cells) does to every group: its tiles pack into the new width in reading order, Small tiles that share a 2x2 block moving together. |
 | **Rename group** | Edit a group name in place. |
-| **Show or hide All apps** | Toggle the All apps list with the hamburger button, which plays the All apps slide. The choice is saved in the layout. |
+| **Show or hide All apps** | Toggle the All apps list with the hamburger button, which plays the All apps slide. The choice is saved in the layout and written to Windows' own All apps option. |
 | **Rename tile** | Give a tile a custom name in a dialog, from Customize in the tile menu. Blank text or Reset name goes back to the app's name. |
 | **Change icon** | Give a tile a custom icon in a dialog, from Customize in the tile menu: type an image path or http(s) URL, or Browse. Blank text or Reset icon goes back to the app's icon. |
 | **Browse** | Pick a custom icon's image file with Windows' file picker, from the Change icon dialog. If Start closed while the picker was open, the picked image applies at once. |
@@ -148,7 +150,7 @@ All are right-click menus, also called context menus.
 
 | Term | Meaning |
 | --- | --- |
-| **Layout** | The groups, their tiles with each one's customizations, missing tiles, the column count, the cells across a group, Start's height once resized, whether the All apps list shows, full screen mode, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Layout** | The groups, their tiles with each one's customizations, missing tiles, the column count, the cells across a group, Start's height once resized, whether the All apps list shows and the value of Windows' All apps option last seen, full screen mode, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
 | **Seeding** | Building a first layout when none exists. Today from a fixed list of apps; from Windows' Pinned list *(planned, #11)*. |
 | **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
 | **Mod log** | `%TEMP%\metrology-start-menu.log`. Lines starting `[media]` say which tile each media session maps to, for example `[media] session Spotify.exe -> tile <id>`, or `none`. |
@@ -165,4 +167,4 @@ Windows' Start content, which the mod hides. Use these names when referring to W
 | **Recommended section** | Windows 11's recent files and apps. The mod does not show it. |
 | **Mobile device panel** | The Phone Link panel at Start's side, controlled by "Show mobile device in Start". The mod keeps Windows' own panel to the right of Start, as tall as Start, showing only when Windows would show it, and hides it in full screen mode; group columns fit beside it. An experiment (#8). |
 | **Windows search** | The search panel Windows 11 shows when you type in Start. Sized and placed to match Start *(planned, #27)*. |
-| **Start settings** | Settings > Personalization > Start, which the mod should follow *(planned, #7)*. |
+| **Start settings** | Settings > Personalization > Start, which the mod follows live, read from the registry: Folders (the folder buttons), showing the account name and picture (the account button), the All apps option (the All apps list), and Show recently added apps and Show most used apps. Start policies that would override them are ignored. |

@@ -56,7 +56,11 @@ layout.json with the setting value last seen, and wins until the setting
 next changes. `ReconcileColumns` applies this to the group column count, and
 `ReconcileAppearance` to the theme, tile style, background and full screen
 mode, which, having no older menu choice to keep, take the setting the first
-time they see it; give any new one the same rule.
+time they see it; give any new one the same rule. `ReconcileAllApps` keeps
+the hamburger button in step with Windows' own All apps option, which the
+button also writes, by the `ReconcileColumns` rule: a layout saved before
+the mod followed that option keeps its choice and writes it to Windows, and
+Windows' value wins on first sight only when there is no layout yet.
 
 ## Design rules
 
@@ -81,6 +85,20 @@ update breaks something.
 - **Thread access:** the UI thread is reached with a one-shot `WH_CALLWNDPROC`
   hook on Start's `Windows.UI.Core.CoreWindow` (the Start Menu Groups mod's
   pattern).
+- **Start settings (unverified):** Settings > Personalization > Start is
+  taken to write
+  `HKCU\Software\Microsoft\Windows\CurrentVersion\Start`: `VisiblePlaces`
+  (16-byte folder GUIDs in display order, listed in `kStartPlaces`),
+  `ShowRecentList`, `ShowFrequentList`, `ShowAllAppsSection` and
+  `HideUserInformation`; Most used also needs `Start_TrackProgs` in
+  `Explorer\Advanced`. Only the values' presence on this machine was seen;
+  which toggle writes which, and the GUID-to-folder pairing, are inferred
+  until someone toggles each setting with a read-only registry watch
+  running. Start writes `SearchBoxOffsetX/Y` and other values to the same
+  key, so a change notification alone means nothing. The account picture
+  files are listed under
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\<SID>`.
+  The mod ignores Start policies on purpose.
 - **Notification database:** the types are `badge`, `tile`, `toast` and
   `toastCondensed`, and `toastCondensed` payloads are empty. Apps keep their
   last 20 toasts. `ExpiryTime` 0 means never expires. Join `HandlerId` to
@@ -135,6 +153,10 @@ update breaks something.
   only in `resources.pri` are not resolved, and `lang-` qualified variants are
   not matched to the display language.
 - There is no touch dragging.
+- Recently added and Most used approximate Windows' own data: install time
+  is the package's `%LOCALAPPDATA%\Packages` folder's or the Start menu
+  shortcut's creation, and launch counts come from UserAssist. Start
+  policies are ignored.
 - The Windhawk settings page can show a column count, theme, tile style,
   background or full screen mode that a menu choice has since overridden
   (see "Settings that also have a menu"). Setting it back to the value it
