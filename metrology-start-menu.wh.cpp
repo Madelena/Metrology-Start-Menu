@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.1
+// @version         0.12.17
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -53,6 +53,11 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: How often RSS tiles fetch their feed again. Default is 15.
   #! $min: 1
   #! $max: 1440
+- steamNewsDays: 7
+  $name: Steam news age limit (days)
+  $description: How many days a Steam game's news shows on its tile. Older news is left out, and a tile with none flips through its other faces. Default is 7.
+  #! $min: 1
+  #! $max: 365
 - notificationPollSeconds: 10
   $name: Notification poll interval (seconds)
   $description: How often live tiles and badges check Windows' notification database for new content. Default is 10.
@@ -281,8 +286,11 @@ constexpr double kMinStartHeight = 400;
 constexpr double kGripSize = 6;
 // The most group columns the layout can ask for (columnCount).
 constexpr int kMaxColumns = 6;
-// The tile area's inset left of its first group column.
+// The tile area's inset left of its first group column beside the All apps
+// list; TileAreaLeft widens it as the list hides.
 constexpr double kTileAreaInset = 24;
+// A group header's height, part of GroupSpacing.
+constexpr double kGroupHeaderHeight = 32;
 // Kept clear between Start and each side of the work area by Windows' own
 // placement (SideRoom), and at least by Fluent tiles (EdgePadding).
 constexpr double kScreenMargin = 12;
@@ -341,8 +349,11 @@ struct Tile {
     std::wstring image;  // custom icon as a web or file URI, empty for none
     int sources = -1;    // kSource bits, -1 for the default (TileSources)
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
-    bool showName = true;         // the name on its faces (Show name)
+    // The name on its faces (Show name); DefaultShowName gives its default.
+    bool showName = true;
     int iconSize = kIconDefault;  // an IconSize
+    bool steamArt = true;   // a Steam tile's game art (Show game art)
+    bool steamLogo = true;  // its game logo, else icon and name (Show game logo)
     // Unix seconds since its app went missing, 0 while installed; see
     // ReconcileMissingTiles.
     int64_t missingSince = 0;
@@ -393,6 +404,7 @@ struct Layout {
 struct Settings {
     std::atomic<int> columns;
     std::atomic<int> feedRefreshMin;
+    std::atomic<int> steamNewsDays;
     std::atomic<int> pollSec;
     std::atomic<int> flipSec;
     std::atomic<int> toasts;
@@ -641,6 +653,11 @@ void ForgetApp(std::wstring const& id);
 void ChooseAppearance(int choice, int value);
 bool SyncGrid();
 double FullScreenPadding();
+uint32_t SteamAppId(std::wstring const& id);
+double GroupSpacing();
+double TileAreaLeft(double list);
+double TileAreaRight();
+void PadTileArea();
 void ShowDialog(std::shared_ptr<DialogSpec> const& spec);
 void DimReveal(bool animate);
 void ApplyPlacement();
@@ -792,6 +809,23 @@ int GroupRows(std::vector<Tile> const& tiles, int skip = -1) {
 int EndRow(std::vector<Tile> const& tiles, int skip = -1) {
     int rows = GroupRows(tiles, skip);
     return rows + rows % 2;
+}
+
+
+// DEFAULT SHOW NAME READER
+// Reads the Show name a tile starts with and layout.json leaves unsaved: off
+// on a Steam tile showing its game logo, which names the game, else on.
+bool DefaultShowName(Tile const& t) {
+    return !(SteamAppId(t.id) && t.steamLogo);
+}
+
+
+// NEW TILE MAKER
+// Makes a new tile for app or feed `id` at `size`, with its DefaultShowName.
+Tile NewTile(std::wstring const& id, int size = 1) {
+    Tile t{id, size, true};
+    t.showName = DefaultShowName(t);
+    return t;
 }
 
 
@@ -1020,8 +1054,14 @@ void SaveLayout() {
                                      wj::JsonValue::CreateBooleanValue(false));
                 }
             }
-            if (!t.showName) {
-                jt.SetNamedValue(L"showName", wj::JsonValue::CreateBooleanValue(false));
+            if (t.showName != DefaultShowName(t)) {
+                jt.SetNamedValue(L"showName", wj::JsonValue::CreateBooleanValue(t.showName));
+            }
+            if (!t.steamArt) {
+                jt.SetNamedValue(L"steamArt", wj::JsonValue::CreateBooleanValue(false));
+            }
+            if (!t.steamLogo) {
+                jt.SetNamedValue(L"steamLogo", wj::JsonValue::CreateBooleanValue(false));
             }
             if (t.iconSize != kIconDefault) {
                 jt.SetNamedValue(L"iconSize", wj::JsonValue::CreateStringValue(
@@ -1206,7 +1246,9 @@ bool LoadLayout() {
                                     : (sources & (15 | kSourceRecent |
                                                   kSourceStats)) |
                                           (nowPlaying ? kSourceMedia : 0);
-            t.showName = jt.GetNamedBoolean(L"showName", true);
+            t.steamArt = jt.GetNamedBoolean(L"steamArt", true);
+            t.steamLogo = jt.GetNamedBoolean(L"steamLogo", true);
+            t.showName = jt.GetNamedBoolean(L"showName", DefaultShowName(t));
             std::wstring iconSize(jt.GetNamedString(L"iconSize", L""));
             for (int i = 0; i < (int)std::size(kIconSizeKeys); i++) {
                 if (iconSize == kIconSizeKeys[i]) t.iconSize = i;
@@ -1266,11 +1308,11 @@ void SeedLayout() {
     Group g{L"Life at a glance", 0, {}};
     for (auto id : kPreferred) {
         if (g_names.count(id)) {
-            g.tiles.push_back({id, g.tiles.empty() ? 2 : 1, true});
+            g.tiles.push_back(NewTile(id, g.tiles.empty() ? 2 : 1));
         }
     }
     for (size_t i = 0; g.tiles.size() < 6 && i < g_apps.size(); i++) {
-        g.tiles.push_back({g_apps[i].id, 1, true});
+        g.tiles.push_back(NewTile(g_apps[i].id));
     }
     // Keeps a hamburger click, a resize and the appearance on screen, which
     // came from Inject or a menu choice before the first layout existed.
@@ -4650,6 +4692,8 @@ bool PublishAppSections(AppSections now, std::optional<AppSections>& last) {
 struct LiveNode {
     enum Kind { Text, Image, Group, Subgroup } kind = Text;
     std::wstring text, style, src;
+    std::wstring align;     // a text's or image's hint-align
+    std::wstring stacking;  // a subgroup's hint-textStacking
     int maxLines = 0;
     bool wrap = false;
     double weight = 1;
@@ -4682,6 +4726,7 @@ struct AppLive {
 
 struct FeedItem {
     std::wstring title, link, image;
+    int64_t published = 0;  // Unix seconds, 0 when the feed gave no date
 };
 
 struct Feed {
@@ -4756,6 +4801,7 @@ void ParseLiveNodes(wx::IXmlNode const& parent, LiveBinding& binding,
             node.style = Attr(child, L"hint-style");
             node.wrap = Attr(child, L"hint-wrap") == L"true";
             node.maxLines = _wtoi(Attr(child, L"hint-maxLines").c_str());
+            node.align = Attr(child, L"hint-align");
         } else if (tag == L"image") {
             auto placement = Attr(child, L"placement");
             auto src = Attr(child, L"src");
@@ -4773,10 +4819,12 @@ void ParseLiveNodes(wx::IXmlNode const& parent, LiveBinding& binding,
             }
             node.kind = LiveNode::Image;
             node.src = src;
+            node.align = Attr(child, L"hint-align");
         } else if (tag == L"group" || tag == L"subgroup") {
             node.kind = tag == L"group" ? LiveNode::Group : LiveNode::Subgroup;
             auto w = Attr(child, L"hint-weight");
             node.weight = w.empty() ? 1 : std::max(1, _wtoi(w.c_str()));
+            node.stacking = Attr(child, L"hint-textStacking");
             ParseLiveNodes(child, binding, node.children, false);
         } else {
             continue;
@@ -5163,6 +5211,80 @@ std::wstring ChildValue(wx::IXmlNode const& parent, wchar_t const* local,
 }
 
 
+// FEED DATE PARSER
+// Parses an RSS or Atom item's date to Unix seconds, 0 when unreadable; a
+// zone named by letters, such as EST, counts as UTC.
+//
+// Example: "Tue, 10 Dec 2024 18:00:00 +0100" and "2024-12-10T17:00:00Z"
+// both give 1733850000.
+int64_t FeedDate(std::wstring const& text) {
+    size_t i = 0;
+    // Reads up to `digits` digits as a number, skipping anything before them.
+    auto number = [&](size_t digits) {
+        while (i < text.size() && !iswdigit(text[i])) i++;
+        int v = 0;
+        for (size_t n = 0; n < digits && i < text.size() && iswdigit(text[i]); n++) {
+            v = v * 10 + (text[i++] - L'0');
+        }
+        return v;
+    };
+    int y, mo, d;
+    if (text.size() >= 10 && text[4] == L'-') {
+        y = number(4);
+        mo = number(2);
+        d = number(2);
+    } else {
+        d = number(2);
+        while (i < text.size() && !iswalpha(text[i])) i++;
+        std::wstring mon;
+        for (; i < text.size() && iswalpha(text[i]) && mon.size() < 3; i++) {
+            mon += (wchar_t)towlower(text[i]);
+        }
+        auto at = std::wstring_view(L"janfebmaraprmayjunjulaugsepoctnovdec").find(mon);
+        if (mon.size() != 3 || at == std::wstring_view::npos || at % 3) return 0;
+        mo = (int)at / 3 + 1;
+        y = number(4);
+        if (y < 100) y += 2000;
+    }
+    if (!y || mo < 1 || mo > 12 || !d) return 0;
+    int hh = number(2), mi = number(2), ss = 0;
+    if (i < text.size() && text[i] == L':') ss = number(2);
+    int offset = 0;
+    // Searched from the time on, so the dashes of an Atom date are not taken.
+    if (size_t z = text.find_first_of(L"+-", i); z != std::wstring::npos) {
+        i = z + 1;
+        int oh = number(2), om = number(2);
+        offset = (oh * 60 + om) * (text[z] == L'-' ? -1 : 1);
+    }
+    // Days since 1970-01-01, counting years from March so leap days come last.
+    int64_t yy = y - (mo <= 2);
+    int64_t era = (yy >= 0 ? yy : yy - 399) / 400;
+    int64_t yoe = yy - era * 400;
+    int64_t doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    int64_t days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    return days * 86400 + hh * 3600 + mi * 60 + ss - offset * 60;
+}
+
+
+// FEED ITEM AGE CHECKER
+// Checks whether a feed item is at most `maxAge` seconds old, where 0 means
+// any age and an undated item always passes.
+bool FeedItemFresh(FeedItem const& item, int64_t maxAge) {
+    if (!maxAge || !item.published) return true;
+    int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+    return now - item.published <= maxAge;
+}
+
+
+// STEAM NEWS AGE LIMIT
+// Gives the steamNewsDays setting in seconds, for FeedItemFresh.
+int64_t SteamNewsMaxAge() {
+    return g_settings.steamNewsDays * 86400LL;
+}
+
+
 // FEED FETCHER
 // Fetches and parses an RSS or Atom feed into its title and newest 5 items;
 // the returned feed has no items and no `parsed` time when either step fails.
@@ -5200,6 +5322,9 @@ Feed FetchFeed(std::wstring const& url) {
             item.image = ChildValue(c, L"thumbnail", L"url");
             if (item.image.empty()) item.image = ChildValue(c, L"content", L"url");
             if (item.image.empty()) item.image = ChildValue(c, L"enclosure", L"url");
+            std::wstring date = atom ? ChildValue(c, L"published") : ChildValue(c, L"pubDate");
+            if (date.empty()) date = ChildValue(c, atom ? L"updated" : L"date");
+            item.published = FeedDate(date);
             feed.items.push_back(std::move(item));
             if (feed.items.size() >= 5) break;
         }
@@ -6586,24 +6711,33 @@ void LiftElement(UIElement const& el, bool up) {
 }
 
 
-// DRAG STARTER
-// Starts dragging `el` with the pointer of `e`: darkens Reveal, keeps where
-// on `el` the pointer is for the grab offset, shows the new group zones, and
-// hands the pointer to XAML, whose end of the drag runs FinishDrag.
-void StartDrag(UIElement const& el, xi::PointerRoutedEventArgs const& e,
-               bool touch) {
+// DRAG BEGINNER
+// Begins a drag grabbed at `press` on its source, started by StartDrag or by
+// XAML's own touch drag (EnableDrag): darkens Reveal, keeps `press` for the
+// grab offset, and shows the new group zones.
+void BeginDrag(wf::Point press, bool touch, wchar_t const* by) {
     g_dragActive = true;
     g_dragTouch = touch;
     // Before XAML takes the drag visual from the tile, and dark until the
     // drag ends, so no light shows on the drag visual or the drop targets.
     DimReveal(false);
     g_dragStartTick = GetTickCount64();
+    g_dragPress = press;
+    Log(L"[drag] started by %s, pointer at %.0f,%.0f on the source", by,
+        g_dragPress.X, g_dragPress.Y);
+    ToggleNewGroupZones(true);
+}
+
+
+// DRAG STARTER
+// Starts dragging `el` with the pointer of `e` (BeginDrag) and hands the
+// pointer to XAML, whose end of the drag runs FinishDrag.
+void StartDrag(UIElement const& el, xi::PointerRoutedEventArgs const& e,
+               bool touch) {
     // A tile's grab offset comes from here, since the one its DragStarting
     // args report is suspect for a drag StartDragAsync began (#15).
-    g_dragPress = e.GetCurrentPoint(el).Position();
-    Log(L"[drag] started%s, pointer at %.0f,%.0f on the source",
-        touch ? L" by touch or pen" : L"", g_dragPress.X, g_dragPress.Y);
-    ToggleNewGroupZones(true);
+    BeginDrag(e.GetCurrentPoint(el).Position(), touch,
+              touch ? L"pen" : L"mouse");
     try {
         auto op = el.StartDragAsync(e.GetCurrentPoint(nullptr));
         op.Completed([](auto&&, auto&&) {
@@ -6621,16 +6755,21 @@ void StartDrag(UIElement const& el, xi::PointerRoutedEventArgs const& e,
 
 // DRAG ENABLER
 // Enables dragging an element: with a mouse once the pointer has moved 12px
-// while pressed, and with touch or a pen once a press held until the element
-// lifts has moved 12px, so a quick swipe still scrolls; a hold released
-// without moving opens the element's menu, as in Windows 10.
-// XAML's own CanDrag threshold is so small an ordinary click started drags.
+// while pressed, with a pen once a press held until the element lifts has
+// moved 12px, and with a finger by XAML's own touch drag, so a quick swipe
+// still scrolls; a touch or pen hold released without moving opens the
+// element's menu, as in Windows 10. Its DragStarting handler runs before any
+// the caller adds, and cancels XAML drags it did not mean, which those
+// handlers must skip by checking DragStartingEventArgs::Cancel.
 void EnableDrag(UIElement const& el) {
     struct State {
         bool pressed = false;  // a mouse's left button, not yet dragged
         bool touch = false;    // a touch or pen contact is down
         bool armed = false;    // that contact was held, so moving now drags
         bool captured = false; // the held contact's pointer is captured here
+        bool pen = false;      // that contact is a pen's, not a finger's
+        bool xamlDrag = false; // XAML's touch drag of it is running
+        bool finger = false;   // the last press on it was a finger's
         // From a contact's end until its last input is handled (endTouch).
         bool settling = false;
         wf::Point start{};     // where pressed or held, in window DIPs
@@ -6641,6 +6780,12 @@ void EnableDrag(UIElement const& el) {
         xc::Primitives::FlyoutBase menu{nullptr};
     };
     auto st = std::make_shared<State>();
+    // Whether `e` is a finger's, which XAML's own drag carries: a held finger
+    // lost every capture of ours to the ScrollViewer, panning locked or not.
+    auto isFinger = [](xi::PointerRoutedEventArgs const& e) {
+        return e.Pointer().PointerDeviceType() ==
+               winrt::Windows::Devices::Input::PointerDeviceType::Touch;
+    };
     // Ends a touch or pen contact: settles the lift, and gives the menu back
     // once the input that ended the contact is handled, so a right-tap that
     // XAML raises after a hold cannot open it.
@@ -6665,9 +6810,17 @@ void EnableDrag(UIElement const& el) {
             restore();
         }
     };
-    el.PointerPressed([st](wf::IInspectable const& s,
-                           xi::PointerRoutedEventArgs const& e) {
+    // Set as the pointer enters, before XAML can look for a drag, and only for
+    // a finger, as XAML's drag starts on so small a move that clicks dragged.
+    el.PointerEntered([isFinger](wf::IInspectable const& s,
+                                 xi::PointerRoutedEventArgs const& e) {
+        s.as<UIElement>().CanDrag(isFinger(e));
+    });
+    el.PointerPressed([st, isFinger](wf::IInspectable const& s,
+                                     xi::PointerRoutedEventArgs const& e) {
         auto self = s.as<UIElement>();
+        st->finger = isFinger(e);
+        self.CanDrag(st->finger);
         auto pt = e.GetCurrentPoint(nullptr);
         auto props = pt.Properties();
         bool mouse = e.Pointer().PointerDeviceType() ==
@@ -6699,6 +6852,8 @@ void EnableDrag(UIElement const& el) {
         }
         st->touch = true;
         st->armed = false;
+        st->pen = e.Pointer().PointerDeviceType() ==
+                  winrt::Windows::Devices::Input::PointerDeviceType::Pen;
         st->pointer = e.Pointer();
         if (!st->menu && (st->menu = self.ContextFlyout())) {
             self.ContextFlyout(nullptr);
@@ -6711,7 +6866,8 @@ void EnableDrag(UIElement const& el) {
             e.Handled(true);
         }
     });
-    el.Holding([st](wf::IInspectable const& s, xi::HoldingRoutedEventArgs const& e) {
+    el.Holding([st](wf::IInspectable const& s,
+                    xi::HoldingRoutedEventArgs const& e) {
         if (e.HoldingState() != wui::Input::HoldingState::Started || !st->touch ||
             st->armed || g_dragActive) {
             return;
@@ -6720,18 +6876,47 @@ void EnableDrag(UIElement const& el) {
         st->armed = true;
         st->start = e.GetPosition(nullptr);
         st->held = e.GetPosition(self);
+        LiftElement(self, true);
+        if (!st->pen) {
+            Log(L"[drag] held by touch: lifted, XAML's drag takes the move");
+            return;
+        }
         // Takes the contact back from the ScrollViewer, which would pan with
         // it and keep its moves from this element.
         bool freed = self.CancelDirectManipulations();
         // Captured, so moves past the element's edge still reach it.
         st->captured = st->pointer && self.CapturePointer(st->pointer);
-        LiftElement(self, true);
-        Log(L"[drag] held by touch or pen: lifted, pan cancelled %d, captured %d",
-            freed, st->captured);
+        Log(L"[drag] held by pen: lifted, pan cancelled %d, captured %d", freed,
+            st->captured);
+    });
+    // Takes over XAML's touch drag as StartDrag's own, and cancels one that
+    // XAML began for a mouse or pen whose press came before CanDrag was off.
+    el.DragStarting([st, endTouch](UIElement const& self,
+                                   DragStartingEventArgs const& e) {
+        if (g_dragActive) {
+            return;
+        }
+        // By the last press, as the finger may have left the element first.
+        if (!st->finger) {
+            Log(L"[drag] XAML began a drag without a finger: cancelled");
+            e.Cancel(true);
+            return;
+        }
+        st->xamlDrag = true;
+        endTouch(self);
+        BeginDrag(e.GetPosition(self), true, L"touch");
+    });
+    // Raised for every drag of the element, but StartDrag's end their own.
+    el.DropCompleted([st](auto&&, auto&&) {
+        if (st->xamlDrag) {
+            st->xamlDrag = false;
+            FinishDrag(L"completed by touch");
+        }
     });
     el.PointerMoved([st, endTouch](wf::IInspectable const& s,
                                    xi::PointerRoutedEventArgs const& e) {
-        if (!(st->pressed || st->armed) || g_dragActive) {
+        if (!(st->pressed || st->armed) || g_dragActive ||
+            (st->armed && !st->pen)) {
             return;
         }
         // A mouse moving while a finger holds the element is not that finger.
@@ -6779,26 +6964,33 @@ void EnableDrag(UIElement const& el) {
             menu.ShowAt(self, options);
         }
     });
-    auto cancel = [st, endTouch](wf::IInspectable const& s, auto&&) {
-        st->pressed = false;
-        if (st->touch) {
-            if (st->armed && !g_dragActive) {
-                Log(L"[drag] touch hold lost its pointer before moving");
+    // Makes the handler for an event that ends a contact, named `why` in the log.
+    auto cancel = [st, endTouch](wchar_t const* why) {
+        return [st, endTouch, why](wf::IInspectable const& s, auto&&) {
+            st->pressed = false;
+            if (st->touch) {
+                if (st->armed && !g_dragActive) {
+                    Log(L"[drag] %s hold lost its pointer before moving: %s",
+                        st->pen ? L"pen" : L"touch", why);
+                }
+                endTouch(s.as<UIElement>());
             }
-            endTouch(s.as<UIElement>());
-        }
+        };
     };
-    el.PointerCaptureLost(cancel);
-    el.PointerCanceled(cancel);
+    el.PointerCaptureLost(cancel(L"capture lost"));
+    el.PointerCanceled(cancel(L"canceled"));
     // Touch is not captured unless held, so a contact that slides off without
     // the ScrollViewer taking it ends on another element, unseen here.
     el.PointerExited([st, endTouch](wf::IInspectable const& s,
                                     xi::PointerRoutedEventArgs const& e) {
-        if (!st->touch || (st->armed && st->captured) || !st->pointer ||
+        // A held finger leaving is XAML's drag starting, not a lost contact.
+        if (!st->touch || (st->armed && (st->captured || !st->pen)) ||
+            !st->pointer ||
             e.Pointer().PointerId() != st->pointer.PointerId()) {
             return;
         }
-        Log(L"[drag] touch contact left the element %s: ended",
+        Log(L"[drag] %s contact left the element %s: ended",
+            st->pen ? L"pen" : L"touch",
             st->armed ? L"after a hold that was not captured" : L"before a hold");
         endTouch(s.as<UIElement>());
     });
@@ -7979,17 +8171,23 @@ constexpr wchar_t kSectionRecent = 1;
 constexpr wchar_t kSectionFrequent = 2;
 // The jump grid's cells, filled again on each opening (FillJumpGrid).
 xc::VariableSizedWrapGrid g_jumpLetters{nullptr};
+// The All apps list's opacity behind the jump grid, which has no backdrop.
+constexpr double kJumpListOpacity = 0.05;
 void FillJumpGrid();
 
 
 // JUMP OVERLAY TOGGLER
-// Shows or hides the letter grid that jumps to a section of the list, dimming
-// the Reveal of the list it covers, or its own as it hides.
+// Shows or hides the letter grid that jumps to a section of the list, fading
+// the list it covers to kJumpListOpacity and dimming that list's Reveal, or
+// its own as it hides.
 void ShowJumpOverlay(bool show) {
     if (show && g_jumpLetters) {
         FillJumpGrid();
     }
     DimRevealIn(show ? g_listReveal : g_jumpReveal, false);
+    if (g_appScroll) {
+        g_appScroll.Opacity(show ? kJumpListOpacity : 1);
+    }
     if (g_jumpOverlay) {
         g_jumpOverlay.Visibility(show ? Visibility::Visible
                                       : Visibility::Collapsed);
@@ -8054,8 +8252,8 @@ void FillJumpGrid() {
 // FillJumpGrid fills on each opening.
 xc::Grid BuildJumpOverlay() {
     xc::Grid overlay;
-    overlay.Background(g_dark ? Brush(0xF0, 0x1F, 0x1F, 0x1F)
-                              : Brush(0xF0, 0xE6, 0xE6, 0xE6));
+    // Clear, as the list fades instead, but still taking the dismissing tap.
+    overlay.Background(Brush(0, 0, 0, 0));
     overlay.Visibility(Visibility::Collapsed);
 
     g_jumpLetters = xc::VariableSizedWrapGrid();
@@ -8118,7 +8316,7 @@ UIElement BuildAppRow(AppEntry const& app) {
             }, L"\uE77A"));
         } else {
             menu.Items().Append(MenuItem(L"Pin to Start", [id] {
-                AppendTile(FirstGroupTiles(), {id, 1, true});
+                AppendTile(FirstGroupTiles(), NewTile(id));
                 Commit();
             }, L"\uE718"));
         }
@@ -8135,6 +8333,8 @@ UIElement BuildAppRow(AppEntry const& app) {
 
     EnableDrag(row);
     row.DragStarting([id](UIElement const&, DragStartingEventArgs const& e) {
+        // EnableDrag cancelled a drag XAML began for a mouse or pen.
+        if (e.Cancel()) return;
         g_drag = {DragState::App, id, -1, -1};
         e.Data().SetText(id);
         // Pinning copies, so AcceptDrag must answer Copy or XAML refuses the drop.
@@ -8374,6 +8574,11 @@ UIElement BuildAppColumn() {
 
     g_appList = xc::StackPanel();
     g_appScroll = xc::ScrollViewer();
+    // So the list fades behind the jump grid (ShowJumpOverlay) rather than
+    // blinking out.
+    ScalarTransition fade;
+    fade.Duration(std::chrono::milliseconds(200));
+    g_appScroll.OpacityTransition(fade);
     g_appScroll.Content(g_appList);
     xc::Grid::SetRow(g_appScroll, 1);
     col.Children().Append(g_appScroll);
@@ -8449,8 +8654,10 @@ void SetListWidth(double width) {
         g_root.Width(g_fullWidth > 0 ? g_fullWidth
                                      : std::numeric_limits<double>::quiet_NaN());
     } else {
-        g_root.Width(kRailWidth + width + kTileAreaInset +
-                     g_shownColumns * (g_grid.groupWidth + g_grid.columnGap));
+        g_root.Width(kRailWidth + width + TileAreaLeft(width) +
+                     g_shownColumns * (g_grid.groupWidth + g_grid.columnGap) -
+                     g_grid.columnGap + TileAreaRight());
+        PadTileArea();
     }
     // In the same frame, so the mobile device panel keeps pace with a slide,
     // as does a placement that moves Start's left edge as it widens.
@@ -8667,6 +8874,8 @@ NowPlayingMap g_nowPlaying;
 int g_toastsRendered = 0;
 // The recentFileNames setting the tiles last rendered with, likewise.
 bool g_recentNamesRendered = false;
+// The steamNewsDays setting the tiles last rendered with, likewise.
+int g_newsDaysRendered = 0;
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 // Tile elements that only an image-load handler reaches, held strongly (see
@@ -8900,6 +9109,8 @@ void StyleText(xc::TextBlock const& t, std::wstring style) {
         {L"caption", 12, false}, {L"body", 15, false},     {L"base", 15, true},
         {L"subtitle", 20, false}, {L"title", 24, false},   {L"subheader", 34, false},
         {L"header", 46, false},
+        // Not adaptive: the heading of this mod's own faces on Large tiles.
+        {L"largeHeading", 18, false},
     };
     double size = 12;
     for (auto const& s : kStyles) {
@@ -8914,8 +9125,9 @@ void StyleText(xc::TextBlock const& t, std::wstring style) {
 
 
 // LIVE NODE RENDERER
-// Renders adaptive nodes into `panel`: texts, inline images, and groups as
-// weighted columns of subgroups.
+// Renders adaptive nodes into `panel`: texts and inline images at their
+// hint-align, and groups as weighted columns of subgroups at their
+// hint-textStacking.
 void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel) {
     for (auto const& n : nodes) {
         if (n.kind == LiveNode::Text) {
@@ -8925,11 +9137,18 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
             t.TextWrapping(n.wrap ? TextWrapping::WrapWholeWords : TextWrapping::NoWrap);
             t.TextTrimming(TextTrimming::CharacterEllipsis);
             if (n.maxLines > 0) t.MaxLines(n.maxLines);
+            t.TextAlignment(n.align == L"center"  ? TextAlignment::Center
+                            : n.align == L"right" ? TextAlignment::Right
+                                                  : TextAlignment::Left);
             panel.Children().Append(t);
         } else if (n.kind == LiveNode::Image) {
             if (auto img = UriImage(n.src, xm::Stretch::Uniform)) {
                 img.MaxHeight(64);
-                img.HorizontalAlignment(HorizontalAlignment::Left);
+                using HA = HorizontalAlignment;
+                img.HorizontalAlignment(n.align == L"center"    ? HA::Center
+                                        : n.align == L"right"   ? HA::Right
+                                        : n.align == L"stretch" ? HA::Stretch
+                                                                : HA::Left);
                 panel.Children().Append(img);
             }
         } else if (n.kind == LiveNode::Group) {
@@ -8941,6 +9160,11 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
                 row.ColumnDefinitions().Append(cd);
                 xc::StackPanel stack;
                 stack.Margin(ThicknessHelper::FromLengths(0, 0, 4, 0));
+                // Weather's Large tile centers its temperature on its icon.
+                using VA = VerticalAlignment;
+                stack.VerticalAlignment(sub.stacking == L"center"   ? VA::Center
+                                        : sub.stacking == L"bottom" ? VA::Bottom
+                                                                    : VA::Top);
                 RenderLiveNodes(sub.children, stack);
                 xc::Grid::SetColumn(stack, col++);
                 row.Children().Append(stack);
@@ -9158,11 +9382,12 @@ xc::StackPanel ContentStack(bool roomForBranding) {
 
 // NOW PLAYING FACE MAKER
 // Makes a tile's Now playing face: the album art darkened under the title,
-// the artist and, on Large, the album, or those alone without art; a Small
-// tile shows only the art, and has no face without it (nullptr).
+// the artist and, on Large, the album, or those alone without art; with
+// `bare`, or on a Small tile, the art alone, unshaded and unbranded, and no
+// face without art (nullptr).
 FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
-                                TileChrome& chrome) {
-    if (tile.size == 0) {
+                                TileChrome& chrome, bool bare) {
+    if (bare || tile.size == 0) {
         if (np.art.empty()) return nullptr;
         return FaceFrame(np.art, 0, chrome, false, false);
     }
@@ -9182,7 +9407,7 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
         t.MaxLines(maxLines);
         stack.Children().Append(t);
     };
-    add(np.title, large ? L"subtitle" : L"base", 2);
+    add(np.title, large ? L"largeHeading" : L"base", 2);
     add(np.artist, L"captionSubtle", 1);
     if (large) add(np.album, L"captionSubtle", 1);
     face.Children().Append(stack);
@@ -9192,8 +9417,8 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 
 // RECENT FILE FACE MAKER
 // Makes a Recent files face as a feed tile draws a headline: the file's
-// thumbnail filling it under a 45% shade, its name at the top while the
-// recentFileNames setting is on, else the thumbnail unshaded.
+// thumbnail filling it under a 45% shade, black, or the accent in Metro, and
+// its name at the top while the recentFileNames setting is on.
 xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     xc::Grid face;
     xc::Image img{nullptr};
@@ -9211,12 +9436,15 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
         face.Children().Append(img);
     }
     bool named = g_settings.recentNames;
-    // FaceFrame's shade at the 45% a feed headline uses, only under a name.
-    if (named) {
-        xc::Grid shade;
-        shade.Background(Brush(45 * 255 / 100, 0, 0, 0));
-        face.Children().Append(shade);
+    // FaceFrame's shade at the 45% a feed headline uses.
+    auto color = wui::ColorHelper::FromArgb(0, 0, 0, 0);
+    if (g_layout.tileStyle.value == kMetro) {
+        color = TileFill().as<xm::SolidColorBrush>().Color();
     }
+    color.A = 45 * 255 / 100;
+    xc::Grid shade;
+    shade.Background(xm::SolidColorBrush(color));
+    face.Children().Append(shade);
     face.RequestedTheme(ElementTheme::Dark);
     AddBranding(face, chrome, true, true);
     if (!named) {
@@ -9226,7 +9454,7 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     bool large = chrome.size == 3;
     xc::TextBlock name;
     name.Text(thumb.name);
-    StyleText(name, large ? L"subtitle" : L"base");
+    StyleText(name, large ? L"largeHeading" : L"base");
     name.TextWrapping(TextWrapping::WrapWholeWords);
     name.TextTrimming(TextTrimming::CharacterEllipsis);
     name.MaxLines(large ? 6 : 3);
@@ -9267,19 +9495,34 @@ std::wstring PlayTimeText(int minutes) {
 
 
 // STEAM ART FACE MAKER
-// Makes a Steam tile's static face `w` by `h` from its game's art cropped to
-// fill it, the header on Wide, the hero under the logo on Medium and Large,
-// the cover's top on Small, each falling back to the next that exists, laid
-// over `iconFace`, which shows until the art loads and stays if it never does.
-xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info, int size,
-                      double w, double h) {
+// Makes a Steam tile's static face `w` by `h` from its Show game art and
+// Show game logo choices, laid over `iconFace`, which shows until the art or
+// logo loads and stays if neither ever does:
+// - art and logo: the header on Wide, the hero under the logo on Medium and
+//   Large, the cover's top on Small, each falling back to the next that
+//   exists, all cropped to fill
+// - art alone: the hero under the icon and name, which stay
+// - logo alone: the logo on the tile's color, except on Small
+// - neither: `iconFace` itself
+// The art and logo take the name in a branding row while Show name is on.
+xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
+                      Tile const& tile, TileChrome& chrome, double w, double h) {
+    int size = tile.size;
     // Medium takes Steam's pre-blurred hero, as Windows 10's Xbox tiles did.
     std::wstring const& hero =
         size == 1 && !info.heroBlur.empty() ? info.heroBlur : info.hero;
     std::wstring base, logo;
     // The cover holds the title near its top, so it is cropped from there.
     bool cover = false;
-    if (size == 2 && !info.header.empty()) {
+    // Whether the icon and name stay over the art rather than give way to it.
+    bool keepIcon = tile.steamArt && !tile.steamLogo;
+    if (!tile.steamArt) {
+        if (tile.steamLogo && size != 0) logo = info.logo;
+    } else if (keepIcon) {
+        // The hero has no title on it, which the icon and name would repeat.
+        base = !hero.empty() ? hero : !info.header.empty() ? info.header : info.cover;
+        cover = base == info.cover;
+    } else if (size == 2 && !info.header.empty()) {
         base = info.header;
     } else if (size != 0 && !hero.empty() && !info.logo.empty()) {
         base = hero;
@@ -9292,48 +9535,67 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info, int size,
     } else {
         base = hero;
     }
-    if (base.empty()) {
+    auto img = UriImage(logo, xm::Stretch::Uniform);
+    if (base.empty() && !img) {
         return iconFace;
     }
     try {
-        xm::Imaging::BitmapImage bitmap;
-        // Decoded only as large as the crop needs: the cover, taller than any
-        // tile, by width, the wider art by height.
-        bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
-        if (cover) {
-            bitmap.DecodePixelWidth((int)w);
-        } else {
-            bitmap.DecodePixelHeight((int)h);
-        }
-        bitmap.UriSource(wf::Uri(base));
-        xm::ImageBrush brush;
-        brush.ImageSource(bitmap);
-        brush.Stretch(xm::Stretch::UniformToFill);
-        brush.AlignmentY(cover ? xm::AlignmentY::Top : xm::AlignmentY::Center);
         xc::Grid art;
-        art.Background(brush);
-        if (auto img = UriImage(logo, xm::Stretch::Uniform)) {
-            // A light shade keeps a pale logo readable on a pale hero.
+        // Whichever image the face waits for: the art, else the logo alone.
+        xm::Imaging::BitmapImage watched{nullptr};
+        if (!base.empty()) {
+            xm::Imaging::BitmapImage bitmap;
+            // Decoded only as large as the crop needs: the cover, taller than
+            // any tile, by width, the wider art by height.
+            bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+            if (cover) {
+                bitmap.DecodePixelWidth((int)w);
+            } else {
+                bitmap.DecodePixelHeight((int)h);
+            }
+            bitmap.UriSource(wf::Uri(base));
+            xm::ImageBrush brush;
+            brush.ImageSource(bitmap);
+            brush.Stretch(xm::Stretch::UniformToFill);
+            brush.AlignmentY(cover ? xm::AlignmentY::Top : xm::AlignmentY::Center);
+            art.Background(brush);
+            watched = bitmap;
+        }
+        if (!base.empty() && (img || keepIcon)) {
+            // A light shade keeps a pale logo, or the name, readable on a pale
+            // hero.
             xc::Grid shade;
             shade.Background(Brush(0x33, 0, 0, 0));
             art.Children().Append(shade);
+        }
+        if (img) {
             img.Margin(ThicknessHelper::FromUniformLength(std::min(w, h) * 0.12));
             art.Children().Append(img);
+            if (!watched) watched = img.Source().as<xm::Imaging::BitmapImage>();
         }
-        // Transparent rather than collapsed, so that the brush still loads.
+        if (!keepIcon) {
+            AddBranding(art, chrome, true, false);
+        }
+        // Transparent rather than collapsed, so that the images still load.
         art.Opacity(0);
         xc::Grid face;
-        face.Children().Append(iconFace);
-        face.Children().Append(art);
+        if (keepIcon) {
+            face.Children().Append(art);
+            face.Children().Append(iconFace);
+        } else {
+            face.Children().Append(iconFace);
+            face.Children().Append(art);
+        }
         g_held.push_back(art);
         g_held.push_back(iconFace);
-        auto opened = brush.ImageOpened(
+        auto opened = watched.ImageOpened(
             [weakArt = winrt::make_weak(art),
-             weakIcon = winrt::make_weak(iconFace)](auto&&, auto&&) {
+             weakIcon = winrt::make_weak(iconFace), keepIcon](auto&&, auto&&) {
                 if (auto a = weakArt.get()) a.Opacity(1);
+                if (keepIcon) return;
                 if (auto i = weakIcon.get()) i.Opacity(0);
             });
-        g_imageRevokes.push_back([brush, opened] { brush.ImageOpened(opened); });
+        g_imageRevokes.push_back([watched, opened] { watched.ImageOpened(opened); });
         return face;
     } catch (...) {
         return iconFace;
@@ -9342,9 +9604,10 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info, int size,
 
 
 // STEAM STATS FACE MAKER
-// Makes a Steam tile's Play stats face over its darkened art: when its game
-// was last played, its hours, and on Wide and Large its last two weeks'
-// hours; nullptr on Small or when no Steam account was found.
+// Makes a Steam tile's Play stats face over its darkened art while Show game
+// art is on: when its game was last played, its hours, and on Wide and Large
+// its last two weeks' hours; nullptr on Small or when no Steam account was
+// found.
 FrameworkElement SteamStatsFace(SteamInfo const& info, Tile const& tile,
                                 TileChrome& chrome) {
     if (tile.size == 0 || !info.statsRead) {
@@ -9352,7 +9615,8 @@ FrameworkElement SteamStatsFace(SteamInfo const& info, Tile const& tile,
     }
     std::wstring const& wide = info.header.empty() ? info.hero : info.header;
     std::wstring const& square = info.hero.empty() ? info.header : info.hero;
-    auto face = FaceFrame(tile.size == 2 ? wide : square, 60, chrome, true, true);
+    std::wstring art = !tile.steamArt ? L"" : tile.size == 2 ? wide : square;
+    auto face = FaceFrame(art, 60, chrome, true, true);
     auto stack = ContentStack(true);
     // Adds a line of stats, up to `maxLines` long.
     auto add = [&](std::wstring const& text, wchar_t const* style, int maxLines) {
@@ -9366,7 +9630,7 @@ FrameworkElement SteamStatsFace(SteamInfo const& info, Tile const& tile,
     };
     add(info.lastPlayed ? L"Last played " + PlayAgeText(info.lastPlayed)
                         : std::wstring(L"Not played yet"),
-        tile.size == 3 ? L"subtitle" : L"base", 2);
+        tile.size == 3 ? L"largeHeading" : L"base", 2);
     if (info.playtime > 0) {
         add(PlayTimeText(info.playtime) + L" played", L"captionSubtle", 1);
     }
@@ -9404,16 +9668,18 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     // follows them to say whose tile it is.
     bool withIcon = false;
 
-    // Adds a face per headline of feed `url`, with its link at the same index.
-    auto addFeed = [&](std::wstring const& url) {
+    // Adds a face per headline of feed `url` at most `maxAge` seconds old,
+    // with its link at the same index.
+    auto addFeed = [&](std::wstring const& url, int64_t maxAge) {
         auto it = g_live.feeds.find(url);
         if (it == g_live.feeds.end()) return;
         for (auto const& item : it->second.items) {
+            if (!FeedItemFresh(item, maxAge)) continue;
             auto face = FaceFrame(item.image, 45, chrome, true, true);
             auto stack = ContentStack(branded);
             xc::TextBlock t;
             t.Text(item.title);
-            StyleText(t, tile.size == 3 ? L"subtitle" : L"base");
+            StyleText(t, tile.size == 3 ? L"largeHeading" : L"base");
             t.TextWrapping(TextWrapping::WrapWholeWords);
             t.TextTrimming(TextTrimming::CharacterEllipsis);
             t.MaxLines(tile.size == 3 ? 6 : tile.size == 0 ? 0 : 3);
@@ -9428,7 +9694,14 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     if (sources & kSourceMedia) {
         auto np = g_nowPlaying.find(tile.id);
         if (np != g_nowPlaying.end() && np->second.Shows()) {
-            if (auto face = NowPlayingFace(np->second, tile, chrome)) {
+            // The art alone, then under the track, on tiles with room for it.
+            if (tile.size != 0) {
+                auto art = NowPlayingFace(np->second, tile, chrome, true);
+                if (art) {
+                    faces.push_back(art);
+                }
+            }
+            if (auto face = NowPlayingFace(np->second, tile, chrome, false)) {
                 faces.push_back(face);
             }
         }
@@ -9524,11 +9797,15 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     }
 
     if (sources & kSourceFeed) {
-        addFeed(steamApp ? SteamNewsUrl(steamApp) : tile.id.substr(4));
+        if (steamApp) {
+            addFeed(SteamNewsUrl(steamApp), SteamNewsMaxAge());
+        } else {
+            addFeed(tile.id.substr(4), 0);
+        }
     }
     for (auto const& feed : tile.feeds) {
         size_t before = faces.size();
-        if (feed.on) addFeed(feed.url);
+        if (feed.on) addFeed(feed.url, 0);
         withIcon |= faces.size() > before;
     }
     auto steam = steamApp && (sources & kSourceStats) ? FindSteamInfo(tile.id)
@@ -9871,7 +10148,7 @@ Tile DraggedTile() {
     if (g_drag.kind == DragState::TileItem) {
         return g_layout.groups[g_drag.group].tiles[g_drag.tile];
     }
-    return {g_drag.appId, 1, true};
+    return NewTile(g_drag.appId);
 }
 
 
@@ -10442,6 +10719,26 @@ xc::MenuFlyoutSubItem BuildCustomizeMenu(int gi, int ti, Tile const& tile) {
         EditTile(gi, ti, id, [](Tile& t) { t.showName = !t.showName; });
     });
     sub.Items().Append(showName);
+    if (SteamAppId(id)) {
+        // Adds a check that flips Steam tile choice `field`, disabled while a
+        // custom icon replaces the art and logo both.
+        auto addSteam = [&](wchar_t const* text, bool Tile::*field) {
+            xc::ToggleMenuFlyoutItem item;
+            item.Text(text);
+            item.IsChecked(tile.*field);
+            item.IsEnabled(tile.image.empty());
+            item.Click([gi, ti, id, field](auto&&, auto&&) {
+                EditTile(gi, ti, id, [field](Tile& t) {
+                    t.*field = !(t.*field);
+                    // The logo names the game, so the name swaps with it.
+                    if (field == &Tile::steamLogo) t.showName = DefaultShowName(t);
+                });
+            });
+            sub.Items().Append(item);
+        };
+        addSteam(L"Show game art", &Tile::steamArt);
+        addSteam(L"Show game logo", &Tile::steamLogo);
+    }
     xc::MenuFlyoutSubItem iconSize;
     iconSize.Text(L"Icon size");
     for (int v = 0; v < (int)std::size(kIconSizeNames); v++) {
@@ -10530,15 +10827,19 @@ std::wstring SourceStatus(Tile const& tile, int bit) {
 
 
 // FEED STATUS DESCRIBER
-// Describes what g_live holds now for a feed: its item count and the age of
-// its last fetch that parsed, else failed or not fetched yet.
-std::wstring FeedStatus(std::wstring const& url) {
+// Describes what g_live holds now for a feed: its count of items at most
+// `maxAge` seconds old (FeedItemFresh) and the age of its last fetch that
+// parsed, else failed or not fetched yet.
+std::wstring FeedStatus(std::wstring const& url, int64_t maxAge = 0) {
     auto it = g_live.feeds.find(url);
     if (it == g_live.feeds.end()) return L"not fetched yet";
     Feed const& f = it->second;
     if (!f.parsed) return L"failed";
-    size_t n = f.items.size();
-    std::wstring count = n == 0   ? std::wstring(L"no items")
+    size_t n = std::count_if(f.items.begin(), f.items.end(),
+                             [&](FeedItem const& i) { return FeedItemFresh(i, maxAge); });
+    std::wstring count = n == 0   ? std::wstring(maxAge && !f.items.empty()
+                                                     ? L"no recent items"
+                                                     : L"no items")
                          : n == 1 ? std::wstring(L"1 item")
                                   : std::to_wstring(n) + L" items";
     return count + L", " + AgeText((int64_t)(GetTickCount64() - f.parsed));
@@ -10550,7 +10851,7 @@ std::wstring FeedStatus(std::wstring const& url) {
 // Play stats, as BuildSourcesMenu shows it.
 std::wstring SteamStatus(Tile const& tile, int bit) {
     if (bit == kSourceFeed) {
-        return FeedStatus(SteamNewsUrl(SteamAppId(tile.id)));
+        return FeedStatus(SteamNewsUrl(SteamAppId(tile.id)), SteamNewsMaxAge());
     }
     auto info = FindSteamInfo(tile.id);
     if (!info) return L"not read yet";
@@ -10615,7 +10916,7 @@ void ShowSteamPicker() {
             return std::wstring(L"No installed game matches.");
         }
         Log(L"[steam] pinned %s", id.c_str());
-        AppendTile(FirstGroupTiles(), {id, 1, true});
+        AppendTile(FirstGroupTiles(), NewTile(id));
         Commit();
         return std::wstring();
     };
@@ -10817,7 +11118,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
     AddBranding(iconFace, *chrome, true, false);
     // A custom icon replaces a Steam game's art, as it does any app's icon.
     auto steam = tile.image.empty() ? FindSteamInfo(tile.id) : nullptr;
-    auto staticFace = steam ? SteamArtFace(iconFace, *steam, tile.size, w, h)
+    auto staticFace = steam ? SteamArtFace(iconFace, *steam, tile, *chrome, w, h)
                             : iconFace;
     auto flip = AttachLiveFaces(t, tile, chrome, staticFace);
     if (fluent) {
@@ -10914,6 +11215,8 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
     EnableDrag(t);
     t.DragStarting([gi, ti, id](UIElement const& sender,
                                 DragStartingEventArgs const& e) {
+        // EnableDrag cancelled a drag XAML began for a mouse or pen.
+        if (e.Cancel()) return;
         g_drag = {DragState::TileItem, id, gi, ti};
         auto fe = sender.as<FrameworkElement>();
         double w = fe.ActualWidth(), h = fe.ActualHeight();
@@ -11023,6 +11326,7 @@ UIElement BuildGroup(int gi) {
     panel.Children().Append(insert);
 
     xc::Grid header;
+    header.Height(kGroupHeaderHeight);
     header.ColumnDefinitions().Append(xc::ColumnDefinition());
     auto gripCol = xc::ColumnDefinition();
     gripCol.Width(GridLengthHelper::FromPixels(32));
@@ -11033,7 +11337,12 @@ UIElement BuildGroup(int gi) {
     name.PlaceholderText(L"Name group");
     name.Background(Brush(0, 0, 0, 0));
     name.BorderThickness(ThicknessHelper::FromUniformLength(0));
-    name.FontSize(14);
+    name.FontSize(13);
+    // Only as tall as its text, which TextBox's 32px minimum held to the top
+    // of the header, so it centers on the drag handle.
+    name.MinHeight(0);
+    name.VerticalAlignment(VerticalAlignment::Center);
+    name.VerticalContentAlignment(VerticalAlignment::Center);
     // A tab stop only once clicked, as Start focuses its first tab stop
     // whenever a click re-activates it, which showed the name as a box.
     name.IsTabStop(false);
@@ -11095,6 +11404,8 @@ UIElement BuildGroup(int gi) {
     });
     EnableDrag(grip);
     grip.DragStarting([gi](UIElement const&, DragStartingEventArgs const& e) {
+        // EnableDrag cancelled a drag XAML began for a mouse or pen.
+        if (e.Cancel()) return;
         g_drag = {DragState::GroupItem, L"", gi, -1};
         if (gi < (int)g_groupViews.size()) {
             g_dragSource = g_groupViews[gi].panel;
@@ -11330,10 +11641,48 @@ double FullScreenPadding() {
 }
 
 
+// GROUP SPACING MEASURER
+// Measures the space between one group's tiles and the next group's below,
+// which also pads the tiles from Start's edges outside full screen mode.
+//
+// Example: the default 4px tile gap, 24px gap strip and 32px group header
+// space groups 2 + 24 + 32 + 2 = 60px apart, tile edge to tile edge.
+double GroupSpacing() {
+    return g_grid.gap / 2 + g_grid.groupGap + kGroupHeaderHeight + g_grid.gap / 2;
+}
+
+
+// TILE AREA LEFT PADDER
+// Gives the room left of the first group column outside full screen mode
+// for an All apps list `list` wide: kTileAreaInset beside the list, else
+// what leaves the tiles GroupSpacing from Start's left edge, the rail's
+// included, blending between the two as the list slides.
+double TileAreaLeft(double list) {
+    // Less half a tile gap, the room inside a cell around its tile.
+    double hidden = std::max(0.0, GroupSpacing() - kRailWidth - g_grid.gap / 2);
+    double shown = std::clamp(list / kListWidth, 0.0, 1.0);
+    return hidden + (kTileAreaInset - hidden) * shown;
+}
+
+
+// TILE AREA RIGHT PADDER
+// Gives the room right of the last group column outside full screen mode,
+// leaving its tiles GroupSpacing from Start's right edge, in place of that
+// column's own gap.
+double TileAreaRight() {
+    return GroupSpacing() - g_grid.gap / 2;
+}
+
+
 // TILE AREA PADDER
 // Pads the group columns as the screen mode asks: centered with
-// FullScreenPadding all around in full screen, else inset from the list.
+// FullScreenPadding all around in full screen, else the tiles GroupSpacing
+// from the tile area's top and bottom and from Start's sides (TileAreaLeft,
+// TileAreaRight).
 void PadTileArea() {
+    if (!g_tileColumns) {
+        return;
+    }
     if (IsFullScreen()) {
         double pad = FullScreenPadding();
         // The last column's own gap counts toward the right padding, so the
@@ -11343,7 +11692,12 @@ void PadTileArea() {
     } else {
         // A margin on the content rather than ScrollViewer.Padding, which
         // insets the clip and left a band where scrolled tiles vanished.
-        g_tileColumns.Margin(ThicknessHelper::FromLengths(kTileAreaInset, 16, 0, 16));
+        // The first group header counts toward the top, and the last group's
+        // gap strip toward the bottom, besides half a tile gap each.
+        double top = GroupSpacing() - kGroupHeaderHeight - g_grid.gap / 2;
+        double bottom = GroupSpacing() - g_grid.groupGap - g_grid.gap / 2;
+        g_tileColumns.Margin(ThicknessHelper::FromLengths(
+            TileAreaLeft(g_listWidth), top, TileAreaRight() - g_grid.columnGap, bottom));
         g_tileColumns.HorizontalAlignment(HorizontalAlignment::Stretch);
     }
 }
@@ -11382,7 +11736,8 @@ int FitColumns(std::wstring* where = nullptr) {
         list = std::max({list, g_slideFrom, g_slideTo});
     }
     double room = w * 96.0 / dpi - SideRoom() - kRailWidth - list -
-                  kTileAreaInset - CompanionRoom();
+                  TileAreaLeft(list) - TileAreaRight() + g_grid.columnGap -
+                  CompanionRoom();
     if (where) {
         wchar_t s[64];
         swprintf_s(s, L"work area %dx%d @ %d%%", w, h, MulDiv(dpi, 100, 96));
@@ -11431,6 +11786,7 @@ void RenderTiles() {
     g_chromes.clear();
     g_toastsRendered = g_settings.toasts;
     g_recentNamesRendered = g_settings.recentNames;
+    g_newsDaysRendered = g_settings.steamNewsDays;
     HWND wnd = FindStartWindow();
     UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
     g_iconScale = (dpi ? dpi : GetDpiForSystem()) / 96.0;
@@ -12777,10 +13133,6 @@ void ApplyTheme() {
         g_root.Background(acrylic);
     }
     RoundFrame();
-    if (g_jumpOverlay) {
-        g_jumpOverlay.Background(g_dark ? Brush(0xF0, 0x1F, 0x1F, 0x1F)
-                                        : Brush(0xF0, 0xE6, 0xE6, 0xE6));
-    }
     RestyleReveal();
     RedrawDialog();
 }
@@ -13722,7 +14074,8 @@ void PinResize(ResizeState& st) {
                         ? geo.height - geo.inset.Bottom - pad - b.Y
                         : b.Y + b.Height - geo.inset.Top - pad;
     double step = g_grid.groupWidth + g_grid.columnGap;
-    double fixed = kRailWidth + g_listWidth + kTileAreaInset;
+    double fixed = kRailWidth + g_listWidth + TileAreaLeft(g_listWidth) +
+                   TileAreaRight() - g_grid.columnGap;
     st.fit = std::clamp((int)std::floor((width - fixed) / step), 1, st.fit);
     st.maxHeight = std::clamp(height, kMinStartHeight, st.maxHeight);
 }
@@ -13757,7 +14110,8 @@ void ResizeTo(wf::Point pos) {
         double w = grip.dx > 0 ? (mid ? 2 * (x - center) : x - b.X)
                                : (mid ? 2 * (center - x) : b.X + b.Width - x);
         double step = g_grid.groupWidth + g_grid.columnGap;
-        double fixed = kRailWidth + g_listWidth + kTileAreaInset;
+        double fixed = kRailWidth + g_listWidth + TileAreaLeft(g_listWidth) +
+                       TileAreaRight() - g_grid.columnGap;
         int n = std::clamp((int)std::lround((w - fixed) / step), 1, g_resize.fit);
         if (n != g_resize.columns) {
             g_resize.columns = n;
@@ -15027,6 +15381,7 @@ void LoadSettings() {
     };
     g_settings.columns = number(L"columnCount", 2, 1, kMaxColumns);
     g_settings.feedRefreshMin = number(L"feedRefreshMinutes", 15, 1, 1440);
+    g_settings.steamNewsDays = number(L"steamNewsDays", 7, 1, 365);
     g_settings.pollSec = number(L"notificationPollSeconds", 10, 2, 300);
     g_settings.flipSec = number(L"flipSeconds", 6, 2, 60);
     g_settings.toasts = number(L"recentToasts", 5, 1, 20);
@@ -15090,7 +15445,7 @@ void LoadSettings() {
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: re-themes for a new theme,
 // tile style, background or full screen mode, redraws the tiles for those, a
-// new column count, tile grid or toast count, pulls each live tile's next flip
+// new column count, tile grid, toast count or Steam news age, pulls each live tile's next flip
 // within the new interval, and places Start again (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
@@ -15107,6 +15462,7 @@ void ApplySettings() {
         ApplyAppearance();
     } else if (columns || g_settings.toasts != g_toastsRendered ||
                g_settings.recentNames != g_recentNamesRendered ||
+               g_settings.steamNewsDays != g_newsDaysRendered ||
                GridFromSettings() != g_grid) {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();
