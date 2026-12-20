@@ -170,6 +170,12 @@ update breaks something.
   first tab stop, takes focus back (`ParkFocus`).
 - **Popups:** Flyouts and other popups are clipped at Start's frame edge, so
   UI is drawn in the mod's own tree instead, like the dialog (`ShowDialog`).
+- **Touch drag:** a held finger always lost its pointer capture before
+  moving, even with `CancelDirectManipulations` and every ScrollViewer's
+  panning disabled. `EnableDrag` turns `CanDrag` on for a finger only and
+  adopts XAML's own drag in `DragStarting`; mouse and pen keep
+  `StartDragAsync`, since XAML's drag starts on so small a move that clicks
+  dragged (#2).
 - **Rebuilding during a drag:** rebuilding tiles mid-drag destroys the drag
   source, and the drag never ends. `Commit` defers `RenderTiles` until
   `FinishDrag`.
