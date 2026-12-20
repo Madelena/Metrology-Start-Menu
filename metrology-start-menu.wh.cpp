@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.6
+// @version         0.12.8
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -4692,6 +4692,8 @@ bool PublishAppSections(AppSections now, std::optional<AppSections>& last) {
 struct LiveNode {
     enum Kind { Text, Image, Group, Subgroup } kind = Text;
     std::wstring text, style, src;
+    std::wstring align;     // a text's or image's hint-align
+    std::wstring stacking;  // a subgroup's hint-textStacking
     int maxLines = 0;
     bool wrap = false;
     double weight = 1;
@@ -4799,6 +4801,7 @@ void ParseLiveNodes(wx::IXmlNode const& parent, LiveBinding& binding,
             node.style = Attr(child, L"hint-style");
             node.wrap = Attr(child, L"hint-wrap") == L"true";
             node.maxLines = _wtoi(Attr(child, L"hint-maxLines").c_str());
+            node.align = Attr(child, L"hint-align");
         } else if (tag == L"image") {
             auto placement = Attr(child, L"placement");
             auto src = Attr(child, L"src");
@@ -4816,10 +4819,12 @@ void ParseLiveNodes(wx::IXmlNode const& parent, LiveBinding& binding,
             }
             node.kind = LiveNode::Image;
             node.src = src;
+            node.align = Attr(child, L"hint-align");
         } else if (tag == L"group" || tag == L"subgroup") {
             node.kind = tag == L"group" ? LiveNode::Group : LiveNode::Subgroup;
             auto w = Attr(child, L"hint-weight");
             node.weight = w.empty() ? 1 : std::max(1, _wtoi(w.c_str()));
+            node.stacking = Attr(child, L"hint-textStacking");
             ParseLiveNodes(child, binding, node.children, false);
         } else {
             continue;
@@ -6706,24 +6711,33 @@ void LiftElement(UIElement const& el, bool up) {
 }
 
 
-// DRAG STARTER
-// Starts dragging `el` with the pointer of `e`: darkens Reveal, keeps where
-// on `el` the pointer is for the grab offset, shows the new group zones, and
-// hands the pointer to XAML, whose end of the drag runs FinishDrag.
-void StartDrag(UIElement const& el, xi::PointerRoutedEventArgs const& e,
-               bool touch) {
+// DRAG BEGINNER
+// Begins a drag grabbed at `press` on its source, started by StartDrag or by
+// XAML's own touch drag (EnableDrag): darkens Reveal, keeps `press` for the
+// grab offset, and shows the new group zones.
+void BeginDrag(wf::Point press, bool touch, wchar_t const* by) {
     g_dragActive = true;
     g_dragTouch = touch;
     // Before XAML takes the drag visual from the tile, and dark until the
     // drag ends, so no light shows on the drag visual or the drop targets.
     DimReveal(false);
     g_dragStartTick = GetTickCount64();
+    g_dragPress = press;
+    Log(L"[drag] started by %s, pointer at %.0f,%.0f on the source", by,
+        g_dragPress.X, g_dragPress.Y);
+    ToggleNewGroupZones(true);
+}
+
+
+// DRAG STARTER
+// Starts dragging `el` with the pointer of `e` (BeginDrag) and hands the
+// pointer to XAML, whose end of the drag runs FinishDrag.
+void StartDrag(UIElement const& el, xi::PointerRoutedEventArgs const& e,
+               bool touch) {
     // A tile's grab offset comes from here, since the one its DragStarting
     // args report is suspect for a drag StartDragAsync began (#15).
-    g_dragPress = e.GetCurrentPoint(el).Position();
-    Log(L"[drag] started%s, pointer at %.0f,%.0f on the source",
-        touch ? L" by touch or pen" : L"", g_dragPress.X, g_dragPress.Y);
-    ToggleNewGroupZones(true);
+    BeginDrag(e.GetCurrentPoint(el).Position(), touch,
+              touch ? L"pen" : L"mouse");
     try {
         auto op = el.StartDragAsync(e.GetCurrentPoint(nullptr));
         op.Completed([](auto&&, auto&&) {
@@ -6741,10 +6755,12 @@ void StartDrag(UIElement const& el, xi::PointerRoutedEventArgs const& e,
 
 // DRAG ENABLER
 // Enables dragging an element: with a mouse once the pointer has moved 12px
-// while pressed, and with touch or a pen once a press held until the element
-// lifts has moved 12px, so a quick swipe still scrolls; a hold released
-// without moving opens the element's menu, as in Windows 10.
-// XAML's own CanDrag threshold is so small an ordinary click started drags.
+// while pressed, with a pen once a press held until the element lifts has
+// moved 12px, and with a finger by XAML's own touch drag, so a quick swipe
+// still scrolls; a touch or pen hold released without moving opens the
+// element's menu, as in Windows 10. Its DragStarting handler runs before any
+// the caller adds, and cancels XAML drags it did not mean, which those
+// handlers must skip by checking DragStartingEventArgs::Cancel.
 void EnableDrag(UIElement const& el) {
     struct State {
         bool pressed = false;  // a mouse's left button, not yet dragged
@@ -6752,6 +6768,8 @@ void EnableDrag(UIElement const& el) {
         bool armed = false;    // that contact was held, so moving now drags
         bool captured = false; // the held contact's pointer is captured here
         bool pen = false;      // that contact is a pen's, not a finger's
+        bool xamlDrag = false; // XAML's touch drag of it is running
+        bool finger = false;   // the last press on it was a finger's
         // From a contact's end until its last input is handled (endTouch).
         bool settling = false;
         wf::Point start{};     // where pressed or held, in window DIPs
@@ -6760,34 +6778,18 @@ void EnableDrag(UIElement const& el) {
         // The element's menu, taken off it while a contact is down, since
         // XAML would open it on the hold, under a finger about to drag.
         xc::Primitives::FlyoutBase menu{nullptr};
-        // Scroll areas around the element whose panning a held finger turned
-        // off, with the modes to give back.
-        std::vector<std::tuple<xc::ScrollViewer, xc::ScrollMode, xc::ScrollMode>>
-            locked;
     };
     auto st = std::make_shared<State>();
-    // Turns panning off in every scroll area around `self`, as one with
-    // nothing to cancel at the hold takes the finger's contact once it moves.
-    auto lockPanning = [st](UIElement const& self) {
-        for (auto node = xm::VisualTreeHelper::GetParent(self); node;
-             node = xm::VisualTreeHelper::GetParent(node)) {
-            if (auto sv = node.try_as<xc::ScrollViewer>()) {
-                st->locked.emplace_back(sv, sv.HorizontalScrollMode(),
-                                        sv.VerticalScrollMode());
-                sv.HorizontalScrollMode(xc::ScrollMode::Disabled);
-                sv.VerticalScrollMode(xc::ScrollMode::Disabled);
-            }
-        }
+    // Whether `e` is a finger's, which XAML's own drag carries: a held finger
+    // lost every capture of ours to the ScrollViewer, panning locked or not.
+    auto isFinger = [](xi::PointerRoutedEventArgs const& e) {
+        return e.Pointer().PointerDeviceType() ==
+               winrt::Windows::Devices::Input::PointerDeviceType::Touch;
     };
     // Ends a touch or pen contact: settles the lift, and gives the menu back
     // once the input that ended the contact is handled, so a right-tap that
     // XAML raises after a hold cannot open it.
     auto endTouch = [st](UIElement const& self) {
-        for (auto& [sv, h, v] : st->locked) {
-            sv.HorizontalScrollMode(h);
-            sv.VerticalScrollMode(v);
-        }
-        st->locked.clear();
         if (st->armed) {
             LiftElement(self, false);
         }
@@ -6808,9 +6810,17 @@ void EnableDrag(UIElement const& el) {
             restore();
         }
     };
-    el.PointerPressed([st](wf::IInspectable const& s,
-                           xi::PointerRoutedEventArgs const& e) {
+    // Set as the pointer enters, before XAML can look for a drag, and only for
+    // a finger, as XAML's drag starts on so small a move that clicks dragged.
+    el.PointerEntered([isFinger](wf::IInspectable const& s,
+                                 xi::PointerRoutedEventArgs const& e) {
+        s.as<UIElement>().CanDrag(isFinger(e));
+    });
+    el.PointerPressed([st, isFinger](wf::IInspectable const& s,
+                                     xi::PointerRoutedEventArgs const& e) {
         auto self = s.as<UIElement>();
+        st->finger = isFinger(e);
+        self.CanDrag(st->finger);
         auto pt = e.GetCurrentPoint(nullptr);
         auto props = pt.Properties();
         bool mouse = e.Pointer().PointerDeviceType() ==
@@ -6856,8 +6866,8 @@ void EnableDrag(UIElement const& el) {
             e.Handled(true);
         }
     });
-    el.Holding([st, lockPanning](wf::IInspectable const& s,
-                                 xi::HoldingRoutedEventArgs const& e) {
+    el.Holding([st](wf::IInspectable const& s,
+                    xi::HoldingRoutedEventArgs const& e) {
         if (e.HoldingState() != wui::Input::HoldingState::Started || !st->touch ||
             st->armed || g_dragActive) {
             return;
@@ -6866,22 +6876,47 @@ void EnableDrag(UIElement const& el) {
         st->armed = true;
         st->start = e.GetPosition(nullptr);
         st->held = e.GetPosition(self);
+        LiftElement(self, true);
+        if (!st->pen) {
+            Log(L"[drag] held by touch: lifted, XAML's drag takes the move");
+            return;
+        }
         // Takes the contact back from the ScrollViewer, which would pan with
         // it and keep its moves from this element.
         bool freed = self.CancelDirectManipulations();
         // Captured, so moves past the element's edge still reach it.
         st->captured = st->pointer && self.CapturePointer(st->pointer);
-        if (!st->pen) {
-            lockPanning(self);
+        Log(L"[drag] held by pen: lifted, pan cancelled %d, captured %d", freed,
+            st->captured);
+    });
+    // Takes over XAML's touch drag as StartDrag's own, and cancels one that
+    // XAML began for a mouse or pen whose press came before CanDrag was off.
+    el.DragStarting([st, endTouch](UIElement const& self,
+                                   DragStartingEventArgs const& e) {
+        if (g_dragActive) {
+            return;
         }
-        LiftElement(self, true);
-        Log(L"[drag] held by %s: lifted, pan cancelled %d, captured %d, %zu "
-            L"scroll areas locked",
-            st->pen ? L"pen" : L"touch", freed, st->captured, st->locked.size());
+        // By the last press, as the finger may have left the element first.
+        if (!st->finger) {
+            Log(L"[drag] XAML began a drag without a finger: cancelled");
+            e.Cancel(true);
+            return;
+        }
+        st->xamlDrag = true;
+        endTouch(self);
+        BeginDrag(e.GetPosition(self), true, L"touch");
+    });
+    // Raised for every drag of the element, but StartDrag's end their own.
+    el.DropCompleted([st](auto&&, auto&&) {
+        if (st->xamlDrag) {
+            st->xamlDrag = false;
+            FinishDrag(L"completed by touch");
+        }
     });
     el.PointerMoved([st, endTouch](wf::IInspectable const& s,
                                    xi::PointerRoutedEventArgs const& e) {
-        if (!(st->pressed || st->armed) || g_dragActive) {
+        if (!(st->pressed || st->armed) || g_dragActive ||
+            (st->armed && !st->pen)) {
             return;
         }
         // A mouse moving while a finger holds the element is not that finger.
@@ -6948,11 +6983,14 @@ void EnableDrag(UIElement const& el) {
     // the ScrollViewer taking it ends on another element, unseen here.
     el.PointerExited([st, endTouch](wf::IInspectable const& s,
                                     xi::PointerRoutedEventArgs const& e) {
-        if (!st->touch || (st->armed && st->captured) || !st->pointer ||
+        // A held finger leaving is XAML's drag starting, not a lost contact.
+        if (!st->touch || (st->armed && (st->captured || !st->pen)) ||
+            !st->pointer ||
             e.Pointer().PointerId() != st->pointer.PointerId()) {
             return;
         }
-        Log(L"[drag] touch contact left the element %s: ended",
+        Log(L"[drag] %s contact left the element %s: ended",
+            st->pen ? L"pen" : L"touch",
             st->armed ? L"after a hold that was not captured" : L"before a hold");
         endTouch(s.as<UIElement>());
     });
@@ -8289,6 +8327,8 @@ UIElement BuildAppRow(AppEntry const& app) {
 
     EnableDrag(row);
     row.DragStarting([id](UIElement const&, DragStartingEventArgs const& e) {
+        // EnableDrag cancelled a drag XAML began for a mouse or pen.
+        if (e.Cancel()) return;
         g_drag = {DragState::App, id, -1, -1};
         e.Data().SetText(id);
         // Pinning copies, so AcceptDrag must answer Copy or XAML refuses the drop.
@@ -9072,8 +9112,9 @@ void StyleText(xc::TextBlock const& t, std::wstring style) {
 
 
 // LIVE NODE RENDERER
-// Renders adaptive nodes into `panel`: texts, inline images, and groups as
-// weighted columns of subgroups.
+// Renders adaptive nodes into `panel`: texts and inline images at their
+// hint-align, and groups as weighted columns of subgroups at their
+// hint-textStacking.
 void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel) {
     for (auto const& n : nodes) {
         if (n.kind == LiveNode::Text) {
@@ -9083,11 +9124,18 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
             t.TextWrapping(n.wrap ? TextWrapping::WrapWholeWords : TextWrapping::NoWrap);
             t.TextTrimming(TextTrimming::CharacterEllipsis);
             if (n.maxLines > 0) t.MaxLines(n.maxLines);
+            t.TextAlignment(n.align == L"center"  ? TextAlignment::Center
+                            : n.align == L"right" ? TextAlignment::Right
+                                                  : TextAlignment::Left);
             panel.Children().Append(t);
         } else if (n.kind == LiveNode::Image) {
             if (auto img = UriImage(n.src, xm::Stretch::Uniform)) {
                 img.MaxHeight(64);
-                img.HorizontalAlignment(HorizontalAlignment::Left);
+                using HA = HorizontalAlignment;
+                img.HorizontalAlignment(n.align == L"center"    ? HA::Center
+                                        : n.align == L"right"   ? HA::Right
+                                        : n.align == L"stretch" ? HA::Stretch
+                                                                : HA::Left);
                 panel.Children().Append(img);
             }
         } else if (n.kind == LiveNode::Group) {
@@ -9099,6 +9147,11 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
                 row.ColumnDefinitions().Append(cd);
                 xc::StackPanel stack;
                 stack.Margin(ThicknessHelper::FromLengths(0, 0, 4, 0));
+                // Weather's Large tile centers its temperature on its icon.
+                using VA = VerticalAlignment;
+                stack.VerticalAlignment(sub.stacking == L"center"   ? VA::Center
+                                        : sub.stacking == L"bottom" ? VA::Bottom
+                                                                    : VA::Top);
                 RenderLiveNodes(sub.children, stack);
                 xc::Grid::SetColumn(stack, col++);
                 row.Children().Append(stack);
@@ -11138,6 +11191,8 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
     EnableDrag(t);
     t.DragStarting([gi, ti, id](UIElement const& sender,
                                 DragStartingEventArgs const& e) {
+        // EnableDrag cancelled a drag XAML began for a mouse or pen.
+        if (e.Cancel()) return;
         g_drag = {DragState::TileItem, id, gi, ti};
         auto fe = sender.as<FrameworkElement>();
         double w = fe.ActualWidth(), h = fe.ActualHeight();
@@ -11320,6 +11375,8 @@ UIElement BuildGroup(int gi) {
     });
     EnableDrag(grip);
     grip.DragStarting([gi](UIElement const&, DragStartingEventArgs const& e) {
+        // EnableDrag cancelled a drag XAML began for a mouse or pen.
+        if (e.Cancel()) return;
         g_drag = {DragState::GroupItem, L"", gi, -1};
         if (gi < (int)g_groupViews.size()) {
             g_dragSource = g_groupViews[gi].panel;
