@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.9.3
+// @version         0.9.4
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -493,6 +493,8 @@ bool g_dark = true;
 // Tint drawn over the composition backdrop (BuildBackdrop); null when the
 // composition backdrop failed and the root fell back to XAML acrylic.
 xc::Grid g_tintLayer{nullptr};
+// Fluent's 1px stroke around the frame, styled by RoundFrame.
+xc::Border g_frameStroke{nullptr};
 // The composition backdrop under g_tintLayer: its XAML host, its sprite, and
 // the Backdrop the sprite was last asked to show, -1 before the first, and
 // shows, which differs when Mica fell back to acrylic or Transparency effects,
@@ -9881,7 +9883,8 @@ void BuildBackdrop() {
 // FRAME ROUNDER
 // Rounds the window frame's corners in Fluent style and squares them in
 // Metro and full screen: g_root's background, the tint, and clips on g_root's
-// and the backdrop sprite's visuals, which also clip content at the corners.
+// and the backdrop sprite's visuals, which also clip content at the corners;
+// strokes the Fluent frame's edge as Windows 11 does the mobile device panel.
 void RoundFrame() {
     // Full screen meets the screen's edges, where rounding would show gaps.
     float radius =
@@ -9890,6 +9893,12 @@ void RoundFrame() {
     g_root.CornerRadius(corners);
     if (g_tintLayer) {
         g_tintLayer.CornerRadius(corners);
+    }
+    if (g_frameStroke) {
+        g_frameStroke.CornerRadius(corners);
+        g_frameStroke.BorderBrush(g_dark ? Brush(0x33, 0xFF, 0xFF, 0xFF)
+                                         : Brush(0x33, 0, 0, 0));
+        g_frameStroke.Visibility(radius > 0 ? Visibility::Visible : Visibility::Collapsed);
     }
     wf::Size size{(float)g_root.ActualWidth(), (float)g_root.ActualHeight()};
     try {
@@ -11785,6 +11794,11 @@ void Inject() {
         xc::Grid::SetColumnSpan(g_dialog, 3);
 
         BuildBackdrop();
+        // Before ApplyTheme, whose RoundFrame styles it.
+        g_frameStroke = xc::Border();
+        g_frameStroke.BorderThickness(ThicknessHelper::FromUniformLength(1));
+        g_frameStroke.IsHitTestVisible(false);
+        xc::Grid::SetColumnSpan(g_frameStroke, 3);
         ApplyTheme();
         g_root.Children().Append(BuildRail());
         auto apps = BuildAppColumn();
@@ -11793,6 +11807,7 @@ void Inject() {
         auto tiles = BuildTileArea();
         xc::Grid::SetColumn(tiles.as<FrameworkElement>(), 2);
         g_root.Children().Append(tiles);
+        g_root.Children().Append(g_frameStroke);
         BuildGrips();
         g_root.Children().Append(g_dialog);
         // A dialog outlives Start rebuilding its UI, as it outlives a hide.
@@ -11991,6 +12006,7 @@ void Remove() {
     g_root = nullptr;
     g_dragSource = nullptr;
     g_tintLayer = nullptr;
+    g_frameStroke = nullptr;
     g_appColumn = nullptr;
     g_appClip = nullptr;
     g_hamburger = nullptr;
