@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.11.0
+// @version         0.11.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -14113,6 +14113,23 @@ HWND FindSearchWindow() {
 }
 
 
+// START LAYOUT BOUNDS READER
+// Reads where layout puts Start in its window in DIPs, without the render
+// transforms by which Windows' open and close animations move it.
+wf::Rect StartLayoutBounds() {
+    float x = 0, y = 0;
+    for (DependencyObject node = g_root; node;
+         node = xm::VisualTreeHelper::GetParent(node)) {
+        if (auto el = node.try_as<UIElement>()) {
+            auto offset = el.ActualOffset();
+            x += offset.x;
+            y += offset.y;
+        }
+    }
+    return {x, y, (float)g_root.ActualWidth(), (float)g_root.ActualHeight()};
+}
+
+
 // START RECT PUBLISHER
 // Publishes where Start is on screen as properties of its CoreWindow for
 // SearchHost (ReadStartRect), and moves Search there once Start settles;
@@ -14125,7 +14142,7 @@ void PublishStartRect() {
     if (!start || !GetWindowRect(start, &window)) return;
     UINT dpi = GetDpiForWindow(start);
     double px = (dpi ? dpi : 96) / 96.0;
-    wf::Rect b = RootBounds();
+    wf::Rect b = StartLayoutBounds();
     if (b.Width <= 0 || b.Height <= 0) return;
     auto at = [px](LONG origin, float dips) {
         return origin + (LONG)std::lround(dips * px);
