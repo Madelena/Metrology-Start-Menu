@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.11.2
+// @version         0.11.3
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -14226,15 +14226,27 @@ void StretchSearch(bool on) {
     using FE = FrameworkElement;
     try {
         if (!g_searchRoot && on) {
+            static bool missed = false;
             auto page = Window::Current().Content();
-            if (page && xm::VisualTreeHelper::GetChildrenCount(page) > 0) {
-                g_searchRoot =
-                    xm::VisualTreeHelper::GetChild(page, 0).try_as<xc::Grid>();
+            // By name, as collapsed siblings can come before it.
+            int n = page ? xm::VisualTreeHelper::GetChildrenCount(page) : 0;
+            for (int i = 0; i < n && !g_searchRoot; i++) {
+                auto grid =
+                    xm::VisualTreeHelper::GetChild(page, i).try_as<xc::Grid>();
+                if (grid && grid.Name() == L"RootGrid") g_searchRoot = grid;
             }
-            if (!g_searchRoot || g_searchRoot.Name() != L"RootGrid") {
-                g_searchRoot = nullptr;
+            if (!g_searchRoot) {
+                if (!missed) Log(L"[search] no RootGrid among %d children", n);
+                missed = true;
                 return;
             }
+            Log(L"[search] RootGrid size %.0fx%.0f, min %.0fx%.0f, max "
+                L"%.0fx%.0f, align %d/%d",
+                g_searchRoot.Width(), g_searchRoot.Height(),
+                g_searchRoot.MinWidth(), g_searchRoot.MinHeight(),
+                g_searchRoot.MaxWidth(), g_searchRoot.MaxHeight(),
+                (int)g_searchRoot.HorizontalAlignment(),
+                (int)g_searchRoot.VerticalAlignment());
         }
         if (!g_searchRoot) return;
         if (!on) {
@@ -14251,8 +14263,9 @@ void StretchSearch(bool on) {
         }
         if (g_searchSaved.empty()) {
             for (auto const& prop :
-                 {FE::WidthProperty(), FE::HeightProperty(),
-                  FE::HorizontalAlignmentProperty(), FE::VerticalAlignmentProperty()}) {
+                 {FE::WidthProperty(), FE::HeightProperty(), FE::MaxWidthProperty(),
+                  FE::MaxHeightProperty(), FE::HorizontalAlignmentProperty(),
+                  FE::VerticalAlignmentProperty()}) {
                 g_searchSaved.push_back({prop, g_searchRoot.ReadLocalValue(prop)});
             }
         }
@@ -14260,6 +14273,9 @@ void StretchSearch(bool on) {
         double nan = std::numeric_limits<double>::quiet_NaN();
         if (!std::isnan(g_searchRoot.Width())) g_searchRoot.Width(nan);
         if (!std::isnan(g_searchRoot.Height())) g_searchRoot.Height(nan);
+        double inf = std::numeric_limits<double>::infinity();
+        if (g_searchRoot.MaxWidth() != inf) g_searchRoot.MaxWidth(inf);
+        if (g_searchRoot.MaxHeight() != inf) g_searchRoot.MaxHeight(inf);
         if (g_searchRoot.HorizontalAlignment() != HorizontalAlignment::Stretch) {
             g_searchRoot.HorizontalAlignment(HorizontalAlignment::Stretch);
         }
