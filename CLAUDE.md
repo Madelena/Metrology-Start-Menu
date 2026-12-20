@@ -114,7 +114,10 @@ update breaks something.
   other processes' CoreWindows, so they are found with `FindWindowExW`.
   Start publishes its rect as properties of its CoreWindow
   (`PublishStartRect`), and the mod in SearchHost fits Search to it
-  (`FitSearch`). SearchHost's log is in its package's `AC\Temp` folder.
+  (`FitSearch`), growing it by the margins around Search's visible panel
+  and stretching Search's `RootGrid`, which otherwise keeps its fixed size.
+  SearchHost's log is in its package's `AC\Temp` folder. Windhawk loads
+  into a SearchHost started after the mod's `Include` gained it.
 - **Notification database:** the types are `badge`, `tile`, `toast` and
   `toastCondensed`, and `toastCondensed` payloads are empty. Apps keep their
   last 20 toasts. `ExpiryTime` 0 means never expires. Join `HandlerId` to
