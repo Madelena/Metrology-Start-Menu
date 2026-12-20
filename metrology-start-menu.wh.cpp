@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.4
+// @version         0.10.5
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -7190,15 +7190,15 @@ FrameworkElement BuildLetterHeader(wchar_t letter) {
 
 
 // SECTION HEADER BUILDER
-// Builds the title above the Recently added or Most used section, styled as
-// a letter header but taking no clicks.
+// Builds the title above the Recently added or Most used section, placed as
+// a letter header but smaller than the rows below it, and taking no clicks.
 FrameworkElement BuildSectionHeader(wchar_t const* title) {
     xc::Grid header;
     header.Height(40);
     header.Padding(ThicknessHelper::FromLengths(12, 0, 0, 0));
     xc::TextBlock t;
     t.Text(title);
-    t.FontSize(16);
+    t.FontSize(12);
     t.VerticalAlignment(VerticalAlignment::Center);
     header.Children().Append(t);
     return header;
