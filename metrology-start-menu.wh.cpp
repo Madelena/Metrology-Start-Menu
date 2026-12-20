@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.0
+// @version         0.10.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -67,6 +67,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
   #! $min: 1
   #! $max: 20
+- recentFileNames: "off"
+  $name: File names on Recent files tiles
+  $description: Shows each file's name over its thumbnail on a live tile's Recent files faces. Default is Off.
+  $options:
+    - "off": "Off"
+    - "on": "On"
 - mediumTilesAcross: "3"
   $name: Tiles per group
   $description: How many Medium tiles fit across a group. Changing it keeps every tile, flowing them in reading order into the wider or narrower groups. Default is 3 Medium tiles.
@@ -388,6 +394,7 @@ struct Settings {
     std::atomic<int> flipSec;
     std::atomic<int> toasts;
     std::atomic<bool> entrance;
+    std::atomic<bool> recentNames;
     std::atomic<int> theme;
     std::atomic<int> tileStyle;
     std::atomic<int> background;
@@ -7525,6 +7532,8 @@ NowPlayingMap g_nowPlaying;
 // The recentToasts setting the tiles last rendered with, so ApplySettings can
 // tell when a change needs a redraw.
 int g_toastsRendered = 0;
+// The recentFileNames setting the tiles last rendered with, likewise.
+bool g_recentNamesRendered = false;
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 // Tile elements that only an image-load handler reaches, held strongly (see
@@ -8038,7 +8047,8 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 
 // RECENT FILE FACE MAKER
 // Makes a Recent files face as a feed tile draws a headline: the file's
-// thumbnail filling it under a 45% shade, its name at the top.
+// thumbnail filling it under a 45% shade, its name at the top while the
+// recentFileNames setting is on, else the thumbnail unshaded.
 xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     xc::Grid face;
     xc::Image img{nullptr};
@@ -8055,12 +8065,18 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     if (img) {
         face.Children().Append(img);
     }
-    // FaceFrame's shade at the 45% a feed headline uses.
-    xc::Grid shade;
-    shade.Background(Brush(45 * 255 / 100, 0, 0, 0));
-    face.Children().Append(shade);
+    bool named = g_settings.recentNames;
+    // FaceFrame's shade at the 45% a feed headline uses, only under a name.
+    if (named) {
+        xc::Grid shade;
+        shade.Background(Brush(45 * 255 / 100, 0, 0, 0));
+        face.Children().Append(shade);
+    }
     face.RequestedTheme(ElementTheme::Dark);
     AddBranding(face, chrome, true, true);
+    if (!named) {
+        return face;
+    }
     auto stack = ContentStack(true);
     bool large = chrome.size == 3;
     xc::TextBlock name;
@@ -10014,6 +10030,7 @@ void RenderTiles() {
     DetachTileCallbacks();
     g_chromes.clear();
     g_toastsRendered = g_settings.toasts;
+    g_recentNamesRendered = g_settings.recentNames;
     HWND wnd = FindStartWindow();
     UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
     g_iconScale = (dpi ? dpi : GetDpiForSystem()) / 96.0;
@@ -13538,6 +13555,9 @@ void LoadSettings() {
     PCWSTR entrance = Wh_GetStringSetting(L"entrance");
     g_settings.entrance = wcscmp(entrance, L"off") != 0;
     Wh_FreeStringSetting(entrance);
+    PCWSTR recentNames = Wh_GetStringSetting(L"recentFileNames");
+    g_settings.recentNames = wcscmp(recentNames, L"on") == 0;
+    Wh_FreeStringSetting(recentNames);
     // A missing or unknown value reads as its first, default, name.
     for (auto const& spec : kChoices) {
         PCWSTR value = Wh_GetStringSetting(spec.key);
@@ -13606,6 +13626,7 @@ void ApplySettings() {
     if (look) {
         ApplyAppearance();
     } else if (columns || g_settings.toasts != g_toastsRendered ||
+               g_settings.recentNames != g_recentNamesRendered ||
                GridFromSettings() != g_grid) {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();
