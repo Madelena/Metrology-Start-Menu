@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.0
+// @version         0.12.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -15340,68 +15340,13 @@ void FitSearch(HWND hwnd, WINDOWPOS* wp) {
 }
 
 
-// SEARCH LAYOUT LOGGER
-// Logs Search's window, its child windows and its XAML tree with bounds, from
-// which the inset of its visible panel inside the window can be measured.
-void LogSearchLayout(HWND hwnd) {
-    RECT now{};
-    GetWindowRect(hwnd, &now);
-    Log(L"[search] window %s at dpi %u, Windows asked %s, Start %s",
-        FormatRect(now).c_str(), GetDpiForWindow(hwnd),
-        FormatRect(g_searchWindows).c_str(), FormatRect(ReadStartRect()).c_str());
-    EnumChildWindows(
-        hwnd,
-        [](HWND child, LPARAM) -> BOOL {
-            wchar_t cls[96];
-            GetClassNameW(child, cls, ARRAYSIZE(cls));
-            RECT r{};
-            GetWindowRect(child, &r);
-            Log(L"[search] child %p [%s] %s %s", child, cls,
-                FormatRect(r).c_str(), IsWindowVisible(child) ? L"visible" : L"hidden");
-            return TRUE;
-        },
-        0);
-    try {
-        std::vector<std::pair<DependencyObject, int>> stack{
-            {Window::Current().Content(), 0}};
-        int lines = 0;
-        while (!stack.empty() && lines < 150) {
-            auto [node, depth] = stack.back();
-            stack.pop_back();
-            if (!node) continue;
-            if (auto fe = node.try_as<FrameworkElement>()) {
-                if (fe.Visibility() != Visibility::Visible) continue;
-                auto r = fe.TransformToVisual(nullptr).TransformBounds(
-                    {0, 0, (float)fe.ActualWidth(), (float)fe.ActualHeight()});
-                Log(L"[search] %*s%s#%s %.0f,%.0f %.0fx%.0f", depth * 2, L"",
-                    winrt::get_class_name(fe).c_str(), fe.Name().c_str(), r.X,
-                    r.Y, r.Width, r.Height);
-                lines++;
-            }
-            if (depth >= 14) continue;
-            int n = xm::VisualTreeHelper::GetChildrenCount(node);
-            for (int i = n - 1; i >= 0; i--) {
-                stack.push_back({xm::VisualTreeHelper::GetChild(node, i), depth + 1});
-            }
-        }
-    } catch (winrt::hresult_error const& e) {
-        Log(L"[search] no XAML tree: %08X", e.code().value);
-    }
-}
-
-
 // SEARCH WATCHER
 // Fits Search to SearchTarget while it shows, in case Windows uncloaked it
-// without a move, and logs its layout the first time it has shown for a tick.
+// without a move.
 void CALLBACK WatchSearch(HWND hwnd, UINT, UINT_PTR, DWORD) {
-    static int shownTicks = 0;
-    static bool logged = false;
     DWORD cloaked = 0;
     DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
-    if (cloaked || !IsWindowVisible(hwnd)) {
-        shownTicks = 0;
-        return;
-    }
+    if (cloaked || !IsWindowVisible(hwnd)) return;
     RECT now{};
     GetWindowRect(hwnd, &now);
     auto target =
@@ -15410,11 +15355,6 @@ void CALLBACK WatchSearch(HWND hwnd, UINT, UINT_PTR, DWORD) {
     if (target && !EqualRect(&now, &*target)) {
         SetWindowPos(hwnd, nullptr, now.left, now.top, now.right - now.left,
                      now.bottom - now.top, SWP_NOZORDER | SWP_NOACTIVATE);
-    }
-    // On the second tick, as the first can come before Search's layout.
-    if (++shownTicks == 2 && !logged) {
-        logged = true;
-        LogSearchLayout(hwnd);
     }
 }
 
