@@ -1621,6 +1621,7 @@ enum TaskbarOp { kTaskbarRead, kTaskbarPin, kTaskbarUnpin };
 struct TaskbarTask {
     std::wstring id;
     TaskbarOp op = kTaskbarRead;
+    bool verb = false;  // an unpin the shell's taskbarunpin verb can redo
 };
 
 // The queue and the states read, both under g_taskbarMutex; g_taskbarWake
@@ -1670,7 +1671,8 @@ void MarkTaskbarChanged() {
 
 // TASKBAR TASK RUNNER
 // Runs one task on the taskbar thread: reads whether an app can be pinned and
-// is, or pins or unpins it.
+// is, or pins or unpins it, falling back on the shell's verb for an unpin
+// the surface refuses.
 void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
     winrt::hstring app{task.id};
     auto h = static_cast<HSTRING>(winrt::get_abi(app));
@@ -1689,10 +1691,23 @@ void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
     }
     bool pin = task.op == kTaskbarPin;
     HRESULT hr = pin ? surface->PinTile(h, nullptr) : surface->UnpinTile(h, nullptr);
-    Log(L"[taskbar] %s %s: 0x%08X", pin ? L"pin" : L"unpin", task.id.c_str(),
-        (unsigned)hr);
+    Log(L"[taskbar] %s %s by the pin surface: 0x%08X", pin ? L"pin" : L"unpin",
+        task.id.c_str(), (unsigned)hr);
     if (SUCCEEDED(hr)) {
         MarkTaskbarChanged();
+    } else if (!pin && task.verb && !g_unloading) {
+        // The shell menu is built on the UI thread, as InvokeAppVerb's other
+        // callers do.
+        if (auto d = g_dispatcher) {
+            d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [id = task.id] {
+                if (g_unloading) {
+                    return;
+                }
+                Log(L"[taskbar] unpin %s by the shell's taskbarunpin verb",
+                    id.c_str());
+                InvokeAppVerb(id, "taskbarunpin");
+            });
+        }
     }
 }
 
@@ -1833,13 +1848,13 @@ void ForgetTaskbarPins() {
 
 // TASKBAR PIN REQUESTER
 // Pins an app to the taskbar or unpins it on the taskbar thread, and closes
-// Start.
-void RequestTaskbarPin(std::wstring const& id, bool pin) {
+// Start; `verb` says the shell offered taskbarunpin as the unpin's fallback.
+void RequestTaskbarPin(std::wstring const& id, bool pin, bool verb = false) {
     if (g_pinSurface != 1 || g_unloading) {
         return;
     }
     Log(L"[taskbar] %s %s asked", pin ? L"pin" : L"unpin", id.c_str());
-    QueueTaskbarTask({id, pin ? kTaskbarPin : kTaskbarUnpin});
+    QueueTaskbarTask({id, pin ? kTaskbarPin : kTaskbarUnpin, !pin && verb});
     CloseStart();
 }
 
@@ -6162,8 +6177,8 @@ void AddTaskbarItem(xc::MenuFlyoutSubItem const& more, std::wstring const& id,
     // The shell's verb misses pins of a shortcut other than the app's own,
     // such as File Explorer's, which IsTilePinned may catch.
     if (a.taskbarPinned || state.pinned == 1) {
-        more.Items().Append(MenuItem(L"Unpin from taskbar", [id] {
-            RequestTaskbarPin(id, false);
+        more.Items().Append(MenuItem(L"Unpin from taskbar", [id, verb = a.taskbarPinned] {
+            RequestTaskbarPin(id, false, verb);
         }, L"\uE77A"));
     } else if (state.canPin != 0) {
         more.Items().Append(MenuItem(L"Pin to taskbar", [id] {
