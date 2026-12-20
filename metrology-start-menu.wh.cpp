@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.8
+// @version         0.12.9
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -9098,6 +9098,8 @@ void StyleText(xc::TextBlock const& t, std::wstring style) {
         {L"caption", 12, false}, {L"body", 15, false},     {L"base", 15, true},
         {L"subtitle", 20, false}, {L"title", 24, false},   {L"subheader", 34, false},
         {L"header", 46, false},
+        // Not adaptive: the heading of this mod's own faces on Large tiles.
+        {L"largeHeading", 18, false},
     };
     double size = 12;
     for (auto const& s : kStyles) {
@@ -9393,7 +9395,7 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
         t.MaxLines(maxLines);
         stack.Children().Append(t);
     };
-    add(np.title, large ? L"subtitle" : L"base", 2);
+    add(np.title, large ? L"largeHeading" : L"base", 2);
     add(np.artist, L"captionSubtle", 1);
     if (large) add(np.album, L"captionSubtle", 1);
     face.Children().Append(stack);
@@ -9437,7 +9439,7 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     bool large = chrome.size == 3;
     xc::TextBlock name;
     name.Text(thumb.name);
-    StyleText(name, large ? L"subtitle" : L"base");
+    StyleText(name, large ? L"largeHeading" : L"base");
     name.TextWrapping(TextWrapping::WrapWholeWords);
     name.TextTrimming(TextTrimming::CharacterEllipsis);
     name.MaxLines(large ? 6 : 3);
@@ -9613,7 +9615,7 @@ FrameworkElement SteamStatsFace(SteamInfo const& info, Tile const& tile,
     };
     add(info.lastPlayed ? L"Last played " + PlayAgeText(info.lastPlayed)
                         : std::wstring(L"Not played yet"),
-        tile.size == 3 ? L"subtitle" : L"base", 2);
+        tile.size == 3 ? L"largeHeading" : L"base", 2);
     if (info.playtime > 0) {
         add(PlayTimeText(info.playtime) + L" played", L"captionSubtle", 1);
     }
@@ -9662,7 +9664,7 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
             auto stack = ContentStack(branded);
             xc::TextBlock t;
             t.Text(item.title);
-            StyleText(t, tile.size == 3 ? L"subtitle" : L"base");
+            StyleText(t, tile.size == 3 ? L"largeHeading" : L"base");
             t.TextWrapping(TextWrapping::WrapWholeWords);
             t.TextTrimming(TextTrimming::CharacterEllipsis);
             t.MaxLines(tile.size == 3 ? 6 : tile.size == 0 ? 0 : 3);
