@@ -113,8 +113,8 @@ All are right-click menus, also called context menus.
 
 | Term | Opens on | Holds today |
 | --- | --- | --- |
-| **Tile menu** | a tile | The Jump List, then Unpin from Start, Resize, Customize (Rename, Change icon, and a reset for each; Show name; Icon size), More (Turn live tile on/off, Live tile sources) |
-| **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More, Uninstall |
+| **Tile menu** | a tile | The Jump List, then Unpin from Start, Resize, Customize (Rename, Change icon, and a reset for each; Show name; Icon size), More (Turn live tile on/off, Live tile sources, then for an app tile Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location, App settings), Uninstall |
+| **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More (Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location, App settings), Uninstall |
 | **Tile area menu** | empty tile area | 1 to 6 columns, Theme, Tile style and Background submenus, Add RSS feed tile |
 | **Account menu** | Account button (left click) | Lock, Sign out |
 | **Power menu** | Power button (left click) | Sleep, Shut down, Restart |
@@ -129,6 +129,7 @@ All are right-click menus, also called context menus.
 | **Launch** | Open an app or a feed link. Start should close afterwards; today it stays open (#31). |
 | **Pin** | Add an app to the tile area as a tile, from the app menu or by dragging an app row. A new pin goes to the end of the first group. |
 | **Unpin** | Remove a tile from the tile area. The app stays installed. |
+| **Pin to taskbar, Unpin from taskbar** | Add an app to the taskbar or remove it, from More in the tile menu or the app menu; Start closes after either. Each shows only where it applies: for apps, not RSS tiles, documents or web links, as the app is pinned now, including pins made on the taskbar itself. Both go through the class Windows' own Start uses (`TaskbarPinnableSurface`), and both are hidden on a Windows without it. Not to be confused with Pin and Unpin, which are about Start. |
 | **Resize** | Change a tile's size from the tile menu. |
 | **Drag** | Press on a tile, an app row or a drag handle and move 12px or more; a shorter move counts as a click. |
 | **Drop** | Release a drag:<br>- on a tile, to put the dragged tile there<br>- on the new group zone, to start a group<br>- on another group, or the gap above it, to move a group in front of it<br>- below a column's last group, to move a group to the end of that column |

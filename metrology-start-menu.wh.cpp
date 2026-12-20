@@ -159,6 +159,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <appmodel.h>
 #include <dwmapi.h>
 #include <powrprof.h>
+#include <roapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -1418,6 +1419,8 @@ struct AppActions {
     bool runAs = false;
     bool openLocation = false;
     bool uninstall = false;
+    bool app = false;            // an app the taskbar could pin (AddTaskbarItem)
+    bool taskbarPinned = false;  // the shell offers to unpin it from the taskbar
     std::wstring familyName;   // packaged only
 };
 
@@ -1433,6 +1436,24 @@ winrt::com_ptr<IShellItem2> ParseAppItem(std::wstring const& id) {
     std::wstring path = L"shell:AppsFolder\\" + id;
     SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(item.put()));
     return item;
+}
+
+
+// APP ID CHECKER
+// Checks by its form alone whether an AppsFolder id names an app, not a
+// document or web link that a Start menu shortcut put there.
+bool LooksLikeApp(std::wstring const& id) {
+    if (id.find(L"://") != std::wstring::npos) {
+        return false;
+    }
+    if (id.find(L'!') != std::wstring::npos) {
+        return true;
+    }
+    // A path is the shortcut's target, so an app only when it is a program.
+    if (id.find(L'\\') != std::wstring::npos || id.find(L':') != std::wstring::npos) {
+        return id.size() > 4 && !_wcsicmp(id.c_str() + id.size() - 4, L".exe");
+    }
+    return true;
 }
 
 
@@ -1495,6 +1516,7 @@ AppActions ReadAppActions(std::wstring const& id) {
     if (!item) {
         return a;
     }
+    a.app = LooksLikeApp(id);
     WithShellMenu(item.get(), [&](IContextMenu* menu, HMENU hmenu) {
         for (int i = 0, n = GetMenuItemCount(hmenu); i < n; i++) {
             UINT cmd = GetMenuItemID(hmenu, i);
@@ -1508,6 +1530,8 @@ AppActions ReadAppActions(std::wstring const& id) {
             a.runAs |= !_wcsicmp(verb, L"RunAs");
             a.openLocation |= !_wcsicmp(verb, L"OpenFileLocation");
             a.uninstall |= !_wcsicmp(verb, L"Uninstall");
+            // Offered even in Start, where shell32 hides "taskbarpin".
+            a.taskbarPinned |= !_wcsicmp(verb, L"taskbarunpin");
         }
     });
     if (a.packaged) {
@@ -1556,6 +1580,267 @@ void InvokeAppVerb(std::wstring const& id, char const* verb) {
 wchar_t LetterOf(std::wstring const& name) {
     wchar_t c = name.empty() ? L'#' : (wchar_t)towupper(name[0]);
     return (c >= L'A' && c <= L'Z') ? c : L'#';
+}
+
+
+
+// =============================================================================
+// TASKBAR PINS
+// =============================================================================
+// Pins apps to the taskbar and unpins them for the app menus, on a thread of
+// its own, through the internal class Start's own Pin to taskbar uses.
+
+// TaskbarPinnableSurface's interface, undocumented, as the public symbols of
+// build 26100 give it after IInspectable's six slots; a null tile means the
+// app itself.
+struct IPinnableSurface : ::IInspectable {
+    virtual HRESULT __stdcall CanPinTile(HSTRING app, ::IInspectable* tile,
+                                         boolean* can) = 0;
+    virtual HRESULT __stdcall RequestPinTile(HSTRING, HSTRING, ::IInspectable*,
+                                             UINT64, boolean*) = 0;  // unused
+    virtual HRESULT __stdcall PinTile(HSTRING app, ::IInspectable* tile) = 0;
+    virtual HRESULT __stdcall IsTilePinned(HSTRING app, HSTRING tile,
+                                           boolean* pinned) = 0;
+    virtual HRESULT __stdcall CanUnpinTile(HSTRING, HSTRING, boolean*) = 0;  // unused
+    virtual HRESULT __stdcall UnpinTile(HSTRING app, HSTRING tile) = 0;
+};
+// IPinnableSurface's IID, as HKCR\Interface names it.
+constexpr GUID kIidPinnableSurface = {
+    0x1223AEA2, 0x547B, 0x4D03, {0x9E, 0x6C, 0x38, 0x8A, 0x43, 0x07, 0xA0, 0x7E}};
+// Where Explorer keeps the taskbar's pins, watched for changes made elsewhere.
+constexpr wchar_t kTaskbandKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband";
+
+// What the taskbar thread read for an app: 1 or 0, or -1 where the call
+// failed or has not answered yet.
+struct TaskbarState {
+    int canPin = -1;
+    int pinned = -1;
+};
+enum TaskbarOp { kTaskbarRead, kTaskbarPin, kTaskbarUnpin };
+struct TaskbarTask {
+    std::wstring id;
+    TaskbarOp op = kTaskbarRead;
+};
+
+// The queue and the states read, both under g_taskbarMutex; g_taskbarWake
+// tells the taskbar thread to look at the queue or to stop.
+std::mutex g_taskbarMutex;
+std::deque<TaskbarTask> g_taskbarQueue;
+std::map<std::wstring, TaskbarState> g_taskbarStates;
+HANDLE g_taskbarWake = nullptr;
+std::thread g_taskbarThread;
+// 1 once the taskbar thread holds the pin surface, 0 if it could not get it,
+// -1 before it tried; the menus offer the taskbar items only at 1.
+std::atomic<int> g_pinSurface{-1};
+// Set when the taskbar's pins changed, so the menus read them again
+// (ForgetTaskbarPins).
+std::atomic<bool> g_taskbarChanged{false};
+
+
+// PIN SURFACE ACTIVATOR
+// Activates TaskbarPinnableSurface and returns its IPinnableSurface, or null,
+// with the reason logged, when this Windows lacks the class or interface.
+winrt::com_ptr<IPinnableSurface> ActivatePinSurface() {
+    winrt::com_ptr<IPinnableSurface> surface;
+    winrt::com_ptr<::IInspectable> inspectable;
+    winrt::hstring cls{L"Windows.Internal.ApplicationModel.TaskbarPinnableSurface"};
+    HRESULT hr = RoActivateInstance(static_cast<HSTRING>(winrt::get_abi(cls)),
+                                    inspectable.put());
+    if (SUCCEEDED(hr)) {
+        hr = inspectable->QueryInterface(kIidPinnableSurface, surface.put_void());
+    }
+    Log(L"[taskbar] pin surface %s: 0x%08X",
+        surface ? L"ready" : L"unavailable, taskbar items hidden", (unsigned)hr);
+    return surface;
+}
+
+
+// TASKBAR CHANGE MARKER
+// Marks the taskbar's pins changed: forgets every state read, and has the
+// next menu read each app's actions again (ForgetTaskbarPins).
+void MarkTaskbarChanged() {
+    {
+        std::lock_guard lock(g_taskbarMutex);
+        g_taskbarStates.clear();
+    }
+    g_taskbarChanged = true;
+}
+
+
+// TASKBAR TASK RUNNER
+// Runs one task on the taskbar thread: reads whether an app can be pinned and
+// is, or pins or unpins it.
+void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
+    winrt::hstring app{task.id};
+    auto h = static_cast<HSTRING>(winrt::get_abi(app));
+    if (task.op == kTaskbarRead) {
+        boolean can = 0, pinned = 0;
+        HRESULT canHr = surface->CanPinTile(h, nullptr, &can);
+        HRESULT pinnedHr = surface->IsTilePinned(h, nullptr, &pinned);
+        TaskbarState state{SUCCEEDED(canHr) ? (int)!!can : -1,
+                           SUCCEEDED(pinnedHr) ? (int)!!pinned : -1};
+        Log(L"[taskbar] %s: can pin %d (0x%08X), pinned %d (0x%08X)",
+            task.id.c_str(), state.canPin, (unsigned)canHr, state.pinned,
+            (unsigned)pinnedHr);
+        std::lock_guard lock(g_taskbarMutex);
+        g_taskbarStates[task.id] = state;
+        return;
+    }
+    bool pin = task.op == kTaskbarPin;
+    HRESULT hr = pin ? surface->PinTile(h, nullptr) : surface->UnpinTile(h, nullptr);
+    Log(L"[taskbar] %s %s: 0x%08X", pin ? L"pin" : L"unpin", task.id.c_str(),
+        (unsigned)hr);
+    if (SUCCEEDED(hr)) {
+        MarkTaskbarChanged();
+    }
+}
+
+
+// THE TASKBAR THREAD
+// Runs the taskbar thread until the mod unloads: gets the pin surface, runs
+// queued tasks, and marks the pins changed whenever Explorer rewrites them,
+// so a pin made on the taskbar itself shows in the menus too.
+void RunTaskbarThread() {
+    // The surface's calls reach into Explorer and wait on the shell's task
+    // pool, so they stay off Start's STA UI thread.
+    HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+        winrt::com_ptr<IPinnableSurface> surface;
+        // An exception escaping a std::thread would end Start.
+        try {
+            surface = ActivatePinSurface();
+        } catch (...) {
+            Log(L"[taskbar] pin surface failed: unknown exception");
+        }
+        g_pinSurface = surface ? 1 : 0;
+        HKEY key = nullptr;
+        HANDLE changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        RegOpenKeyExW(HKEY_CURRENT_USER, kTaskbandKey, 0, KEY_NOTIFY, &key);
+        // Armed again after each change, since a notification fires once.
+        auto watch = [&] {
+            return key && changed &&
+                   RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_LAST_SET,
+                                           changed, TRUE) == ERROR_SUCCESS;
+        };
+        bool watching = surface && watch();
+        if (surface && !watching) {
+            Log(L"[taskbar] cannot watch the taskbar's pins");
+        }
+        while (!g_unloading) {
+            HANDLE waits[] = {g_taskbarWake, changed};
+            DWORD r = WaitForMultipleObjects(watching ? 2 : 1, waits, FALSE, INFINITE);
+            if (g_unloading || r == WAIT_FAILED) {
+                break;
+            }
+            if (r == WAIT_OBJECT_0 + 1) {
+                Log(L"[taskbar] pins changed");
+                MarkTaskbarChanged();
+                watching = watch();
+                continue;
+            }
+            for (;;) {
+                TaskbarTask task;
+                {
+                    std::lock_guard lock(g_taskbarMutex);
+                    if (g_taskbarQueue.empty() || g_unloading) break;
+                    task = std::move(g_taskbarQueue.front());
+                    g_taskbarQueue.pop_front();
+                }
+                if (!surface) {
+                    continue;
+                }
+                try {
+                    RunTaskbarTask(surface.get(), task);
+                } catch (...) {
+                    Log(L"[taskbar] %s failed: unknown exception", task.id.c_str());
+                }
+            }
+        }
+        if (key) {
+            RegCloseKey(key);
+        }
+        if (changed) {
+            CloseHandle(changed);
+        }
+    }
+    if (SUCCEEDED(init)) {
+        CoUninitialize();
+    }
+}
+
+
+// TASKBAR TASK QUEUER
+// Queues a task for the taskbar thread: a read behind the rest, a pin or
+// unpin ahead of them.
+void QueueTaskbarTask(TaskbarTask task) {
+    {
+        std::lock_guard lock(g_taskbarMutex);
+        if (task.op == kTaskbarRead) {
+            g_taskbarQueue.push_back(std::move(task));
+        } else {
+            g_taskbarQueue.push_front(std::move(task));
+        }
+    }
+    if (g_taskbarWake) {
+        SetEvent(g_taskbarWake);
+    }
+}
+
+
+// TASKBAR STATE GETTER
+// Gets what the taskbar thread has read for an app without waiting, asking
+// for a read when it has none, so a later menu knows.
+TaskbarState GetTaskbarState(std::wstring const& id) {
+    if (g_pinSurface != 1) {
+        return {};
+    }
+    {
+        std::lock_guard lock(g_taskbarMutex);
+        if (auto it = g_taskbarStates.find(id); it != g_taskbarStates.end()) {
+            return it->second;
+        }
+        // Stands for the read until it answers, so it is asked for once.
+        g_taskbarStates[id] = {};
+    }
+    QueueTaskbarTask({id, kTaskbarRead});
+    return {};
+}
+
+
+// TASKBAR STATE PREFETCHER
+// Asks for every app tile's taskbar state, so tile menus open knowing it.
+void PrefetchTaskbarStates() {
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            if (!t.id.starts_with(L"rss:") && LooksLikeApp(t.id)) {
+                GetTaskbarState(t.id);
+            }
+        }
+    }
+}
+
+
+// TASKBAR PIN FORGETTER
+// Forgets the app actions read before the taskbar's pins last changed, so
+// the next menu reads again whether each app is pinned; UI thread only.
+void ForgetTaskbarPins() {
+    if (g_taskbarChanged.exchange(false)) {
+        g_appActions.clear();
+    }
+}
+
+
+// TASKBAR PIN REQUESTER
+// Pins an app to the taskbar or unpins it on the taskbar thread, and closes
+// Start.
+void RequestTaskbarPin(std::wstring const& id, bool pin) {
+    if (g_pinSurface != 1 || g_unloading) {
+        return;
+    }
+    Log(L"[taskbar] %s %s asked", pin ? L"pin" : L"unpin", id.c_str());
+    QueueTaskbarTask({id, pin ? kTaskbarPin : kTaskbarUnpin});
+    CloseStart();
 }
 
 
@@ -5634,6 +5919,29 @@ void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id) {
 }
 
 
+// TASKBAR ITEM ADDER
+// Adds Pin to taskbar or Unpin from taskbar to `more`, as the app is pinned
+// now, or neither for what the taskbar cannot pin or without the pin surface.
+void AddTaskbarItem(xc::MenuFlyoutSubItem const& more, std::wstring const& id,
+                    AppActions const& a) {
+    if (!a.app || g_pinSurface != 1) {
+        return;
+    }
+    TaskbarState state = GetTaskbarState(id);
+    // The shell's verb misses pins of a shortcut other than the app's own,
+    // such as File Explorer's, which IsTilePinned may catch.
+    if (a.taskbarPinned || state.pinned == 1) {
+        more.Items().Append(MenuItem(L"Unpin from taskbar", [id] {
+            RequestTaskbarPin(id, false);
+        }, L"\uE77A"));
+    } else if (state.canPin != 0) {
+        more.Items().Append(MenuItem(L"Pin to taskbar", [id] {
+            RequestTaskbarPin(id, true);
+        }, L"\uE718"));
+    }
+}
+
+
 // APP ITEM ADDER
 // Adds More, holding whatever the caller put in `more` plus the app actions
 // that apply, then Uninstall; an RSS tile gets only the caller's items.
@@ -5643,8 +5951,11 @@ void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
     more.Icon(Glyph(L"\uE712"));
     AppActions a;
     if (!id.starts_with(L"rss:")) {
+        ForgetTaskbarPins();
         a = ReadAppActions(id);
     }
+    // Ahead of Run as administrator, as in Windows 10.
+    AddTaskbarItem(more, id, a);
     if (a.runAs) {
         more.Items().Append(MenuItem(L"Run as administrator", [id] {
             InvokeAppVerb(id, "RunAs");
@@ -11828,6 +12139,7 @@ void Inject() {
                     // The fallback for app changes no watcher reported.
                     RequestAppsRefresh(kAskOpen);
                     PrefetchJumpLists();
+                    PrefetchTaskbarStates();
                     SettleFlips();
                     // Before the refit, which fits columns beside a new panel.
                     RefreshCompanion();
@@ -12278,7 +12590,8 @@ void RunWorker() {
 // THE MOD INITIALIZER
 // Initializes the mod: pins its DLL, loads the settings, then starts the
 // worker (RunWorker), the button thread (RunButtonThread), the jump thread
-// (RunJumpThread) and the media session watcher (WatchMedia).
+// (RunJumpThread), the media session watcher (WatchMedia) and the taskbar
+// thread (RunTaskbarThread).
 BOOL Wh_ModInit() {
     // A pinned DLL that Windhawk loads again keeps its globals from the unload.
     g_unloading = false;
@@ -12306,17 +12619,28 @@ BOOL Wh_ModInit() {
     if (!g_buttonWake) {
         g_buttonWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     }
+    {
+        // A reloaded DLL's old states came from the old thread's surface.
+        std::lock_guard lock(g_taskbarMutex);
+        g_taskbarQueue.clear();
+        g_taskbarStates.clear();
+    }
+    g_pinSurface = -1;
+    if (!g_taskbarWake) {
+        g_taskbarWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
     g_worker = std::thread(RunWorker);
     g_buttonThread = std::thread(RunButtonThread);
     g_jumpThread = std::thread(RunJumpThread);
     g_mediaThread = std::thread(WatchMedia);
+    g_taskbarThread = std::thread(RunTaskbarThread);
     return TRUE;
 }
 
 
 // THE MOD UNINITIALIZER
-// Uninitializes the mod: stops the worker, the button thread and the media
-// session watcher, and restores Start.
+// Uninitializes the mod: stops the worker, the button, jump and taskbar
+// threads and the media session watcher, and restores Start.
 void Wh_ModUninit() {
     Log(L"[uninit] %s", WH_MOD_VERSION);
     g_unloading = true;
@@ -12329,6 +12653,9 @@ void Wh_ModUninit() {
         std::lock_guard lock(g_jumpMutex);
     }
     g_jumpCv.notify_all();
+    if (g_taskbarWake) {
+        SetEvent(g_taskbarWake);
+    }
     if (g_worker.joinable()) {
         g_worker.join();
     }
@@ -12340,6 +12667,10 @@ void Wh_ModUninit() {
     }
     if (g_jumpThread.joinable()) {
         g_jumpThread.join();
+    }
+    // Waits out a pin or unpin already in Explorer's hands.
+    if (g_taskbarThread.joinable()) {
+        g_taskbarThread.join();
     }
     HWND wnd = FindStartWindow();
     DWORD tid = wnd ? GetWindowThreadProcessId(wnd, nullptr) : 0;
