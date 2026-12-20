@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.14.3
+// @version         0.14.5
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -374,6 +374,15 @@ constexpr int kGalleryOrderMenu[] = {kOrderName, kOrderDate, kOrderCreated,
 // What a gallery tile's id holds before its folder's path.
 constexpr std::wstring_view kGalleryPrefix = L"gallery:";
 
+// A picture folder or file added to any tile, shown on it while `on`, in
+// `order` (a GalleryOrder).
+struct TileGallery {
+    std::wstring path;
+    bool on = true;
+    bool subfolders = false;  // a folder's subfolders read too
+    int order = kOrderName;
+};
+
 // Values of Tile::iconSize, indexing the names layout.json and the Icon size
 // submenu use for them.
 enum IconSize { kIconDefault, kIconLarge, kIconFit };
@@ -394,6 +403,7 @@ struct Tile {
     int sources = -1;    // kSource bits, -1 for the default (TileSources)
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
     std::vector<TileNote> notes;
+    std::vector<TileGallery> galleries;
     int galleryOrder = kOrderName;  // a gallery tile's GalleryOrder
     bool gallerySubfolders = false;  // its folder's subfolders read too
     // The name on its faces (Show name); DefaultShowName gives its default.
@@ -676,7 +686,13 @@ xc::ScrollViewer g_appScroll{nullptr};
 xc::Grid g_jumpOverlay{nullptr};
 xc::StackPanel g_tileColumns{nullptr};
 // What a dialog's Browse button picks (DescribePick).
-enum PickKind { kPickIcon, kPickFolder, kPickNote, kPickNoteFolder };
+enum PickKind {
+    kPickIcon,
+    kPickFolder,
+    kPickNote,
+    kPickNoteFolder,
+    kPickPicture
+};
 // What a dialog asks for and does with the answer (ShowDialog). It holds no
 // XAML, as a file picker's thread may release it.
 struct DialogSpec {
@@ -1209,6 +1225,28 @@ void SaveLayout() {
                 }
                 jt.SetNamedValue(L"notes", jnotes);
             }
+            if (!t.galleries.empty()) {
+                wj::JsonArray jgalleries;
+                for (auto const& x : t.galleries) {
+                    wj::JsonObject jx;
+                    jx.SetNamedValue(L"path",
+                                     wj::JsonValue::CreateStringValue(x.path));
+                    jx.SetNamedValue(L"on",
+                                     wj::JsonValue::CreateBooleanValue(x.on));
+                    if (x.subfolders) {
+                        jx.SetNamedValue(
+                            L"subfolders",
+                            wj::JsonValue::CreateBooleanValue(true));
+                    }
+                    if (x.order != kOrderName) {
+                        jx.SetNamedValue(L"order",
+                                         wj::JsonValue::CreateStringValue(
+                                             kGalleryOrderKeys[x.order]));
+                    }
+                    jgalleries.Append(jx);
+                }
+                jt.SetNamedValue(L"galleries", jgalleries);
+            }
             if (t.gallerySubfolders) {
                 jt.SetNamedValue(L"gallerySubfolders",
                                  wj::JsonValue::CreateBooleanValue(true));
@@ -1406,6 +1444,19 @@ bool LoadLayout() {
                         {path, jn.GetNamedBoolean(L"on", true),
                          jn.GetNamedBoolean(L"subfolders", false)});
                 }
+            }
+            for (auto const& xv :
+                 jt.GetNamedArray(L"galleries", wj::JsonArray())) {
+                auto jx = xv.GetObject();
+                TileGallery x;
+                x.path = jx.GetNamedString(L"path", L"");
+                x.on = jx.GetNamedBoolean(L"on", true);
+                x.subfolders = jx.GetNamedBoolean(L"subfolders", false);
+                std::wstring key(jx.GetNamedString(L"order", L""));
+                for (int i = 0; i < (int)std::size(kGalleryOrderKeys); i++) {
+                    if (key == kGalleryOrderKeys[i]) x.order = i;
+                }
+                if (!x.path.empty()) t.galleries.push_back(std::move(x));
             }
             t.gallerySubfolders =
                 jt.GetNamedBoolean(L"gallerySubfolders", false);
@@ -7371,7 +7422,25 @@ std::optional<Gallery> ReadGallery(FileSource const& s, FileState& st, HDC dc) {
     st.dir = s.path;
     st.deep = s.deep;
     std::vector<FoundFile> files;
-    bool listed = ListFolder(s.path, kGalleryTypes, files, s.deep);
+    bool listed = false;
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (GetFileAttributesExW(s.path.c_str(), GetFileExInfoStandard, &a) &&
+        !(a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        // A single picture: its folder is watched, as for a note (ReadNotes).
+        size_t slash = s.path.find_last_of(L"\\/");
+        st.dir = slash == std::wstring::npos ? s.path : s.path.substr(0, slash);
+        if (st.dir.size() == 2 && st.dir[1] == L':') st.dir += L'\\';
+        st.deep = false;
+        listed = true;
+        if (HasExtension(s.path, kGalleryTypes)) {
+            files.push_back({s.path, PathFindFileNameW(s.path.c_str()),
+                             Ticks(a.ftLastWriteTime),
+                             ((uint64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow,
+                             a.dwFileAttributes, Ticks(a.ftCreationTime)});
+        }
+    } else {
+        listed = ListFolder(s.path, kGalleryTypes, files, s.deep);
+    }
     std::wstring listing = SignListing(files, listed);
     ULONGLONG now = GetTickCount64();
     bool reshuffle =
@@ -7557,9 +7626,10 @@ std::vector<NoteSpan> ParseInline(std::wstring const& s) {
 
 
 // NOTE PARSER
-// Parses a note's Markdown into its title, its first heading else `fallback`,
-// and up to kNoteLinesMax lines of the subset a note face draws: front matter,
-// rules, images and embeds dropped, code as plain text, callouts as quotes.
+// Parses a note's Markdown into its title, `fallback` (the file's name), and
+// up to kNoteLinesMax lines of the subset a note face draws: headings, front
+// matter, rules, images and embeds dropped, code as plain text, callouts as
+// quotes.
 Note ParseNote(std::wstring const& text, std::wstring const& fallback) {
     Note note;
     std::vector<std::wstring> rows;
@@ -7646,14 +7716,8 @@ Note ParseNote(std::wstring const& text, std::wstring const& fallback) {
         size_t hashes = std::min(t.find_first_not_of(L'#'), t.size());
         if (hashes >= 1 && hashes <= 6 &&
             (hashes == t.size() || t[hashes] == L' ')) {
-            std::wstring h = Trim(t.substr(hashes));
-            while (!h.empty() && h.back() == L'#') h.pop_back();
-            if (note.title.empty() && !Trim(h).empty()) {
-                note.title = Trim(plain(ParseInline(SimplifyLinks(h))));
-                continue;
-            }
-            line.kind = NoteLine::Heading;
-            add(line, h);
+            // The file's name titles the face, so headings only repeat it or
+            // take room from the text.
             continue;
         }
         if (t[0] == L'>') {
@@ -7717,9 +7781,7 @@ Note ParseNote(std::wstring const& text, std::wstring const& fallback) {
         line.indent = 0;
         add(line, t);
     }
-    if (note.title.empty()) {
-        note.title = fallback;
-    }
+    note.title = fallback;
     return note;
 }
 
@@ -11621,24 +11683,36 @@ int GalleryPx(Tile const& tile) {
 }
 
 
+Gallery const* FindGallery(std::wstring const& path, bool deep, int order,
+                           Tile const& tile);
+
+
 // GALLERY FINDER
-// Finds what g_files holds for a gallery tile, read at its size or, until a
-// read at a new size comes in, at another; nullptr for any other tile or a
-// gallery not read yet.
+// Finds what g_files holds for a gallery tile's own pictures (FindGallery);
+// nullptr for any other tile or a gallery not read yet.
 Gallery const* FindGallery(Tile const& tile) {
     std::wstring folder = GalleryFolder(tile.id);
     if (folder.empty()) {
         return nullptr;
     }
+    return FindGallery(folder, tile.gallerySubfolders, tile.galleryOrder,
+                       tile);
+}
+
+
+// GALLERY SOURCE FINDER
+// Finds what g_files holds for the pictures at `path`, read as `deep` and
+// `order` say for `tile`, at its size or, until a read at a new size comes
+// in, at another; nullptr when not read yet.
+Gallery const* FindGallery(std::wstring const& path, bool deep, int order,
+                           Tile const& tile) {
     auto it = g_files.galleries.find(
-        GalleryKey(folder, tile.gallerySubfolders, tile.galleryOrder,
-                   GalleryPx(tile)));
+        GalleryKey(path, deep, order, GalleryPx(tile)));
     if (it != g_files.galleries.end()) {
         return &it->second;
     }
     // The key up to its side, which comes last.
-    std::wstring stem =
-        GalleryKey(folder, tile.gallerySubfolders, tile.galleryOrder, 0);
+    std::wstring stem = GalleryKey(path, deep, order, 0);
     stem.pop_back();
     for (auto const& [key, gallery] : g_files.galleries) {
         if (key.starts_with(stem)) return &gallery;
@@ -11669,6 +11743,11 @@ void PublishFileSources() {
             // Notes switched off too, since the menu shows their status.
             for (auto const& n : t.notes) {
                 add({false, n.path, kOrderName, 0, n.subfolders});
+            }
+            for (auto const& x : t.galleries) {
+                if (t.live && x.on) {
+                    add({true, x.path, x.order, GalleryPx(t), x.subfolders});
+                }
             }
         }
     }
@@ -12731,6 +12810,16 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     if (calendar) {
         faces.push_back(calendar);
         withIcon = true;
+    }
+    // Pictures added to a tile, after its feeds and calendars.
+    for (auto const& x : tile.galleries) {
+        auto gallery =
+            x.on ? FindGallery(x.path, x.subfolders, x.order, tile) : nullptr;
+        if (!gallery) continue;
+        for (auto const& image : gallery->images) {
+            faces.push_back(GalleryFace(image, chrome));
+            withIcon = true;
+        }
     }
     // Notes are not the tile's own content either; Small has no room for one.
     for (auto const& n : tile.notes) {
@@ -13986,10 +14075,9 @@ std::wstring FeedStatus(std::wstring const& url, int64_t maxAge = 0) {
 
 
 // GALLERY STATUS DESCRIBER
-// Describes what g_files holds now for a gallery tile's pictures, as
+// Describes `gallery`, what g_files holds now for a gallery's pictures, as
 // BuildSourcesMenu shows it.
-std::wstring GalleryStatus(Tile const& tile) {
-    Gallery const* gallery = FindGallery(tile);
+std::wstring GalleryStatus(Gallery const* gallery) {
     if (!gallery) return L"not read yet";
     if (gallery->missing) return L"folder not found";
     size_t n = gallery->images.size();
@@ -14074,7 +14162,7 @@ void ShowPathDialog(wchar_t const* title, std::wstring const& path,
     spec->checked = deep;
     spec->title = title;
     spec->placeholder =
-        notes ? L"Markdown file or folder path" : L"Folder path";
+        notes ? L"Markdown file or folder path" : L"Picture or folder path";
     spec->text = path;
     spec->action = action;
     if (notes) {
@@ -14082,7 +14170,7 @@ void ShowPathDialog(wchar_t const* title, std::wstring const& path,
         spec->hint = L"A folder shows its " + std::to_wstring(kNotesMax) +
                      L" most recently changed notes.";
     } else {
-        spec->picks = {kPickFolder};
+        spec->picks = {kPickPicture, kPickFolder};
     }
     // Weak, as the spec holds this function.
     std::weak_ptr<DialogSpec> weak = spec;
@@ -14091,7 +14179,7 @@ void ShowPathDialog(wchar_t const* title, std::wstring const& path,
         if (full.empty()) {
             return std::wstring(
                 notes ? L"Type the full path of a Markdown file or a folder."
-                      : L"Type the full path of a folder.");
+                      : L"Type the full path of a picture or a folder.");
         }
         auto spec = weak.lock();
         apply(full, spec && spec->checked);
@@ -14144,8 +14232,8 @@ void ShowSteamPicker() {
 // LIVE SOURCE MENU BUILDER
 // Builds the Live tile sources submenu, disabled while live tile is off: a
 // check per source the tile offers with its status, a submenu per feed,
-// calendar or notes source to show, edit or remove it, then Add RSS feed,
-// Add calendar and Add notes.
+// calendar, notes source or gallery to show, edit or remove it, then Add RSS
+// feed, Add calendar, Add notes and Add gallery.
 xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     std::wstring id = tile.id;
     bool isFeed = id.starts_with(L"rss:");
@@ -14166,7 +14254,7 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
         // secondary-colored text, and needs no accelerator to show.
         item.KeyboardAcceleratorTextOverride(
             steam     ? SteamStatus(tile, bit)
-            : gallery ? GalleryStatus(tile)
+            : gallery ? GalleryStatus(FindGallery(tile))
                       : SourceStatus(tile, bit));
         item.IsChecked(sources & bit);
         item.Click([gi, ti, id, bit](auto&&, auto&&) {
@@ -14307,6 +14395,75 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     for (auto const& n : tile.notes) {
         addNotes(n);
     }
+
+    // Adds an added gallery's submenu, as addNotes does a notes source's.
+    auto addGallery = [&](TileGallery const& x) {
+        std::wstring path = x.path;
+        // Changes this gallery, matched by its path, on the tile.
+        auto edit = [gi, ti, id, path](std::function<void(TileGallery&)> f) {
+            EditTile(gi, ti, id, [&](Tile& t) {
+                for (auto& y : t.galleries) {
+                    if (y.path == path) f(y);
+                }
+            });
+        };
+        xc::MenuFlyoutSubItem item;
+        item.Text(PathTitle(path) + L" (" +
+                  GalleryStatus(FindGallery(path, x.subfolders, x.order,
+                                            tile)) +
+                  L")");
+        if (x.on) item.Icon(Glyph(L"\uE73E"));
+        xc::ToggleMenuFlyoutItem show;
+        show.Text(L"Show on tile");
+        show.IsChecked(x.on);
+        show.Click([edit](auto&&, auto&&) {
+            edit([](TileGallery& y) { y.on = !y.on; });
+        });
+        item.Items().Append(show);
+        // A single picture has no subfolders or order.
+        if (!HasExtension(path, kGalleryTypes)) {
+            xc::ToggleMenuFlyoutItem subfolders;
+            subfolders.Text(L"Include subfolders");
+            subfolders.IsChecked(x.subfolders);
+            subfolders.Click([edit](auto&&, auto&&) {
+                edit([](TileGallery& y) { y.subfolders = !y.subfolders; });
+            });
+            item.Items().Append(subfolders);
+            xc::MenuFlyoutSubItem order;
+            order.Text(L"Order");
+            for (int v : kGalleryOrderMenu) {
+                xc::ToggleMenuFlyoutItem choice;
+                choice.Text(kGalleryOrderNames[v]);
+                choice.IsChecked(x.order == v);
+                choice.Click([edit, v](auto&&, auto&&) {
+                    edit([v](TileGallery& y) { y.order = v; });
+                });
+                order.Items().Append(choice);
+            }
+            item.Items().Append(order);
+        }
+        bool deep = x.subfolders;
+        item.Items().Append(MenuItem(L"Edit gallery...", [edit, path, deep] {
+            ShowPathDialog(L"Edit gallery", path, deep, L"Save", false,
+                           [edit](std::wstring const& changed, bool sub) {
+                edit([&](TileGallery& y) {
+                    y.path = changed;
+                    y.subfolders = sub;
+                });
+            });
+        }, L"\uE70F"));
+        item.Items().Append(MenuItem(L"Remove gallery", [gi, ti, id, path] {
+            EditTile(gi, ti, id, [&](Tile& t) {
+                std::erase_if(t.galleries, [&](TileGallery const& y) {
+                    return y.path == path;
+                });
+            });
+        }, L"\uE74D"));
+        sub.Items().Append(item);
+    };
+    for (auto const& x : tile.galleries) {
+        addGallery(x);
+    }
     // Adds a feed or calendar by its feed key; one the tile has already is
     // switched on instead.
     auto add = [gi, ti, id](std::wstring const& url) {
@@ -14347,6 +14504,24 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
             });
         });
     }, L"\uE70B"));
+    sub.Items().Append(MenuItem(L"Add gallery...", [gi, ti, id] {
+        ShowPathDialog(L"Add gallery", L"", false, L"Add gallery", false,
+                       [gi, ti, id](std::wstring const& path, bool deep) {
+            EditTile(gi, ti, id, [&](Tile& t) {
+                // A gallery the tile has already is switched on instead.
+                auto it = std::find_if(t.galleries.begin(), t.galleries.end(),
+                                       [&](TileGallery const& x) {
+                    return !_wcsicmp(x.path.c_str(), path.c_str());
+                });
+                if (it != t.galleries.end()) {
+                    it->on = true;
+                    it->subfolders = deep;
+                } else {
+                    t.galleries.push_back({path, true, deep});
+                }
+            });
+        });
+    }, L"\uE8B9"));
     return sub;
 }
 
@@ -15382,7 +15557,11 @@ struct PickSpec {
 PickSpec DescribePick(int kind) {
     switch (kind) {
         case kPickFolder:
-            return {true, {}, L"", L"Choose a picture folder", L"Browse...",
+            return {true, {}, L"", L"Choose a picture folder",
+                    L"Browse folder...", false};
+        case kPickPicture:
+            return {false, {std::begin(kGalleryTypes), std::end(kGalleryTypes)},
+                    L"Pictures", L"Choose a picture", L"Browse file...",
                     false};
         case kPickNote:
             return {false, {std::begin(kNoteTypes), std::end(kNoteTypes)},
