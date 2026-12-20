@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.1
+// @version         0.10.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -162,6 +162,11 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: How much larger tiles and the gaps between them are in full screen mode. Icons and names keep their size. Default is 125.
   #! $min: 100
   #! $max: 200
+- fullScreenAppColumns: 3
+  $name: Full screen All apps columns
+  $description: Columns of apps in full screen mode's All apps view, as many as fit on the screen. Each letter still starts a new row. Default is 3.
+  #! $min: 1
+  #! $max: 6
 */
 // ==/WindhawkModSettings==
 
@@ -400,6 +405,7 @@ struct Settings {
     std::atomic<int> background;
     std::atomic<int> fullScreen;
     std::atomic<int> fullScreenScale; // percent
+    std::atomic<int> fullAppColumns;
     std::atomic<int> groupCells;
     std::atomic<int> tileSize;
     std::atomic<int> tileGap;
@@ -7154,6 +7160,46 @@ FrameworkElement BuildSectionHeader(wchar_t const* title) {
 }
 
 
+// The gap between full screen's All apps columns, and the column count the
+// list was last rendered with (RefitAppList).
+constexpr double kAppColumnGap = 32;
+int g_appColumnsRendered = 1;
+
+
+// APP LIST COLUMN COUNTER
+// Counts the columns of app rows: 1, or in full screen mode the
+// fullScreenAppColumns setting cut to as many as fit beside the rail.
+int AppListColumns() {
+    if (!IsFullScreen()) {
+        return 1;
+    }
+    double width = (g_fullWidth > 0 ? g_fullWidth : FullScreenSize().Width) - kRailWidth;
+    int fit = (int)std::floor((width + kAppColumnGap) / (kListWidth + kAppColumnGap));
+    return std::clamp(std::min<int>(g_settings.fullAppColumns, fit), 1, 6);
+}
+
+
+// APP LIST WIDTH MEASURER
+// Measures the app list's content, the search box above it included: one
+// list's width per column, plus the gaps between them.
+double AppListWidth() {
+    int across = AppListColumns();
+    return across * kListWidth + (across - 1) * kAppColumnGap;
+}
+
+
+// LIST COLUMN WIDTH MEASURER
+// Measures the All apps list's grid column when shown: the list's own width,
+// or in full screen mode everything beside the rail, the list centered in it.
+double ListColumnWidth() {
+    if (!IsFullScreen()) {
+        return kListWidth;
+    }
+    double width = g_fullWidth > 0 ? g_fullWidth : FullScreenSize().Width;
+    return std::max(kListWidth, width - kRailWidth);
+}
+
+
 // THE APP LIST RENDERER
 // Renders the app list for the current filter, with its Reveal items, and
 // while it is not filtered, the Recently added and Most used sections on top
@@ -7169,14 +7215,56 @@ void RenderAppList() {
     // Each row's top in the list, summed from the fixed heights BuildAppRow and
     // BuildLetterHeader give, as the StackPanel adds no spacing.
     float top = 0;
+    int across = AppListColumns();
+    g_appColumnsRendered = across;
+    // Rows waiting to be laid out `across`, as a grid placed before the next
+    // header and at the end, so each letter starts a new row.
+    std::vector<FrameworkElement> pending;
+    auto flush = [&] {
+        if (pending.empty()) return;
+        xc::Grid grid;
+        for (int c = 0; c < 2 * across - 1; c++) {
+            xc::ColumnDefinition cd;
+            cd.Width(GridLengthHelper::FromPixels(c % 2 ? kAppColumnGap : kListWidth));
+            grid.ColumnDefinitions().Append(cd);
+        }
+        int rows = ((int)pending.size() + across - 1) / across;
+        for (int r = 0; r < rows; r++) {
+            xc::RowDefinition rd;
+            rd.Height(GridLengthHelper::Auto());
+            grid.RowDefinitions().Append(rd);
+        }
+        float height = (float)pending[0].Height();
+        for (int i = 0; i < (int)pending.size(); i++) {
+            int r = i / across, c = i % across;
+            xc::Grid::SetRow(pending[i], r);
+            xc::Grid::SetColumn(pending[i], 2 * c);
+            AddRevealItem(g_listReveal, pending[i], frame,
+                          {(float)(c * (kListWidth + kAppColumnGap)), top + r * height,
+                           (float)kListWidth, height});
+            grid.Children().Append(pending[i]);
+        }
+        top += rows * height;
+        g_appList.Children().Append(grid);
+        pending.clear();
+    };
     // Appends a row or header, with its Reveal item, full width, when `lit`.
     auto append = [&](FrameworkElement const& el, bool lit = true) {
+        flush();
         float height = (float)el.Height();
         if (lit) {
             AddRevealItem(g_listReveal, el, frame, {0, top, 0, height});
         }
         top += height;
         g_appList.Children().Append(el);
+    };
+    // Appends an app row, held for a grid while the list has columns.
+    auto appendRow = [&](FrameworkElement const& el) {
+        if (across > 1) {
+            pending.push_back(el);
+        } else {
+            append(el);
+        }
     };
     // Appends a section under its header, leaving out apps no longer listed.
     auto section = [&](wchar_t const* title, std::vector<std::wstring> const& ids) {
@@ -7191,7 +7279,7 @@ void RenderAppList() {
                 append(BuildSectionHeader(title), false);
                 headed = true;
             }
-            append(BuildAppRow(*app).as<FrameworkElement>());
+            appendRow(BuildAppRow(*app).as<FrameworkElement>());
         }
     };
     if (g_filter.empty()) {
@@ -7211,9 +7299,21 @@ void RenderAppList() {
             g_letterHeaders.emplace(letter, header);
             append(header);
         }
-        append(BuildAppRow(app).as<FrameworkElement>());
+        appendRow(BuildAppRow(app).as<FrameworkElement>());
     }
+    flush();
     RelightReveal(g_listReveal, g_appList);
+}
+
+
+// APP LIST REFITTER
+// Renders the app list again when its column count changed, as full screen
+// mode, its setting or the screen's width changes; never mid-drag, which
+// rebuilding the list would end.
+void RefitAppList() {
+    if (g_appList && !g_dragActive && AppListColumns() != g_appColumnsRendered) {
+        RenderAppList();
+    }
 }
 
 
@@ -7262,7 +7362,7 @@ UIElement BuildAppColumn() {
 
     // A Canvas lays the list out at full width however narrow its grid
     // column gets, so a slide moves the list instead of squashing it.
-    col.Width(kListWidth);
+    col.Width(AppListWidth());
     // A Canvas measures without a height limit, which would lay out every row.
     col.Height(g_height);
     xc::Canvas host;
@@ -7309,7 +7409,11 @@ void SetListWidth(double width) {
     // Pixels rather than Auto, so the column cannot grow back to fit anything.
     g_root.ColumnDefinitions().GetAt(1).Width(GridLengthHelper::FromPixels(width));
     if (g_appColumn && g_appClip) {
-        xc::Canvas::SetLeft(g_appColumn, width - kListWidth);
+        // Centered in full screen, where the column spans the screen.
+        double content = AppListWidth();
+        g_appColumn.Width(content);
+        xc::Canvas::SetLeft(g_appColumn, IsFullScreen() ? (width - content) / 2
+                                                        : width - kListWidth);
         g_appClip.Rect({0, 0, (float)width, (float)g_height});
     }
     if (IsFullScreen()) {
@@ -7343,7 +7447,7 @@ void EndSlide() {
         return;
     }
     bool shown = ListShown();
-    SetListWidth(shown ? kListWidth : 0);
+    SetListWidth(shown ? ListColumnWidth() : 0);
     if (g_appColumn) {
         g_appColumn.Visibility(shown ? Visibility::Visible
                                      : Visibility::Collapsed);
@@ -11313,6 +11417,7 @@ void ApplyScreenMode() {
     }
     UpdateCompanionButton();
     ShowJumpOverlay(false);
+    RefitAppList();
     ApplyPlacement();
     FitStart();
 }
@@ -11899,7 +12004,8 @@ void FitHeight(double max = 0) {
         height = size.Height;
         if (size.Width != g_fullWidth) {
             g_fullWidth = size.Width;
-            SetListWidth(g_listWidth);
+            RefitAppList();
+            SetListWidth(ListShown() ? ListColumnWidth() : 0);
         }
     } else {
         double asked = g_layout.height > 0 ? g_layout.height : kStartHeight;
@@ -13550,6 +13656,7 @@ void LoadSettings() {
     g_settings.columnGap = number(L"groupColumnGap", 32, 1, 160);
     g_settings.groupGap = number(L"groupGap", 24, 8, 96);
     g_settings.fullScreenScale = number(L"fullScreenTileScale", 125, 100, 200);
+    g_settings.fullAppColumns = number(L"fullScreenAppColumns", 3, 1, 6);
     // A string, as a missing boolean reads like a stored false, and not named
     // entranceAnimation, where 0.6.0 may have left a number.
     PCWSTR entrance = Wh_GetStringSetting(L"entrance");
@@ -13631,6 +13738,7 @@ void ApplySettings() {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();
     }
+    RefitAppList();
     ULONGLONG now = GetTickCount64();
     for (auto const& flip : g_flips) {
         flip->next = (std::min)(flip->next, now + FlipDelay());
