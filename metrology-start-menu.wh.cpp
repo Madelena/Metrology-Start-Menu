@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.16
+// @version         0.12.17
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -8172,7 +8172,7 @@ constexpr wchar_t kSectionFrequent = 2;
 // The jump grid's cells, filled again on each opening (FillJumpGrid).
 xc::VariableSizedWrapGrid g_jumpLetters{nullptr};
 // The All apps list's opacity behind the jump grid, which has no backdrop.
-constexpr double kJumpListOpacity = 0.15;
+constexpr double kJumpListOpacity = 0.05;
 void FillJumpGrid();
 
 
@@ -8574,6 +8574,11 @@ UIElement BuildAppColumn() {
 
     g_appList = xc::StackPanel();
     g_appScroll = xc::ScrollViewer();
+    // So the list fades behind the jump grid (ShowJumpOverlay) rather than
+    // blinking out.
+    ScalarTransition fade;
+    fade.Duration(std::chrono::milliseconds(200));
+    g_appScroll.OpacityTransition(fade);
     g_appScroll.Content(g_appList);
     xc::Grid::SetRow(g_appScroll, 1);
     col.Children().Append(g_appScroll);

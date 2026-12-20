@@ -52,7 +52,7 @@ The scrolling, alphabetical list of every installed app, between the rail and th
 | **Search box** | The "Type here to search" box above the list. Typing filters the list, and Enter launches the first match. |
 | **App row** | One app in the list: icon and name. Click to launch, right-click for the app menu, drag to pin. |
 | **Letter header** | The letter above each alphabetical section. Click it to open the jump grid. |
-| **Jump grid** | The overlay grid of letters that scrolls the list to a section. It has no backdrop: the list behind it fades to 15% instead. Letters with no apps are dimmed. |
+| **Jump grid** | The overlay grid of letters that scrolls the list to a section. It has no backdrop: the list behind it fades to 5% over 200ms instead, and back as it closes. Letters with no apps are dimmed. |
 | **Recently added** | A section at the top of the list, as in Windows 10, while Windows' Show recently added apps is on: up to 3 apps first installed in the last 7 days, newest first. A packaged app's install time is when its data folder in `%LOCALAPPDATA%\Packages` was made, which updates leave alone; a desktop app's is its Start menu shortcut's. Hidden while the list is filtered. |
 | **Most used** | A section under Recently added, as in Windows 10, while Windows' Show most used apps is on: up to 6 apps launched in the last 30 days, most launched first, by the counts Windows keeps in UserAssist. Hidden while the list is filtered. Both sections are picked again each time Start hides, and never redrawn while Start shows, so a launch counts from the next opening. |
 | **Section header** | The title above Recently added or Most used, styled as a letter header but taking no clicks. |
