@@ -310,6 +310,8 @@ constexpr int kIconPx = 96;
 constexpr int kBigIconPx[] = {128, 192, 256};
 // Sides a custom icon is decoded at in glass (GlassCustomIcon), likewise.
 constexpr int kGlassUriPx[] = {32, 64, 128, 256, 512};
+// How long a custom icon that may load later waits to be tried again in glass.
+constexpr ULONGLONG kGlassRetryMs = 60000;
 
 // Tile sizes in cells, indexed by Tile::size.
 constexpr int kSpanCols[] = {1, 2, 4, 4};  // Small, Medium, Wide, Large
@@ -545,6 +547,8 @@ int g_glassGeneration = 0;
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_glassUris;
 std::set<std::wstring> g_glassUrisAsked;
 std::vector<std::pair<std::wstring, int>> g_glassUriQueue;
+// Keys that failed in a way that may pass, by the tick they are tried again.
+std::map<std::wstring, ULONGLONG> g_glassUriRetry;
 // The glassIcons setting the app list last rendered with (ApplySettings).
 bool g_glassRendered = false;
 // The squares behind glass All apps icons, recolored by ApplyTheme.
@@ -701,6 +705,7 @@ void ToggleCompanion();
 void UpdateCompanionButton();
 std::string HttpGet(std::wstring const& url, DWORD* status = nullptr);
 std::wstring IconPath(std::wstring const& uri);
+void PreviewIcon(bool force);
 uint64_t Ticks(FILETIME const& ft);
 void AddSteamGames(std::vector<AppEntry>& apps,
                    std::set<std::wstring> const* known, HDC dc);
@@ -6117,6 +6122,7 @@ void ForgetGlass(bool uris) {
         g_glassUris.clear();
         g_glassUrisAsked.clear();
         g_glassUriQueue.clear();
+        g_glassUriRetry.clear();
     }
 }
 
@@ -6189,13 +6195,18 @@ void ShowGlassIcon(xc::Image const& img, std::wstring const& key,
 // ICON DECODER
 // Decodes the image at web or file URI `uri` into `icon` as premultiplied
 // BGRA within `px` square, from an .ico its largest frame; false when it
-// cannot. Blocks, so never call it on the UI thread.
-bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon) {
+// cannot, with `retry` set when that may pass, as with no network or a file
+// not there. Blocks, so never call it on the UI thread.
+bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
+    retry = false;
     std::string bytes;
     if (uri.starts_with(L"http")) {
         DWORD status = 0;
         bytes = HttpGet(uri, &status);
         if (status < 200 || status >= 300) {
+            // 0 is no answer at all, such as no network yet at sign-in.
+            retry = status == 0 || status == 408 || status == 429 ||
+                    status >= 500;
             return false;
         }
     } else {
@@ -6203,6 +6214,8 @@ bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon) {
                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
                                OPEN_EXISTING, 0, nullptr);
         if (h == INVALID_HANDLE_VALUE) {
+            // The file may yet appear, or its drive be mounted.
+            retry = true;
             return false;
         }
         LARGE_INTEGER size{};
@@ -6264,7 +6277,8 @@ bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon) {
 
 // GLASS URI DECODER
 // Decodes the queued custom icons (DecodeIcon) and glazes them off the UI
-// thread, then adds them to g_glassUris and redraws the tiles.
+// thread, then adds them to g_glassUris and redraws the tiles and Change
+// icon's preview.
 void DecodeGlassUris() {
     if (g_glassUriQueue.empty()) {
         return;
@@ -6272,72 +6286,129 @@ void DecodeGlassUris() {
     auto queue = std::move(g_glassUriQueue);
     g_glassUriQueue.clear();
     auto icons = std::make_shared<std::vector<AppEntry>>();
+    auto retry = std::make_shared<std::set<std::wstring>>();
     RunInBackground(
-        [queue, icons] {
+        [queue, icons, retry] {
             for (auto const& [uri, px] : queue) {
                 if (g_unloading) break;
                 AppEntry icon;
                 icon.id = BigIconKey(uri, px);
+                bool again = false;
                 try {
-                    if (DecodeIcon(uri, px, icon)) {
+                    if (DecodeIcon(uri, px, icon, again)) {
                         GlazePixels(icon.bgra.data(), icon.bgra.size());
                     }
                 } catch (...) {
                     icon.bgra.clear();
                 }
                 if (icon.bgra.empty()) {
-                    Log(L"[icons] no glass icon from %s", uri.c_str());
+                    Log(L"[icons] no glass icon from %s%s", uri.c_str(),
+                        again ? L" yet" : L"");
+                    if (again) retry->insert(icon.id);
                 }
                 icons->push_back(std::move(icon));
             }
         },
-        [icons] {
+        [icons, retry] {
             // Turned off since, when ForgetGlass has emptied g_glassUris.
             if (!g_settings.glassIcons) {
                 return;
             }
+            bool made = false;
             for (auto const& icon : *icons) {
+                g_glassUrisAsked.erase(icon.id);
+                if (retry->contains(icon.id)) {
+                    g_glassUriRetry[icon.id] = GetTickCount64() + kGlassRetryMs;
+                    continue;
+                }
                 g_glassUris.insert_or_assign(
                     icon.id, icon.bgra.empty()
                                  ? xm::Imaging::WriteableBitmap{nullptr}
                                  : IconBitmap(icon));
-                g_glassUrisAsked.erase(icon.id);
+                made = made || !icon.bgra.empty();
             }
-            RedrawTiles();
+            // A failure leaves the app icon that is already drawn.
+            if (made) {
+                RedrawTiles();
+            }
+            // Only for the image previewed, so new typing still waits a pause.
+            std::wstring previewed = g_previewUri + L"@";
+            if (g_previewImage && !g_previewUri.empty() &&
+                std::any_of(icons->begin(), icons->end(), [&](auto const& i) {
+                    return i.id.starts_with(previewed);
+                })) {
+                PreviewIcon(true);
+            }
         });
 }
 
 
+// GLASS BITMAP GETTER
+// Gets custom icon `uri` decoded in glass for `side` XAML pixels square, or
+// null while it decodes (DecodeGlassUris) and when it cannot, then with
+// `failed` set.
+xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
+                                            double side,
+                                            bool* failed = nullptr) {
+    if (failed) {
+        *failed = false;
+    }
+    int px = PickSide((int)std::ceil(side * g_iconScale), kGlassUriPx);
+    std::wstring key = BigIconKey(uri, px);
+    if (auto it = g_glassUris.find(key); it != g_glassUris.end()) {
+        if (failed) *failed = !it->second;
+        return it->second;
+    }
+    if (auto it = g_glassUriRetry.find(key); it != g_glassUriRetry.end()) {
+        if (GetTickCount64() < it->second) {
+            if (failed) *failed = true;
+            return nullptr;
+        }
+        g_glassUriRetry.erase(it);
+    }
+    if (g_glassUrisAsked.insert(key).second) {
+        if (g_glassUriQueue.empty() && g_dispatcher) {
+            g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low,
+                                  [] { DecodeGlassUris(); });
+        }
+        g_glassUriQueue.emplace_back(uri, px);
+    }
+    return nullptr;
+}
+
+
 // GLASS CUSTOM ICON MAKER
-// Makes custom icon `uri` in glass, fitted to `w` by `h`, or returns
-// `appIcon` while it decodes (DecodeGlassUris) and when it cannot.
+// Makes custom icon `uri` in glass, `w` by `h`, fitted whole or with `fill`
+// cropped to fill (to a circle when `circle`), or returns `appIcon` while
+// it decodes and when it cannot (GlassUriBitmap).
 FrameworkElement GlassCustomIcon(FrameworkElement const& appIcon,
-                                 std::wstring const& uri, double w, double h) {
+                                 std::wstring const& uri, double w, double h,
+                                 bool fill = false, bool circle = false) {
     if (!(uri.starts_with(L"http") || uri.starts_with(L"file:"))) {
         return appIcon;
     }
-    int need = (int)std::ceil(std::max(w, h) * g_iconScale);
-    int px = PickSide(need, kGlassUriPx);
-    std::wstring key = BigIconKey(uri, px);
-    auto it = g_glassUris.find(key);
-    if (it == g_glassUris.end()) {
-        if (g_glassUrisAsked.insert(key).second) {
-            if (g_glassUriQueue.empty() && g_dispatcher) {
-                g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low,
-                                      [] { DecodeGlassUris(); });
-            }
-            g_glassUriQueue.emplace_back(uri, px);
-        }
+    auto bitmap = GlassUriBitmap(uri, std::max(w, h));
+    if (!bitmap) {
         return appIcon;
     }
-    if (!it->second) {
-        return appIcon;
+    if (fill) {
+        xm::ImageBrush brush;
+        brush.ImageSource(bitmap);
+        brush.Stretch(xm::Stretch::UniformToFill);
+        // A Border, since its CornerRadius crops the brush and Clip cannot.
+        xc::Border image;
+        image.Width(w);
+        image.Height(h);
+        image.CornerRadius(
+            CornerRadiusHelper::FromUniformRadius(circle ? w / 2 : 0));
+        image.Background(brush);
+        return image;
     }
     xc::Image img;
     img.Width(w);
     img.Height(h);
     img.Stretch(xm::Stretch::Uniform);
-    img.Source(it->second);
+    img.Source(bitmap);
     return img;
 }
 
@@ -9644,8 +9715,8 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
 // BRANDING ADDER
 // Adds a branding row, the name then the small TileIcon at the bottom right
 // (left of any badge), to `face` on Medium and larger tiles, registered with
-// `chrome`; `logoSrc` overlays that icon (OverlayLogo). The name is left out
-// while the tile's Show name is off.
+// `chrome`; `logoSrc` overlays that icon (OverlayLogo), or replaces it in
+// glass (GlassCustomIcon). The name is left out while Show name is off.
 void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
                  std::wstring const& logoSrc = {}, bool logoCircle = false) {
     name = name && chrome.showName;
@@ -9662,7 +9733,11 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
     row.ColumnDefinitions().Append(nameCol);
     row.ColumnDefinitions().Append(logoCol);
     if (logo) {
-        auto icon = OverlayLogo(TileIcon(chrome, kBrandLogo, 12), logoSrc, logoCircle);
+        auto appLogo = TileIcon(chrome, kBrandLogo, 12);
+        auto icon = g_settings.glassIcons
+                        ? GlassCustomIcon(appLogo, logoSrc, kBrandLogo,
+                                          kBrandLogo, true, logoCircle)
+                        : OverlayLogo(appLogo, logoSrc, logoCircle);
         icon.VerticalAlignment(VerticalAlignment::Center);
         icon.Margin(ThicknessHelper::FromLengths(name ? 8 : 0, 0, 0, 0));
         xc::Grid::SetColumn(icon, 1);
@@ -12446,8 +12521,9 @@ void ResetDialog() {
 
 // ICON PREVIEWER
 // Previews the image the typed text names over the tile's own icon once it
-// loads, and says when the text names no image or the image fails to load;
-// `force` reloads an unchanged text.
+// loads, in glass while the glassIcons setting is on (GlassUriBitmap), and
+// says when the text names no image or the image fails to load; `force`
+// reloads an unchanged text.
 void PreviewIcon(bool force = false) {
     if (!g_previewImage || !g_previewIcon || !g_dialogBox) {
         return;
@@ -12466,6 +12542,18 @@ void PreviewIcon(bool force = false) {
                         ? L"Not an image file path or http(s) URL."
                         : L"");
     if (uri.empty()) {
+        return;
+    }
+    if (g_settings.glassIcons) {
+        // DecodeGlassUris calls back here once the decode is done.
+        bool failed = false;
+        if (auto bitmap = GlassUriBitmap(uri, kPreviewIcon, &failed)) {
+            g_previewImage.Source(bitmap);
+            g_previewImage.Opacity(1);
+            g_previewIcon.Opacity(0);
+        } else if (failed) {
+            ShowDialogError(L"This image could not be loaded.");
+        }
         return;
     }
     try {
