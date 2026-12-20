@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.14
+// @version         0.10.15
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -1778,8 +1778,6 @@ using PinHelperRead = HRESULT (*)(IShellItem* item, bool* result);
 PinHelperSet g_setTaskbarPin = nullptr;
 PinHelperRead g_canPinToTaskbar = nullptr;
 PinHelperRead g_isPinnedToTaskbar = nullptr;
-// Optional, only for the log (LogPinnableItem).
-HRESULT (*g_getPinnableItem)(IShellItem* item, IShellItem** pinnable) = nullptr;
 // The PINNEDLISTMODIFYCALLER the pin surface passes for itself.
 constexpr int kPinCallerSurface = 0x1C;
 
@@ -1801,9 +1799,6 @@ bool ResolvePinHelper() {
          &g_canPinToTaskbar},
         {{L"?IsPinnedToTaskbar@TaskbarPinHelper@@YAJPEAUIShellItem@@PEA_N@Z"},
          &g_isPinnedToTaskbar},
-        {{L"?GetTaskbarPinnableItem@TaskbarPinHelper@@YAJPEAUIShellItem@@"
-          L"PEAPEAU2@@Z"},
-         &g_getPinnableItem, nullptr, true},
     };
     WH_HOOK_SYMBOLS_OPTIONS options{sizeof(options)};
     options.noUndecoratedSymbols = TRUE;
@@ -1815,48 +1810,6 @@ bool ResolvePinHelper() {
     Log(L"[taskbar] pin helper %s",
         found ? L"found" : L"not found, so desktop apps cannot be pinned");
     return found;
-}
-
-
-// PINNABLE ITEM LOGGER
-// Logs what TaskbarPinHelper reads from an app's item to find what it pins:
-// HostEnvironment, BestShortcut's type, and GetTaskbarPinnableItem's answer.
-void LogPinnableItem(std::wstring const& id, IShellItem* item) {
-    GUID aumid = {0x9F4C2855, 0x9F79, 0x4B39,
-                  {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}};
-    PROPERTYKEY keys[] = {{aumid, 14}, {aumid, 10}};
-    int vt[2] = {-1, -1};
-    ULONG host = 0;
-    HRESULT storeHr = E_NOINTERFACE;
-    winrt::com_ptr<IShellItem2> item2;
-    if (SUCCEEDED(item->QueryInterface(IID_PPV_ARGS(item2.put())))) {
-        winrt::com_ptr<IPropertyStore> store;
-        storeHr = item2->GetPropertyStoreForKeys(keys, 2, GPS_DEFAULT,
-                                                 IID_PPV_ARGS(store.put()));
-        for (int i = 0; store && i < 2; i++) {
-            PROPVARIANT v;
-            PropVariantInit(&v);
-            if (SUCCEEDED(store->GetValue(keys[i], &v))) {
-                vt[i] = v.vt;
-                if (i == 0 && v.vt == VT_UI4) host = v.ulVal;
-            }
-            PropVariantClear(&v);
-        }
-    }
-    HRESULT pinHr = E_NOTIMPL;
-    wchar_t* path = nullptr;
-    if (g_getPinnableItem) {
-        winrt::com_ptr<IShellItem> pinnable;
-        pinHr = g_getPinnableItem(item, pinnable.put());
-        if (pinnable) {
-            pinnable->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &path);
-        }
-    }
-    Log(L"[taskbar] %s: store 0x%08X, host vt %d = %lu, best shortcut vt %d; "
-        L"pinnable 0x%08X %s",
-        id.c_str(), (unsigned)storeHr, vt[0], host, vt[1], (unsigned)pinHr,
-        path ? path : L"");
-    CoTaskMemFree(path);
 }
 
 
@@ -1911,7 +1864,6 @@ void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
                     canHr = g_canPinToTaskbar(item.get(), &can);
                     pinnedHr = g_isPinnedToTaskbar(item.get(), &pinned);
                 } else {
-                    LogPinnableItem(task.id, item.get());
                     hr = g_setTaskbarPin(item.get(), pin, kPinCallerSurface, false);
                 }
             });
