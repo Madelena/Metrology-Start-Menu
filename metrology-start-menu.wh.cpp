@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.1
+// @version         0.12.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -6631,6 +6631,7 @@ void EnableDrag(UIElement const& el) {
         bool touch = false;    // a touch or pen contact is down
         bool armed = false;    // that contact was held, so moving now drags
         bool captured = false; // the held contact's pointer is captured here
+        bool pen = false;      // that contact is a pen's, not a finger's
         // From a contact's end until its last input is handled (endTouch).
         bool settling = false;
         wf::Point start{};     // where pressed or held, in window DIPs
@@ -6639,12 +6640,34 @@ void EnableDrag(UIElement const& el) {
         // The element's menu, taken off it while a contact is down, since
         // XAML would open it on the hold, under a finger about to drag.
         xc::Primitives::FlyoutBase menu{nullptr};
+        // Scroll areas around the element whose panning a held finger turned
+        // off, with the modes to give back.
+        std::vector<std::tuple<xc::ScrollViewer, xc::ScrollMode, xc::ScrollMode>>
+            locked;
     };
     auto st = std::make_shared<State>();
+    // Turns panning off in every scroll area around `self`, as one with
+    // nothing to cancel at the hold takes the finger's contact once it moves.
+    auto lockPanning = [st](UIElement const& self) {
+        for (auto node = xm::VisualTreeHelper::GetParent(self); node;
+             node = xm::VisualTreeHelper::GetParent(node)) {
+            if (auto sv = node.try_as<xc::ScrollViewer>()) {
+                st->locked.emplace_back(sv, sv.HorizontalScrollMode(),
+                                        sv.VerticalScrollMode());
+                sv.HorizontalScrollMode(xc::ScrollMode::Disabled);
+                sv.VerticalScrollMode(xc::ScrollMode::Disabled);
+            }
+        }
+    };
     // Ends a touch or pen contact: settles the lift, and gives the menu back
     // once the input that ended the contact is handled, so a right-tap that
     // XAML raises after a hold cannot open it.
     auto endTouch = [st](UIElement const& self) {
+        for (auto& [sv, h, v] : st->locked) {
+            sv.HorizontalScrollMode(h);
+            sv.VerticalScrollMode(v);
+        }
+        st->locked.clear();
         if (st->armed) {
             LiftElement(self, false);
         }
@@ -6699,6 +6722,8 @@ void EnableDrag(UIElement const& el) {
         }
         st->touch = true;
         st->armed = false;
+        st->pen = e.Pointer().PointerDeviceType() ==
+                  winrt::Windows::Devices::Input::PointerDeviceType::Pen;
         st->pointer = e.Pointer();
         if (!st->menu && (st->menu = self.ContextFlyout())) {
             self.ContextFlyout(nullptr);
@@ -6711,7 +6736,8 @@ void EnableDrag(UIElement const& el) {
             e.Handled(true);
         }
     });
-    el.Holding([st](wf::IInspectable const& s, xi::HoldingRoutedEventArgs const& e) {
+    el.Holding([st, lockPanning](wf::IInspectable const& s,
+                                 xi::HoldingRoutedEventArgs const& e) {
         if (e.HoldingState() != wui::Input::HoldingState::Started || !st->touch ||
             st->armed || g_dragActive) {
             return;
@@ -6725,9 +6751,13 @@ void EnableDrag(UIElement const& el) {
         bool freed = self.CancelDirectManipulations();
         // Captured, so moves past the element's edge still reach it.
         st->captured = st->pointer && self.CapturePointer(st->pointer);
+        if (!st->pen) {
+            lockPanning(self);
+        }
         LiftElement(self, true);
-        Log(L"[drag] held by touch or pen: lifted, pan cancelled %d, captured %d",
-            freed, st->captured);
+        Log(L"[drag] held by %s: lifted, pan cancelled %d, captured %d, %zu "
+            L"scroll areas locked",
+            st->pen ? L"pen" : L"touch", freed, st->captured, st->locked.size());
     });
     el.PointerMoved([st, endTouch](wf::IInspectable const& s,
                                    xi::PointerRoutedEventArgs const& e) {
@@ -6779,17 +6809,21 @@ void EnableDrag(UIElement const& el) {
             menu.ShowAt(self, options);
         }
     });
-    auto cancel = [st, endTouch](wf::IInspectable const& s, auto&&) {
-        st->pressed = false;
-        if (st->touch) {
-            if (st->armed && !g_dragActive) {
-                Log(L"[drag] touch hold lost its pointer before moving");
+    // Makes the handler for an event that ends a contact, named `why` in the log.
+    auto cancel = [st, endTouch](wchar_t const* why) {
+        return [st, endTouch, why](wf::IInspectable const& s, auto&&) {
+            st->pressed = false;
+            if (st->touch) {
+                if (st->armed && !g_dragActive) {
+                    Log(L"[drag] %s hold lost its pointer before moving: %s",
+                        st->pen ? L"pen" : L"touch", why);
+                }
+                endTouch(s.as<UIElement>());
             }
-            endTouch(s.as<UIElement>());
-        }
+        };
     };
-    el.PointerCaptureLost(cancel);
-    el.PointerCanceled(cancel);
+    el.PointerCaptureLost(cancel(L"capture lost"));
+    el.PointerCanceled(cancel(L"canceled"));
     // Touch is not captured unless held, so a contact that slides off without
     // the ScrollViewer taking it ends on another element, unseen here.
     el.PointerExited([st, endTouch](wf::IInspectable const& s,
