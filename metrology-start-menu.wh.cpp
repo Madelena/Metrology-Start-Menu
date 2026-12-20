@@ -23,8 +23,9 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - Start follows Windows' own Start settings (Settings > Personalization >
   Start), live: the folders next to the power button become rail buttons,
   the account button shows the account picture and name unless they are
-  hidden there, and the All apps list follows its option there both ways.
-  Start policies are ignored.
+  hidden there, the All apps list follows its option there both ways, and
+  Show recently added apps and Show most used apps add those sections at
+  the top of the list, as in Windows 10. Start policies are ignored.
 - Tile sizes, live tiles, group columns and RSS tiles are changed from the
   right-click menus in Start.
 - Group columns, the refresh, poll and flip intervals, recent toasts and the
@@ -3158,6 +3159,260 @@ void RunJumpThread() {
 
 
 // =============================================================================
+// RECENTLY ADDED AND MOST USED
+// =============================================================================
+// Picks the apps the All apps list's Recently added and Most used sections
+// show, on the worker, from install times and Windows' own launch counts.
+
+// How many apps each section shows, as in Windows 10, and how recent an
+// install or a launch must be to count there.
+constexpr size_t kRecentlyAddedMax = 3;
+constexpr size_t kMostUsedMax = 6;
+constexpr uint64_t kRecentlyAddedDays = 7;
+constexpr uint64_t kMostUsedDays = 30;
+constexpr uint64_t kTicksPerDay = 864000000000ULL;  // FILETIME's 100ns ticks
+// Windows' UserAssist record of launched programs and apps, whose value
+// names are AppsFolder ids in ROT13 and whose data holds a launch count at
+// byte 4 and the last launch's FILETIME at byte 60.
+constexpr wchar_t kUserAssistKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist\\"
+    L"{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\\Count";
+
+// The AppsFolder ids each section shows, in order.
+struct AppSections {
+    std::vector<std::wstring> recent;
+    std::vector<std::wstring> frequent;
+    bool operator==(AppSections const&) const = default;
+};
+
+// The worker's latest pick, waiting for ApplyPendingSections under
+// g_startMutex.
+std::optional<AppSections> g_pendingSections;
+// UI thread only: the sections RenderAppList shows.
+AppSections g_sections;
+
+
+// FILE TIME TICKER
+// Converts a FILETIME to its 100ns ticks.
+uint64_t Ticks(FILETIME const& ft) {
+    return ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+}
+
+
+// SHORTCUT TIME READER
+// Reads the creation time of every shortcut under the user's and all users'
+// Start menu Programs folders into `byId`, keyed by the AppUserModelID it
+// sets, and `byTarget`, by its target, both lowercased; the earliest wins
+// where several share a key.
+void ReadShortcutTimes(std::map<std::wstring, uint64_t>& byId,
+                       std::map<std::wstring, uint64_t>& byTarget) {
+    for (GUID const& folder : {FOLDERID_Programs, FOLDERID_CommonPrograms}) {
+        PWSTR root = nullptr;
+        if (FAILED(SHGetKnownFolderPath(folder, 0, nullptr, &root))) {
+            CoTaskMemFree(root);
+            continue;
+        }
+        std::vector<std::wstring> dirs{root};
+        CoTaskMemFree(root);
+        while (!dirs.empty() && !g_unloading) {
+            std::wstring dir = std::move(dirs.back());
+            dirs.pop_back();
+            WIN32_FIND_DATAW fd;
+            HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+            if (find == INVALID_HANDLE_VALUE) {
+                continue;
+            }
+            do {
+                std::wstring name = fd.cFileName;
+                std::wstring file = dir + L"\\" + name;
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    if (name != L"." && name != L"..") dirs.push_back(file);
+                    continue;
+                }
+                winrt::com_ptr<IShellItem2> item;
+                if (!PathMatchSpecW(name.c_str(), L"*.lnk") ||
+                    FAILED(SHCreateItemFromParsingName(file.c_str(), nullptr,
+                                                       IID_PPV_ARGS(item.put())))) {
+                    continue;
+                }
+                uint64_t created = Ticks(fd.ftCreationTime);
+                for (auto [key, map] : {std::pair{&kPkeyAppUserModelId, &byId},
+                                        std::pair{&kPkeyLinkTarget, &byTarget}}) {
+                    PWSTR value = nullptr;
+                    if (SUCCEEDED(item->GetString(*key, &value)) && value && *value) {
+                        auto [it, added] = map->emplace(Lower(value), created);
+                        if (!added) it->second = std::min(it->second, created);
+                    }
+                    CoTaskMemFree(value);
+                }
+            } while (FindNextFileW(find, &fd));
+            FindClose(find);
+        }
+    }
+}
+
+
+// INSTALL TIME READER
+// Reads when each app in `known` was first installed, in FILETIME ticks: a
+// packaged app's data folder's creation, which updates leave alone unlike
+// Package.InstalledDate, or a desktop app's Start menu shortcut's, matched
+// by id or target; an app with neither is left out.
+std::map<std::wstring, uint64_t> ReadInstallTimes(
+    std::map<std::wstring, std::wstring> const& known) {
+    std::map<std::wstring, uint64_t> times, byId, byTarget;
+    ReadShortcutTimes(byId, byTarget);
+    wchar_t base[MAX_PATH];
+    GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    for (auto const& [id, name] : known) {
+        if (g_unloading) {
+            break;
+        }
+        uint64_t created = 0;
+        auto bang = id.find(L'!');
+        WIN32_FILE_ATTRIBUTE_DATA data;
+        if (bang != std::wstring::npos) {
+            std::wstring folder =
+                std::wstring(base) + L"\\Packages\\" + id.substr(0, bang);
+            if (GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &data)) {
+                created = Ticks(data.ftCreationTime);
+            }
+        } else if (auto it = byId.find(Lower(id)); it != byId.end()) {
+            created = it->second;
+        } else if (auto item = ParseAppItem(id)) {
+            PWSTR target = nullptr;
+            if (SUCCEEDED(item->GetString(kPkeyLinkTarget, &target)) && target) {
+                auto hit = byTarget.find(Lower(target));
+                if (hit != byTarget.end()) created = hit->second;
+            }
+            CoTaskMemFree(target);
+        }
+        if (created) {
+            times[id] = created;
+        }
+    }
+    Log(L"[sections] install times for %zu of %zu apps, %zu shortcut targets",
+        times.size(), known.size(), byTarget.size());
+    return times;
+}
+
+
+// ROT13 DECODER
+// Decodes a UserAssist value name, which ROT13 encodes.
+std::wstring Rot13(std::wstring s) {
+    for (auto& c : s) {
+        if (c >= L'a' && c <= L'z') {
+            c = L'a' + (c - L'a' + 13) % 26;
+        } else if (c >= L'A' && c <= L'Z') {
+            c = L'A' + (c - L'A' + 13) % 26;
+        }
+    }
+    return s;
+}
+
+
+// LAUNCH COUNT READER
+// Reads the launch count and last launch time UserAssist keeps per app,
+// keyed by lowercased AppsFolder id.
+std::map<std::wstring, std::pair<DWORD, uint64_t>> ReadLaunchCounts() {
+    std::map<std::wstring, std::pair<DWORD, uint64_t>> counts;
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kUserAssistKey, 0, KEY_QUERY_VALUE,
+                      &key) != ERROR_SUCCESS) {
+        Log(L"[sections] cannot open UserAssist");
+        return counts;
+    }
+    for (DWORD i = 0;; i++) {
+        wchar_t name[1024];
+        DWORD nameLen = ARRAYSIZE(name), type = 0;
+        BYTE data[128];
+        DWORD dataLen = sizeof(data);
+        LSTATUS r = RegEnumValueW(key, i, name, &nameLen, nullptr, &type, data,
+                                  &dataLen);
+        if (r == ERROR_NO_MORE_ITEMS) {
+            break;
+        }
+        // The session entry is larger and holds no count, so it fails here.
+        if (r != ERROR_SUCCESS || type != REG_BINARY || dataLen < 68) {
+            continue;
+        }
+        DWORD count;
+        uint64_t last;
+        memcpy(&count, data + 4, sizeof(count));
+        memcpy(&last, data + 60, sizeof(last));
+        counts[Lower(Rot13(name))] = {count, last};
+    }
+    RegCloseKey(key);
+    return counts;
+}
+
+
+// APP SECTIONS PICKER
+// Picks what each section shows, as `start`'s switches allow: the apps of
+// `installed` first installed in the last kRecentlyAddedDays, newest first,
+// and the apps of `known` launched in the last kMostUsedDays, most launched
+// first.
+AppSections PickAppSections(StartSettings const& start,
+                            std::map<std::wstring, uint64_t> const& installed,
+                            std::map<std::wstring, std::wstring> const& known) {
+    AppSections s;
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t now = Ticks(ft);
+    if (start.recentlyAdded) {
+        std::vector<std::pair<uint64_t, std::wstring>> recent;
+        for (auto const& [id, created] : installed) {
+            if (created + kRecentlyAddedDays * kTicksPerDay >= now) {
+                recent.push_back({created, id});
+            }
+        }
+        std::sort(recent.rbegin(), recent.rend());
+        for (size_t i = 0; i < recent.size() && i < kRecentlyAddedMax; i++) {
+            s.recent.push_back(recent[i].second);
+        }
+    }
+    if (start.mostUsed) {
+        auto counts = ReadLaunchCounts();
+        std::vector<std::tuple<DWORD, uint64_t, std::wstring>> used;
+        for (auto const& [id, name] : known) {
+            auto it = counts.find(Lower(id));
+            if (it != counts.end() && it->second.first > 0 &&
+                it->second.second + kMostUsedDays * kTicksPerDay >= now) {
+                used.push_back({it->second.first, it->second.second, id});
+            }
+        }
+        std::sort(used.rbegin(), used.rend());
+        for (size_t i = 0; i < used.size() && i < kMostUsedMax; i++) {
+            s.frequent.push_back(std::get<2>(used[i]));
+        }
+    }
+    return s;
+}
+
+
+// APP SECTIONS PUBLISHER
+// Publishes a pick for ApplyPendingSections when it differs from `last`, the
+// pick published before; returns true when it did.
+bool PublishAppSections(AppSections now, std::optional<AppSections>& last) {
+    if (last && *last == now) {
+        return false;
+    }
+    // Joins a section's ids for the log.
+    auto join = [](std::vector<std::wstring> const& ids) {
+        std::wstring s;
+        for (auto const& id : ids) s += (s.empty() ? L"" : L", ") + id;
+        return s;
+    };
+    Log(L"[sections] recently added [%s], most used [%s]",
+        join(now.recent).c_str(), join(now.frequent).c_str());
+    last = now;
+    std::lock_guard lock(g_startMutex);
+    g_pendingSections = std::move(now);
+    return true;
+}
+
+
+
+// =============================================================================
 // LIVE DATA
 // =============================================================================
 // Worker side of live tiles: reads the notification database and RSS feeds
@@ -6221,9 +6476,26 @@ FrameworkElement BuildLetterHeader(wchar_t letter) {
 }
 
 
+// SECTION HEADER BUILDER
+// Builds the title above the Recently added or Most used section, styled as
+// a letter header but taking no clicks.
+FrameworkElement BuildSectionHeader(wchar_t const* title) {
+    xc::Grid header;
+    header.Height(40);
+    header.Padding(ThicknessHelper::FromLengths(12, 0, 0, 0));
+    xc::TextBlock t;
+    t.Text(title);
+    t.FontSize(16);
+    t.VerticalAlignment(VerticalAlignment::Center);
+    header.Children().Append(t);
+    return header;
+}
+
+
 // THE APP LIST RENDERER
-// Renders the app list for the current filter, with letter headers only
-// when the list is not filtered, and its Reveal items.
+// Renders the app list for the current filter, with its Reveal items, and
+// while it is not filtered, the Recently added and Most used sections on top
+// (g_sections) and letter headers.
 void RenderAppList() {
     if (!g_appList) {
         return;
@@ -6235,13 +6507,35 @@ void RenderAppList() {
     // Each row's top in the list, summed from the fixed heights BuildAppRow and
     // BuildLetterHeader give, as the StackPanel adds no spacing.
     float top = 0;
-    // Appends an app row or letter header with its Reveal item, full width.
-    auto append = [&](FrameworkElement const& el) {
+    // Appends a row or header, with its Reveal item, full width, when `lit`.
+    auto append = [&](FrameworkElement const& el, bool lit = true) {
         float height = (float)el.Height();
-        AddRevealItem(g_listReveal, el, frame, {0, top, 0, height});
+        if (lit) {
+            AddRevealItem(g_listReveal, el, frame, {0, top, 0, height});
+        }
         top += height;
         g_appList.Children().Append(el);
     };
+    // Appends a section under its header, leaving out apps no longer listed.
+    auto section = [&](wchar_t const* title, std::vector<std::wstring> const& ids) {
+        bool headed = false;
+        for (auto const& id : ids) {
+            auto app = std::find_if(g_apps.begin(), g_apps.end(),
+                                    [&](AppEntry const& a) { return a.id == id; });
+            if (app == g_apps.end()) {
+                continue;
+            }
+            if (!headed) {
+                append(BuildSectionHeader(title), false);
+                headed = true;
+            }
+            append(BuildAppRow(*app).as<FrameworkElement>());
+        }
+    };
+    if (g_filter.empty()) {
+        section(L"Recently added", g_sections.recent);
+        section(L"Most used", g_sections.frequent);
+    }
     wchar_t current = 0;
     for (auto const& app : g_apps) {
         if (!g_filter.empty() &&
@@ -12105,6 +12399,27 @@ void ApplyPendingStart() {
 }
 
 
+// SECTIONS APPLIER
+// Applies the Recently added and Most used pick the worker made last,
+// redrawing the app list; during a drag it leaves it pending, as the redraw
+// would end a drag from the list.
+void ApplyPendingSections() {
+    if (g_dragActive) {
+        return;
+    }
+    std::optional<AppSections> next;
+    {
+        std::lock_guard lock(g_startMutex);
+        next.swap(g_pendingSections);
+    }
+    if (!next || *next == g_sections) {
+        return;
+    }
+    g_sections = std::move(*next);
+    RenderAppList();
+}
+
+
 // THE INJECTOR
 // Injects the mod's UI into Start once FrameRoot exists, hiding Start's own
 // children; safe to call repeatedly.
@@ -12113,6 +12428,7 @@ void Inject() {
         // Before ApplyPendingApps, whose first LoadLayout follows All apps.
         ApplyPendingStart();
         ApplyPendingApps();
+        ApplyPendingSections();
         ApplyPendingLive();
         ApplyPendingJump();
         auto frame = FindFrameRoot();
@@ -12629,6 +12945,12 @@ void RunWorker() {
     // The Start settings read published last, and whether to read them again.
     std::optional<StartSettings> lastStart;
     bool startDue = true;
+    // When each listed app was first installed, read again after the list
+    // changes; the sections picked last; and whether to pick them again.
+    std::map<std::wstring, uint64_t> installed;
+    bool installedDue = true;
+    std::optional<AppSections> lastSections;
+    bool sectionsDue = true;
     LiveSnapshot lastLive;
     std::string lastSignature;
     ULONGLONG lastPoll = 0, lastPass = 0;
@@ -12644,11 +12966,14 @@ void RunWorker() {
             askedLast = now;
             // Start opening reads the Start settings too, in case a watch failed.
             startDue |= (ask & kAskOpen) != 0;
+            // A launch from the last opening changes Most used.
+            sectionsDue |= (ask & kAskOpen) != 0;
         }
         bool startPublished = false;
         if (startDue) {
             startDue = false;
             startPublished = PublishStartSettings(lastStart);
+            sectionsDue |= startPublished;
         }
         if (recheckAt && now >= recheckAt) {
             recheckAt = 0;
@@ -12664,6 +12989,7 @@ void RunWorker() {
             // An exception escaping a std::thread would end Start.
             try {
                 published = RefreshApps(known);
+                installedDue |= published;
             } catch (winrt::hresult_error const& e) {
                 Log(L"[apps] refresh failed: %08X", e.code().value);
             } catch (...) {
@@ -12693,6 +13019,25 @@ void RunWorker() {
             }
             if (HWND wnd = FindStartWindow()) {
                 RunFromWindowThread(wnd, Inject);
+            }
+        }
+        // After the pass, so a new list shows before its install times are read.
+        if ((installedDue || sectionsDue) && lastStart) {
+            try {
+                if (installedDue) {
+                    installedDue = false;
+                    installed = ReadInstallTimes(known);
+                }
+                sectionsDue = false;
+                // A new pick is injected at once, by a pass at the next turn.
+                if (PublishAppSections(PickAppSections(*lastStart, installed, known),
+                                       lastSections)) {
+                    lastPass = 0;
+                }
+            } catch (winrt::hresult_error const& e) {
+                Log(L"[sections] failed: %08X", e.code().value);
+            } catch (...) {
+                Log(L"[sections] failed: unknown exception");
             }
         }
         ULONGLONG t = GetTickCount64();
