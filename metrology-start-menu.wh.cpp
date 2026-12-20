@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.5
+// @version         0.10.6
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -6565,6 +6565,97 @@ xc::Button BuildAccountButton(xc::MenuFlyout const& menu) {
 }
 
 
+// UI thread only: rail menus open now, mod's or Windows', so ApplyPendingStart
+// waits rather than rebuild the rail out from under one.
+int g_railMenusOpen = 0;
+
+
+// RAIL MENU TRACKER
+// Tracks a rail menu's opening and closing in g_railMenusOpen, and logs both,
+// so a menu closed early shows in the log; `once` stops after one closing.
+void TrackRailMenu(xc::Primitives::FlyoutBase const& menu, wchar_t const* name,
+                   bool once) {
+    auto opened = std::make_shared<ULONGLONG>(0);
+    auto closedToken = std::make_shared<winrt::event_token>();
+    auto openedToken = menu.Opened([opened, name](auto&&, auto&&) {
+        *opened = GetTickCount64();
+        g_railMenusOpen++;
+        Log(L"[rail] %s menu opened", name);
+    });
+    *closedToken = menu.Closed([opened, name, once, closedToken, openedToken](
+                                   wf::IInspectable const& sender, auto&&) {
+        g_railMenusOpen = std::max(0, g_railMenusOpen - 1);
+        Log(L"[rail] %s menu closed after %llums", name,
+            *opened ? GetTickCount64() - *opened : 0ULL);
+        if (once) {
+            auto flyout = sender.as<xc::Primitives::FlyoutBase>();
+            flyout.Opened(openedToken);
+            flyout.Closed(*closedToken);
+        }
+    });
+}
+
+
+// START FLYOUT FINDER
+// Finds the flyout on a button inside Start's own view of runtime class `cls`,
+// such as StartDocked.PowerOptionsView, in Start's hidden tree beside g_root;
+// returns null when this Windows has no such view or button.
+xc::Primitives::FlyoutBase FindStartFlyout(wchar_t const* cls) {
+    if (!g_frameRoot) {
+        return nullptr;
+    }
+    // Breadth first, skipping the mod's own tree.
+    auto search = [](DependencyObject const& from, auto&& match) -> DependencyObject {
+        std::vector<DependencyObject> queue{from};
+        for (size_t i = 0; i < queue.size() && i < 20000; i++) {
+            if (match(queue[i])) return queue[i];
+            if (g_root && queue[i] == g_root) continue;
+            int n = xm::VisualTreeHelper::GetChildrenCount(queue[i]);
+            for (int c = 0; c < n; c++) {
+                queue.push_back(xm::VisualTreeHelper::GetChild(queue[i], c));
+            }
+        }
+        return nullptr;
+    };
+    auto view = search(g_frameRoot, [cls](DependencyObject const& d) {
+        return winrt::get_class_name(d) == cls;
+    });
+    if (!view) {
+        Log(L"[rail] no %s in Start's tree", cls);
+        return nullptr;
+    }
+    xc::Primitives::FlyoutBase flyout{nullptr};
+    search(view, [&flyout](DependencyObject const& d) {
+        if (auto b = d.try_as<xc::Button>(); b && b.Flyout()) {
+            flyout = b.Flyout();
+        } else if (auto fe = d.try_as<FrameworkElement>()) {
+            flyout = xc::Primitives::FlyoutBase::GetAttachedFlyout(fe);
+        }
+        return flyout != nullptr;
+    });
+    Log(L"[rail] %s flyout %s", cls,
+        flyout ? winrt::get_class_name(flyout).c_str() : L"not found");
+    return flyout;
+}
+
+
+// POWER MENU SHOWER
+// Shows Windows 11's own power menu at the rail's power button, with its
+// Update and shut down choices, or else `fallback`, the mod's own.
+void ShowPowerMenu(xc::Button const& button, xc::MenuFlyout const& fallback) {
+    if (auto flyout = FindStartFlyout(L"StartDocked.PowerOptionsView")) {
+        try {
+            TrackRailMenu(flyout, L"Windows' power", true);
+            flyout.ShowAt(button);
+            return;
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[rail] Windows' power menu failed: %08X", e.code().value);
+        }
+    }
+    fallback.ShowAt(button);
+}
+
+
 // THE RAIL BUILDER
 // Builds the rail and keeps it in g_rail: the hamburger button on top, with
 // full screen's Pinned tiles and All apps buttons under it, and docked to the
@@ -6600,7 +6691,10 @@ UIElement BuildRail() {
     rail.VerticalAlignment(VerticalAlignment::Bottom);
     frame.Children().Append(rail);
 
+    // Windows 10's account menu.
     xc::MenuFlyout user;
+    user.Items().Append(MenuItem(L"Change account settings",
+                                 [] { Launch(L"ms-settings:yourinfo"); }));
     user.Items().Append(MenuItem(L"Lock", [] { LockWorkStation(); }));
     user.Items().Append(
         MenuItem(L"Sign out", [] { RunCommand(L"shutdown.exe", L"/l"); }));
@@ -6612,6 +6706,8 @@ UIElement BuildRail() {
         L"Shut down", [] { RunCommand(L"shutdown.exe", L"/s /hybrid /t 0"); }));
     power.Items().Append(
         MenuItem(L"Restart", [] { RunCommand(L"shutdown.exe", L"/r /t 0"); }));
+    TrackRailMenu(user, L"account", false);
+    TrackRailMenu(power, L"power", false);
 
     auto add = [&](UIElement const& e) { rail.Children().Append(e); };
     // Windows' own toggle sits in the MainMenu the mod hides.
@@ -6624,7 +6720,11 @@ UIElement BuildRail() {
         std::wstring target = place.target;
         add(RailButton(place.glyph, place.name, [target] { Launch(target); }));
     }
-    add(RailButton(L"", L"Power", nullptr, power));
+    auto powerButton = RailButton(L"", L"Power", [] {});
+    powerButton.Click([power](wf::IInspectable const& sender, auto&&) {
+        ShowPowerMenu(sender.as<xc::Button>(), power);
+    });
+    add(powerButton);
     g_rail = frame;
     return frame;
 }
@@ -13222,8 +13322,9 @@ void RebuildRail() {
 // list with them (ReconcileAllApps) and rebuilding the rail for new folders
 // or account details.
 void ApplyPendingStart() {
-    // Left pending, as a rebuilt rail or list would end the drag.
-    if (g_dragActive) {
+    // Left pending, as a rebuilt rail or list would end the drag, or close a
+    // rail menu.
+    if (g_dragActive || g_railMenusOpen > 0) {
         return;
     }
     std::optional<StartSettings> next;
