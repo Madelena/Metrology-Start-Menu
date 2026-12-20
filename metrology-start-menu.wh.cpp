@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.13.1
+// @version         0.13.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -125,12 +125,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $options:
     - metro: Metro
     - fluent: Fluent
-- glassIcons: "off"
-  $name: Glass icons
-  $description: Turns the icons on tiles, custom icons included, and in the All apps list white, with each icon's brightness as its opacity, so that the tile's color shows through its darker parts. All apps icons then sit on accent-colored squares. Best with the Metro tile style. Default is Off.
+- iconStyle: color
+  $name: Icon style
+  $description: Glass turns the icons on tiles, custom icons and Steam logos included, and in the All apps list white, with each icon's brightness as its opacity, so that the tile's color shows through its darker parts; in Metro, All apps icons sit on accent-colored squares. Best with the Metro tile style. A choice made in the tile area menu holds until this value next changes. Default is Color.
   $options:
-    - "off": "Off"
-    - "on": "On"
+    - color: Color
+    - glass: Glass
 - background: acrylic
   $name: Background
   $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. Both show as flat color while Windows' Transparency effects is off. A choice made in the tile area menu holds until this value next changes. Default is Acrylic.
@@ -392,6 +392,7 @@ enum ThemeChoice { kAutomatic, kLight, kDark };
 enum TileStyle { kMetro, kFluent };
 enum Backdrop { kAcrylic, kMica, kFlat };
 enum FullScreen { kWindowed, kFullScreen };
+enum IconStyle { kColorIcons, kGlassIcons };
 
 // An appearance value in effect, set by a tile area menu choice or by its
 // Windhawk setting, and the setting value last seen, -1 for never; see
@@ -415,6 +416,7 @@ struct Layout {
     Choice tileStyle;
     Choice background;
     Choice fullScreen;
+    Choice iconStyle;
     std::vector<Group> groups;
 };
 
@@ -429,11 +431,11 @@ struct Settings {
     std::atomic<int> tileAnimation;  // a TileAnimation
     std::atomic<int> toasts;
     std::atomic<bool> recentNames;
-    std::atomic<bool> glassIcons;
     std::atomic<int> theme;
     std::atomic<int> tileStyle;
     std::atomic<int> background;
     std::atomic<int> fullScreen;
+    std::atomic<int> iconStyle;
     std::atomic<int> fullScreenScale; // percent
     std::atomic<int> fullAppColumns;
     std::atomic<int> groupCells;
@@ -475,10 +477,13 @@ const ChoiceSpec kChoices[] = {
      &Settings::background},
     {L"fullScreen", L"Full screen", {L"off", L"on", nullptr},
      {L"Off", L"On", nullptr}, &Layout::fullScreen, &Settings::fullScreen},
+    {L"iconStyle", L"Icon style", {L"color", L"glass", nullptr},
+     {L"Color", L"Glass", nullptr}, &Layout::iconStyle, &Settings::iconStyle},
 };
 // The kChoices entry set only by its Windhawk setting, which the tile area
 // menu leaves out.
 constexpr int kFullScreenChoice = 3;
+constexpr int kIconStyleChoice = 4;
 
 // The tile grid's sizes in px, defaulting to Windows 10's: a 48px Small tile
 // on a 52px cell, 6 cells a group.
@@ -533,6 +538,15 @@ Layout g_layout;
 // Set once g_layout holds a loaded or seeded layout, so saving cannot
 // overwrite layout.json with the empty one Inject starts from.
 bool g_layoutLoaded = false;
+
+
+// GLASS ICONS TESTER
+// Tests whether icons show in glass, as the Icon style choice in effect says.
+bool GlassIcons() {
+    return g_layout.iconStyle.value == kGlassIcons;
+}
+
+
 // Windows' ShowAllAppsSection as ApplyPendingStart last applied it, -1 before
 // the first read (ReconcileAllApps).
 int g_allAppsWindows = -1;
@@ -559,7 +573,7 @@ std::set<std::wstring> g_glassUrisAsked;
 std::vector<std::pair<std::wstring, int>> g_glassUriQueue;
 // Keys that failed in a way that may pass, by the tick they are tried again.
 std::map<std::wstring, ULONGLONG> g_glassUriRetry;
-// The glassIcons setting the app list last rendered with (ApplySettings).
+// GlassIcons as the app list last rendered (ApplyAppearance).
 bool g_glassRendered = false;
 // The squares behind glass All apps icons, recolored by ApplyTheme.
 xm::SolidColorBrush g_plateBrush{nullptr};
@@ -1164,9 +1178,10 @@ bool ReconcileColumns() {
 
 
 // APPEARANCE RECONCILER
-// Reconciles g_layout's theme, tile style, background and full screen mode
-// with their Windhawk settings, each of which wins only when it changed since
-// last seen; returns true when any value or last-seen setting changed.
+// Reconciles g_layout's theme, tile style, background, full screen mode and
+// icon style with their Windhawk settings, each of which wins only when it
+// changed since last seen; returns true when any value or last-seen setting
+// changed.
 // Unlike ReconcileColumns, a never-seen setting wins, since layouts saved
 // before these settings existed hold no menu choice to keep.
 bool ReconcileAppearance() {
@@ -6321,7 +6336,7 @@ void DecodeGlassUris() {
         },
         [icons, retry] {
             // Turned off since, when ForgetGlass has emptied g_glassUris.
-            if (!g_settings.glassIcons) {
+            if (!GlassIcons()) {
                 return;
             }
             bool made = false;
@@ -6456,7 +6471,7 @@ xc::Image AppImage(std::wstring const& id, double size, bool sharpen = false,
             g_bigIconQueue.emplace_back(id, px);
         }
     }
-    if (glass && g_settings.glassIcons) {
+    if (glass && GlassIcons()) {
         ShowGlassIcon(img, key, source);
     } else {
         img.Source(source);
@@ -8713,7 +8728,7 @@ UIElement BuildAppRow(AppEntry const& app) {
     row.ColumnDefinitions().Append(xc::ColumnDefinition());
 
     // Metro only: a Fluent list keeps bare glass icons.
-    bool plated = g_settings.glassIcons && g_layout.tileStyle.value == kMetro;
+    bool plated = GlassIcons() && g_layout.tileStyle.value == kMetro;
     auto img = AppImage(app.id, plated ? 24 : 28, false, true);
     FrameworkElement icon = img;
     if (plated) {
@@ -8875,7 +8890,7 @@ void RenderAppList() {
     if (!g_appList) {
         return;
     }
-    g_glassRendered = g_settings.glassIcons;
+    g_glassRendered = GlassIcons();
     g_appList.Children().Clear();
     g_letterHeaders.clear();
     ForgetReveal(g_listReveal);
@@ -9747,7 +9762,7 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
     } else {
         icon = AppImage(chrome.id, size, true, true);
     }
-    if (g_settings.glassIcons) {
+    if (GlassIcons()) {
         return boxW > 0 ? GlassCustomIcon(icon, chrome.image, boxW,
                                           boxH > 0 ? boxH : boxW)
                         : GlassCustomIcon(icon, chrome.image, size, size);
@@ -9779,7 +9794,7 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
     row.ColumnDefinitions().Append(logoCol);
     if (logo) {
         auto appLogo = TileIcon(chrome, kBrandLogo, 12);
-        auto icon = g_settings.glassIcons
+        auto icon = GlassIcons()
                         ? GlassCustomIcon(appLogo, logoSrc, kBrandLogo,
                                           kBrandLogo, true, logoCircle)
                         : OverlayLogo(appLogo, logoSrc, logoCircle);
@@ -10022,7 +10037,7 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
     auto img = UriImage(logo, xm::Stretch::Uniform);
     // In glass the logo waits for its decode (DecodeGlassUris redraws), on
     // the icon face, and is left out if it cannot be decoded.
-    bool glassLogo = img && g_settings.glassIcons;
+    bool glassLogo = img && GlassIcons();
     if (glassLogo) {
         bool failed = false;
         auto bitmap = GlassUriBitmap(logo, std::max(w, h), &failed);
@@ -12732,7 +12747,7 @@ void PreviewIcon(bool force = false) {
     if (uri.empty()) {
         return;
     }
-    if (g_settings.glassIcons) {
+    if (GlassIcons()) {
         // DecodeGlassUris calls back here once the decode is done.
         bool failed = false;
         if (auto bitmap = GlassUriBitmap(uri, kPreviewIcon, &failed)) {
@@ -13816,20 +13831,28 @@ void ApplyScreenMode() {
 
 
 // APPEARANCE APPLIER
-// Applies a theme, tile style, background or full screen change at once,
-// without restarting Start: re-themes the root and redraws the tiles.
+// Applies a theme, tile style, background, full screen or icon style change
+// at once, without restarting Start: re-themes the root and redraws the
+// tiles, and the list where glass icons change it.
 void ApplyAppearance() {
-    Log(L"[theme] theme %s, tiles %s, background %s, full screen %s",
+    Log(L"[theme] theme %s, tiles %s, background %s, full screen %s, "
+        L"icons %s",
         kChoices[0].names[g_layout.theme.value],
         kChoices[1].names[g_layout.tileStyle.value],
         kChoices[2].names[g_layout.background.value],
-        kChoices[kFullScreenChoice].names[g_layout.fullScreen.value]);
+        kChoices[kFullScreenChoice].names[g_layout.fullScreen.value],
+        kChoices[kIconStyleChoice].names[g_layout.iconStyle.value]);
     // First, as the frame's corners follow it (RoundFrame).
     ApplyScreenMode();
     ApplyTheme();
+    bool glass = GlassIcons();
+    if (glass != g_glassRendered) {
+        ForgetGlass(true);
+    }
     RedrawTiles();
-    // The list's glass icon squares follow the tile style (BuildAppRow).
-    if (g_settings.glassIcons) {
+    // The list's glass icon squares follow the tile style too (BuildAppRow).
+    if (glass || g_glassRendered) {
+        // App rows are drag sources, so a drag leaves it to FinishDrag.
         if (g_dragActive) {
             g_listPending = true;
         } else {
@@ -16052,9 +16075,6 @@ void LoadSettings() {
     PCWSTR recentNames = Wh_GetStringSetting(L"recentFileNames");
     g_settings.recentNames = wcscmp(recentNames, L"on") == 0;
     Wh_FreeStringSetting(recentNames);
-    PCWSTR glass = Wh_GetStringSetting(L"glassIcons");
-    g_settings.glassIcons = wcscmp(glass, L"on") == 0;
-    Wh_FreeStringSetting(glass);
     // A missing or unknown value reads as its first, default, name.
     for (auto const& spec : kChoices) {
         PCWSTR value = Wh_GetStringSetting(spec.key);
@@ -16098,12 +16118,12 @@ void LoadSettings() {
         g_settings.tileGap.load(), g_settings.columnGap.load(),
         g_settings.groupGap.load());
     Log(L"[settings] position %d (across %d, up and down %d), edge padding %dpx, "
-        L"full screen %s at %d%%, glass icons %s",
+        L"full screen %s at %d%%, icon style %s",
         g_settings.position.load(), g_settings.across.load(),
         g_settings.upDown.load(), g_settings.edgePadding.load(),
         kChoices[kFullScreenChoice].names[g_settings.fullScreen.load()],
         g_settings.fullScreenScale.load(),
-        g_settings.glassIcons ? L"on" : L"off");
+        kChoices[kIconStyleChoice].names[g_settings.iconStyle.load()]);
 }
 
 
@@ -16111,8 +16131,8 @@ void LoadSettings() {
 // Applies reloaded settings on Start's UI thread: re-themes for a new theme,
 // tile style, background or full screen mode, redraws the tiles for those, a
 // new column count, tile grid, toast count, Steam news age or live tile
-// animation, and the list too for glass icons, pulls each live tile's next
-// flip within the new interval, and places Start again (ApplyPlacement).
+// animation, pulls each live tile's next flip within the new interval, and
+// places Start again (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
@@ -16124,19 +16144,9 @@ void ApplySettings() {
     if ((look || columns) && g_layoutLoaded) {
         SaveLayout();
     }
-    bool glass = g_settings.glassIcons != g_glassRendered;
-    if (glass) {
-        ForgetGlass(true);
-        // App rows are drag sources, so a drag leaves it to FinishDrag.
-        if (g_dragActive) {
-            g_listPending = true;
-        } else {
-            RenderAppList();
-        }
-    }
     if (look) {
         ApplyAppearance();
-    } else if (glass || columns || g_settings.toasts != g_toastsRendered ||
+    } else if (columns || g_settings.toasts != g_toastsRendered ||
                g_settings.recentNames != g_recentNamesRendered ||
                g_settings.steamNewsDays != g_newsDaysRendered ||
                g_settings.tileAnimation != g_animationRendered ||
