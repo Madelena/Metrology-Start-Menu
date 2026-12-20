@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.8
+// @version         0.10.9
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -148,7 +148,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
     - top: Top
 - edgePadding: 0
   $name: Edge padding (px)
-  $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Default is 0, flush as in Windows 10.
+  $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
   #! $min: 0
   #! $max: 200
 - fullScreen: "off"
@@ -288,8 +288,8 @@ constexpr double kGripSize = 6;
 constexpr int kMaxColumns = 6;
 // The tile area's inset left of its first group column.
 constexpr double kTileAreaInset = 24;
-// Kept clear between Start and each side of the work area when fitting
-// group columns with Windows' own placement (SideRoom).
+// Kept clear between Start and each side of the work area by Windows' own
+// placement (SideRoom), and at least by Fluent tiles (EdgePadding).
 constexpr double kScreenMargin = 12;
 // The side of every app icon bitmap enumerated; an icon drawn larger is
 // fetched again at a bigger size (AppImage).
@@ -528,6 +528,9 @@ bool g_dark = true;
 xc::Grid g_tintLayer{nullptr};
 // Fluent's 1px stroke around the frame, styled by RoundFrame.
 xc::Border g_frameStroke{nullptr};
+// An invisible tab stop that takes focus off a group name (ParkFocus), and is
+// the first one Start focuses when a click re-activates it.
+xc::ContentControl g_focusSink{nullptr};
 // The composition backdrop under g_tintLayer: its XAML host, its sprite, and
 // the Backdrop the sprite was last asked to show, -1 before the first, and
 // shows, which differs when Mica fell back to acrylic or Transparency effects,
@@ -9914,6 +9917,15 @@ xc::Grid BuildGapStrip(int gi, xc::Canvas const& canvas) {
 }
 
 
+// FOCUS PARKER
+// Parks keyboard focus on g_focusSink, which ends a group name's editing.
+void ParkFocus() {
+    if (g_focusSink) {
+        g_focusSink.Focus(FocusState::Programmatic);
+    }
+}
+
+
 // GROUP BUILDER
 // Builds a group: a drag grip, an editable name, its canvas of tiles, each at
 // its own cell, and the gap strip below; registers the canvas in
@@ -9937,9 +9949,29 @@ UIElement BuildGroup(int gi) {
     name.Background(Brush(0, 0, 0, 0));
     name.BorderThickness(ThicknessHelper::FromUniformLength(0));
     name.FontSize(14);
+    // A tab stop only once clicked, as Start focuses its first tab stop
+    // whenever a click re-activates it, which showed the name as a box.
+    name.IsTabStop(false);
+    auto press = [](wf::IInspectable const& s, auto&&) {
+        auto box = s.as<xc::TextBox>();
+        if (!box.IsTabStop()) {
+            box.IsTabStop(true);
+            box.Focus(FocusState::Pointer);
+        }
+    };
+    name.AddHandler(UIElement::PointerPressedEvent(),
+                    winrt::box_value(xi::PointerEventHandler(press)), true);
+    name.KeyDown([](auto&&, xi::KeyRoutedEventArgs const& e) {
+        if (e.Key() == winrt::Windows::System::VirtualKey::Enter) {
+            e.Handled(true);
+            ParkFocus();
+        }
+    });
     name.LostFocus([gi](wf::IInspectable const& s, auto&&) {
+        auto box = s.as<xc::TextBox>();
+        box.IsTabStop(false);
         if (gi < (int)g_layout.groups.size()) {
-            g_layout.groups[gi].name = s.as<xc::TextBox>().Text();
+            g_layout.groups[gi].name = box.Text();
             SaveLayout();
         }
     });
@@ -12133,12 +12165,21 @@ double FrameWidth() {
 }
 
 
+// EDGE PADDING READER
+// Reads the space kept between Start and the work area's edges in DIPs: the
+// edge padding setting, but at least Windows 11's gap with Fluent tiles.
+double EdgePadding() {
+    double pad = g_settings.edgePadding;
+    return g_layout.tileStyle.value == kFluent ? std::max(pad, kScreenMargin) : pad;
+}
+
+
 // SIDE ROOM MEASURER
 // Measures what the work area's width loses to keeping Start off its edges
 // in DIPs: the edge padding twice, or Windows' own margin with its placement.
 double SideRoom() {
     return g_settings.position == kPosWindows ? 2 * kScreenMargin
-                                               : 2.0 * g_settings.edgePadding;
+                                               : 2.0 * EdgePadding();
 }
 
 
@@ -12241,7 +12282,7 @@ Placement ChoosePlacement() {
     if (mode == kPosWindows || !known) {
         return p;
     }
-    double pad = g_settings.edgePadding;
+    double pad = EdgePadding();
     Thickness m{geo.inset.Left + pad, geo.inset.Top + pad, geo.inset.Right + pad,
                 geo.inset.Bottom + pad};
     if (mode == kPosFixed) {
@@ -12530,7 +12571,7 @@ void PinResize(ResizeState& st) {
         st.pinV = grip.dy > 0 ? VerticalAlignment::Top : VerticalAlignment::Bottom;
     }
     auto const& b = st.bounds;
-    double pad = g_settings.edgePadding;
+    double pad = EdgePadding();
     double width = st.pinH == HorizontalAlignment::Left
                        ? geo.width - geo.inset.Right - pad - CompanionRoom() - b.X
                        : b.X + b.Width - geo.inset.Left - pad;
@@ -13502,6 +13543,15 @@ void Inject() {
         g_frameStroke.IsHitTestVisible(false);
         xc::Grid::SetColumnSpan(g_frameStroke, 3);
         ApplyTheme();
+        g_focusSink = xc::ContentControl();
+        g_focusSink.Width(1);
+        g_focusSink.Height(1);
+        g_focusSink.Opacity(0);
+        g_focusSink.IsHitTestVisible(false);
+        g_focusSink.UseSystemFocusVisuals(false);
+        g_focusSink.HorizontalAlignment(HorizontalAlignment::Left);
+        g_focusSink.VerticalAlignment(VerticalAlignment::Top);
+        g_root.Children().Append(g_focusSink);
         g_root.Children().Append(BuildRail());
         auto apps = BuildAppColumn();
         xc::Grid::SetColumn(apps.as<FrameworkElement>(), 1);
@@ -13718,6 +13768,7 @@ void Remove() {
     g_dragSource = nullptr;
     g_tintLayer = nullptr;
     g_frameStroke = nullptr;
+    g_focusSink = nullptr;
     g_appColumn = nullptr;
     g_appClip = nullptr;
     g_hamburger = nullptr;
