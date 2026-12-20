@@ -5558,11 +5558,22 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
             if (!e.cancelled) occur(e.start.wall, zones.ToUnix(e.start));
             continue;
         }
+        // Tells whether an occurrence starting at wall time `wall`, in any
+        // zone, is too far from the window to overlap it.
+        auto distant = [&](int64_t wall) {
+            return wall + kIcsSlack + length < from || wall - kIcsSlack >= to;
+        };
+        // Only dates near the window are converted, since each conversion in
+        // an Outlook zone (DTSTART 1601) steps its rules from 1601.
         std::set<int64_t> skipped;
-        for (auto const& x : e.exdates) skipped.insert(zones.ToUnix(x));
+        for (auto const& x : e.exdates) {
+            if (!distant(x.wall)) skipped.insert(zones.ToUnix(x));
+        }
         if (auto it = overrides.find(e.uid); it != overrides.end()) {
             for (auto const* o : it->second) {
-                skipped.insert(zones.ToUnix(o->recurrenceId));
+                if (!distant(o->recurrenceId.wall)) {
+                    skipped.insert(zones.ToUnix(o->recurrenceId));
+                }
             }
         }
         bool until = e.rule.until.ok;
@@ -5589,6 +5600,7 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
             return true;
         });
         for (auto const& rd : e.rdates) {
+            if (distant(rd.wall)) continue;
             IcsTime t = rd;
             if (!t.utc && !t.date && t.tzid.empty()) t.tzid = e.start.tzid;
             int64_t start = zones.ToUnix(t);
