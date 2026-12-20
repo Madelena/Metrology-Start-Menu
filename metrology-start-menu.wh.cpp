@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.15.1
+// @version         0.15.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -16480,10 +16480,12 @@ xc::CheckBox SettingsCheck(bool on, std::function<void(bool)> set) {
 
 
 // DROPDOWN MAKER
-// Makes a settings dropdown showing `names[selected]`, whose list opens in
-// the dialog's own tree (ShowDropList) and hands the index picked to `set`.
+// Makes a settings dropdown showing `names[selected]`, or `prompt` while
+// none is, whose list opens in the dialog's own tree (ShowDropList) and
+// hands the index picked to `set`.
 xc::Button SettingsDropdown(std::vector<std::wstring> const& names,
-                            int selected, std::function<void(int)> set) {
+                            int selected, std::function<void(int)> set,
+                            std::wstring const& prompt = {}) {
     xc::Button button;
     button.Width(kControlWidth);
     button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
@@ -16496,6 +16498,8 @@ xc::Button SettingsDropdown(std::vector<std::wstring> const& names,
     xc::TextBlock text;
     if (selected >= 0 && selected < (int)names.size()) {
         text.Text(names[selected]);
+    } else {
+        text.Text(prompt);
     }
     text.TextTrimming(TextTrimming::CharacterEllipsis);
     text.VerticalAlignment(VerticalAlignment::Center);
@@ -17992,20 +17996,14 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
             PreviewTileEdit(e, remove, true);
         }), kRowChild);
     };
-    // Adds an Add row that appends a blank source with `add` and opens the
-    // group it gets, keyed `prefix` and its index.
-    auto addRow = [&](wchar_t const* label, wchar_t const* description,
-                      std::wstring prefix,
-                      std::function<size_t(Tile&)> add) {
-        rows.Children().Append(RowCard(label, description,
-            DialogButton(L"Add", false, [e, prefix, add] {
-                PreviewTileEdit(e, [&](Tile& t) {
-                    size_t i = add(t);
-                    if (auto spec = g_dialogSpec; spec && spec->page) {
-                        spec->page->open.insert(prefix + std::to_wstring(i));
-                    }
-                }, true);
-            })));
+    // The Add source dropdown's kinds, each with the key prefix of its
+    // groups and what appends a blank source of it.
+    std::vector<std::wstring> kinds;
+    std::vector<std::pair<std::wstring, std::function<size_t(Tile&)>>> adders;
+    auto addKind = [&](wchar_t const* kind, std::wstring prefix,
+                       std::function<size_t(Tile&)> add) {
+        kinds.push_back(kind);
+        adders.emplace_back(prefix, add);
     };
 
     rows.Children().Append(SettingsHeading(L"Appearance", true));
@@ -18340,10 +18338,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                    GalleryStatus(FindGallery(y.path, y.subfolders, y.order, t));
         }));
     }
-    addRow(L"Add a gallery",
-           L"Pictures from a picture or a folder, after the feeds and "
-           L"calendars.",
-           L"gallery", [](Tile& t) {
+    addKind(L"Gallery", L"gallery", [](Tile& t) {
         t.galleries.push_back({});
         return t.galleries.size() - 1;
     });
@@ -18399,15 +18394,13 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
             return PathTitle(y.path) + L", " + NotesStatus(y);
         }));
     }
-    addRow(L"Add notes",
-           L"Notes from a Markdown file or folder, after the feeds.",
-           L"notes", [](Tile& t) {
+    addKind(L"Notes", L"notes", [](Tile& t) {
         t.notes.push_back({});
         return t.notes.size() - 1;
     });
 
-    // Adds a group per feed, or with `calendar` per calendar, then its Add
-    // row.
+    // Adds a group per feed, or with `calendar` per calendar, and its kind
+    // to Add source.
     auto addFeeds = [&](bool calendar) {
         for (size_t i = 0; i < tile.feeds.size(); i++) {
             TileFeed const& f = tile.feeds[i];
@@ -18465,16 +18458,28 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                 return FeedTitle(y.url) + L", " + FeedStatus(y.url);
             }));
         }
-        addRow(calendar ? L"Add a calendar" : L"Add an RSS feed",
-               calendar ? L"Upcoming events from an ICS calendar."
-                        : L"Headlines from an RSS or Atom feed.",
-               L"feed", [calendar](Tile& t) {
+        addKind(calendar ? L"Calendar" : L"RSS feed", L"feed",
+                [calendar](Tile& t) {
             t.feeds.push_back({calendar ? L"ics:" : L"", true});
             return t.feeds.size() - 1;
         });
     };
     addFeeds(false);
     addFeeds(true);
+    // Opens the group of the source it adds.
+    auto add = [e, adders](int v) {
+        PreviewTileEdit(e, [&](Tile& t) {
+            size_t i = adders[v].second(t);
+            if (auto spec = g_dialogSpec; spec && spec->page) {
+                spec->page->open.insert(adders[v].first + std::to_wstring(i));
+            }
+        }, true);
+    };
+    rows.Children().Append(RowCard(
+        L"Add a source",
+        L"Pictures, Markdown notes, an RSS or Atom feed, or an ICS calendar, "
+        L"each set up in a group of its own.",
+        SettingsDropdown(kinds, -1, add, L"Add source...")));
 }
 
 
