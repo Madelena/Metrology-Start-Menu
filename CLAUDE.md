@@ -56,9 +56,11 @@ layout.json with the setting value last seen, and wins until the setting
 next changes. `ReconcileColumns` applies this to the group column count, and
 `ReconcileAppearance` to the theme, tile style, background and full screen
 mode, which, having no older menu choice to keep, take the setting the first
-time they see it; give any new one the same rule. `ReconcileAllApps` gives
-it to the hamburger button against Windows' own All apps option, which the
-button also writes.
+time they see it; give any new one the same rule. `ReconcileAllApps` keeps
+the hamburger button in step with Windows' own All apps option, which the
+button also writes, by the `ReconcileColumns` rule: a layout saved before
+the mod followed that option keeps its choice and writes it to Windows, and
+Windows' value wins on first sight only when there is no layout yet.
 
 ## Design rules
 

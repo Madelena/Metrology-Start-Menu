@@ -46,7 +46,7 @@ The narrow column of buttons on Start's far left.
 
 ## All apps list
 
-The scrolling, alphabetical list of every installed app, between the rail and the tile area. It follows installs and uninstalls while Start runs, within a few seconds of the change or at the latest when Start next opens. The hamburger button hides it, together with its search box, with the All apps slide; Start then narrows by the list's width. It stays in step with the All apps option in Windows' Start settings (`ShowAllAppsSection`) both ways: a hamburger click changes Windows' option too, and a change there shows or hides the list live, without a slide.
+The scrolling, alphabetical list of every installed app, between the rail and the tile area. It follows installs and uninstalls while Start runs, within a few seconds of the change or at the latest when Start next opens. The hamburger button hides it, together with its search box, with the All apps slide; Start then narrows by the list's width. It stays in step with the All apps option in Windows' Start settings (`ShowAllAppsSection`) both ways: a hamburger click changes Windows' option too, and a change there shows or hides the list live, without a slide. A layout saved before the mod followed Windows' option keeps its choice and writes it to Windows.
 
 | Term | Meaning |
 | --- | --- |

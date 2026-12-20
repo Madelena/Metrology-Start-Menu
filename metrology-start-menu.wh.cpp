@@ -360,8 +360,11 @@ struct Layout {
     int columns = 2;
     int columnsSetting = 0;  // columnCount last seen; see ReconcileColumns
     bool allApps = true;     // All apps list shown; see ShowAllApps
-    // Windows' ShowAllAppsSection last seen, -1 for never; see FollowAllApps.
+    // Windows' ShowAllAppsSection last seen, -1 for never; see ReconcileAllApps.
     int allAppsSeen = -1;
+    // Not saved: set when layout.json has allApps but no allAppsWindows, a
+    // hamburger choice made before the mod followed Windows' option.
+    bool allAppsChosen = false;
     double height = 0;       // DIPs dragged to, 0 for kStartHeight; see FitHeight
     Choice theme;
     Choice tileStyle;
@@ -599,6 +602,7 @@ void RefitColumns();
 void RenderAppList();
 void FitStart();
 void ShowAllApps(bool show, bool slide = true);
+void WriteAllAppsSetting(bool show);
 void UpdateBadges();
 HWND FindStartWindow();
 void RunFromWindowThread(HWND hwnd, void (*proc)());
@@ -1043,14 +1047,30 @@ bool ReconcileAppearance() {
 
 // ALL APPS RECONCILER
 // Reconciles g_layout's All apps choice with Windows' ShowAllAppsSection,
-// which wins only when it changed since last seen, so a hamburger click whose
-// write to it failed still holds; returns true when the layout changed.
+// which wins only when it changed since last seen, or on first sight when the
+// layout holds no hamburger choice; returns true when the layout changed.
 bool ReconcileAllApps() {
     if (g_allAppsWindows < 0 || g_layout.allAppsSeen == g_allAppsWindows) {
         return false;
     }
+    bool windows = g_allAppsWindows;
+    // As in ReconcileColumns, an older layout's choice holds, and Windows is
+    // brought in line with it.
+    if (g_layout.allAppsSeen < 0 && g_layout.allAppsChosen) {
+        g_layout.allAppsSeen = g_allAppsWindows;
+        Log(L"[start] All apps list keeps the layout's choice (%s), Windows "
+            L"has it %s",
+            g_layout.allApps ? L"shown" : L"hidden", windows ? L"shown" : L"hidden");
+        if (g_layout.allApps != windows) {
+            WriteAllAppsSetting(g_layout.allApps);
+        }
+        return true;
+    }
+    Log(L"[start] All apps list follows Windows' setting: %s (was %s, seen %d)",
+        windows ? L"shown" : L"hidden", g_layout.allApps ? L"shown" : L"hidden",
+        g_layout.allAppsSeen);
     g_layout.allAppsSeen = g_allAppsWindows;
-    g_layout.allApps = g_allAppsWindows;
+    g_layout.allApps = windows;
     return true;
 }
 
@@ -1097,6 +1117,8 @@ bool LoadLayout() {
     layout.allApps = root.GetNamedBoolean(L"allApps", true);
     if (root.HasKey(L"allAppsWindows")) {
         layout.allAppsSeen = root.GetNamedBoolean(L"allAppsWindows", true);
+    } else {
+        layout.allAppsChosen = root.HasKey(L"allApps");
     }
     layout.height = std::clamp(root.GetNamedNumber(L"height", 0), 0.0, 10000.0);
     // Missing in layouts saved before these choices, so never seen, and
@@ -12357,11 +12379,11 @@ void RebuildRail() {
 
 
 // START SETTINGS APPLIER
-// Applies the Start settings the worker read last: the All apps list follows
-// ShowAllAppsSection when it changed (ReconcileAllApps), without a slide as
-// Start is likely hidden, and the rail is rebuilt for new folders or account
-// details. During a drag it leaves them pending.
+// Applies the Start settings the worker read last, reconciling the All apps
+// list with them (ReconcileAllApps) and rebuilding the rail for new folders
+// or account details.
 void ApplyPendingStart() {
+    // Left pending, as a rebuilt rail or list would end the drag.
     if (g_dragActive) {
         return;
     }
@@ -12383,11 +12405,10 @@ void ApplyPendingStart() {
     bool shown = g_layout.allApps;
     if (ReconcileAllApps()) {
         bool show = g_layout.allApps;
-        Log(L"[start] All apps list follows Windows' setting: %s",
-            show ? L"shown" : L"hidden");
         // Back to what shows, as ShowAllApps acts only on a change from it.
         g_layout.allApps = shown;
         if (show != shown) {
+            // No slide, as Start is likely hidden while Settings is in front.
             ShowAllApps(show, false);
         } else if (g_layoutLoaded) {
             SaveLayout();
