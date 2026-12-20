@@ -10195,21 +10195,31 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         flip = std::make_shared<FlipState>();
         flip->turn = g_animationRendered == kAnimFlip;
         namespace wfn = winrt::Windows::Foundation::Numerics;
-        // Perspective about the tile's centre, which composition applies
-        // after a face's rotation, from 3 tile heights away: steep enough to
-        // read as 3D, and a turning face widens past the clip by at most 1/5.
         wfn::float3 centre{(float)w / 2, (float)h / 2, 0};
+        // From 3 tile heights away: steep enough to read as 3D, and a turning
+        // face widens past the clip by at most 1/5.
         wfn::float4x4 depth = wfn::float4x4::identity();
         depth.m34 = -1.0f / (3 * (float)h);
-        auto perspective = wfn::make_float4x4_translation(-centre) * depth *
-                           wfn::make_float4x4_translation(centre);
+        // The faces' parent: the host, or for a 3D flip a stage inside it.
+        xc::Panel parent = host;
         try {
+            if (flip->turn) {
+                // Perspective on an unclipped parent, not on each face, whose
+                // own TransformMatrix may apply before its rotation, nor on
+                // the clipped host, which might flatten the faces first.
+                xc::Grid stage;
+                Hosting::ElementCompositionPreview::GetElementVisual(stage)
+                    .TransformMatrix(wfn::make_float4x4_translation(-centre) *
+                                     depth *
+                                     wfn::make_float4x4_translation(centre));
+                host.Children().Append(stage);
+                parent = stage;
+            }
             for (size_t i = 0; flip->turn && i < faces.size(); i++) {
                 auto visual = Hosting::ElementCompositionPreview::
                     GetElementVisual(faces[i]);
                 visual.CenterPoint(centre);
                 visual.RotationAxis({1, 0, 0});
-                visual.TransformMatrix(perspective);
                 flip->visuals.push_back(visual);
             }
         } catch (winrt::hresult_error const& e) {
@@ -10223,7 +10233,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
                 faces[i].RenderTransform(xm::TranslateTransform());
             }
             faces[i].Visibility(i == 0 ? Visibility::Visible : Visibility::Collapsed);
-            host.Children().Append(faces[i]);
+            parent.Children().Append(faces[i]);
         }
         flip->host = winrt::make_weak(host);
         flip->toastFace = toastFace;
