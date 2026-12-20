@@ -134,7 +134,6 @@ update breaks something.
 - Package images are matched against files on disk only. Names that exist
   only in `resources.pri` are not resolved, and `lang-` qualified variants are
   not matched to the display language.
-- There is no touch dragging.
 - The Windhawk settings page can show a column count, theme, tile style,
   background or full screen mode that a menu choice has since overridden
   (see "Settings that also have a menu"). Setting it back to the value it
