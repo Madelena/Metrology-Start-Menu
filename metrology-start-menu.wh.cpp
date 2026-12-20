@@ -28,7 +28,8 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   Show recently added apps and Show most used apps add those sections at
   the top of the list, as in Windows 10. Start policies are ignored.
 - Tile sizes, live tiles, group columns and RSS tiles are changed from the
-  right-click menus in Start.
+  right-click menus in Start. Any live tile can also show an RSS feed or the
+  upcoming events of an ICS calendar, added from its Live tile sources menu.
 - Group columns, the refresh, poll and flip intervals, the live tile
   animation (Windows 10's slide or Windows Phone's 3D flip) and recent
   toasts are also on this mod's Settings tab.
@@ -51,7 +52,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   #! $max: 6
 - feedRefreshMinutes: 15
   $name: RSS refresh interval (minutes)
-  $description: How often RSS tiles fetch their feed again. Default is 15.
+  $description: How often RSS tiles, and feeds and calendars added to tiles, fetch again. Default is 15.
   #! $min: 1
   #! $max: 1440
 - steamNewsDays: 7
@@ -713,7 +714,8 @@ void PlaceCompanion();
 double CompanionRoom();
 void ToggleCompanion();
 void UpdateCompanionButton();
-std::string HttpGet(std::wstring const& url, DWORD* status = nullptr);
+std::string HttpGet(std::wstring const& url, DWORD* status = nullptr,
+                    size_t cap = 4 << 20);
 std::wstring IconPath(std::wstring const& uri);
 void PreviewIcon(bool force);
 uint64_t Ticks(FILETIME const& ft);
@@ -4727,10 +4729,959 @@ bool PublishAppSections(AppSections now, std::optional<AppSections>& last) {
 
 
 // =============================================================================
+// ICS CALENDARS
+// =============================================================================
+// Expands an ICS calendar (RFC 5545) into its event occurrences near now, for
+// FetchCalendar and the calendar face; needs only Windows and its ICU.
+
+// An occurrence of a calendar event, in Unix seconds.
+struct CalEvent {
+    std::wstring title, location;
+    int64_t start = 0, end = 0;
+    bool allDay = false;  // from local midnight to local midnight
+};
+
+// A date or date-time as written: wall-clock seconds since 1970 in its own
+// zone, with no offset applied.
+struct IcsTime {
+    int64_t wall = 0;
+    bool ok = false;
+    bool date = false;  // VALUE=DATE, a whole day in local time
+    bool utc = false;   // written with Z
+    std::wstring tzid;  // empty and not utc: floating, in local time
+};
+
+// Values of IcsRule::freq; others, such as HOURLY, leave it 0, no recurrence.
+enum { kIcsDaily = 1, kIcsWeekly, kIcsMonthly, kIcsYearly };
+
+// An RRULE; weekdays count from Monday, 0.
+struct IcsRule {
+    int freq = 0;
+    int interval = 1;
+    int count = 0;  // 0 for no COUNT
+    IcsTime until;
+    int wkst = 0;
+    std::vector<std::pair<int, int>> byDay;  // ordinal, 0 for every; weekday
+    std::vector<int> byMonthDay, byMonth, bySetPos;
+};
+
+// A VEVENT as written: a series, a single event, or one RECURRENCE-ID
+// override of a series instance.
+struct IcsEvent {
+    std::wstring uid, title, location;
+    IcsTime start, end, recurrenceId;
+    int64_t duration = -1;  // DURATION in seconds, -1 for none
+    bool cancelled = false;
+    IcsRule rule;
+    std::vector<IcsTime> exdates, rdates;
+};
+
+// A VTIMEZONE's STANDARD or DAYLIGHT part: from each onset on, its wall
+// clocks run at UTC plus `to` seconds.
+struct IcsZonePart {
+    IcsTime start;
+    int from = 0, to = 0;
+    IcsRule rule;
+    std::vector<IcsTime> rdates;
+};
+
+// A content line split into name, parameters and value; names and parameter
+// keys upper case.
+struct IcsLine {
+    std::wstring name, value;
+    std::vector<std::pair<std::wstring, std::wstring>> params;
+
+    // PARAMETER FINDER
+    // Finds a parameter's value, empty when missing.
+    std::wstring Param(wchar_t const* key) const {
+        for (auto const& [k, v] : params) {
+            if (k == key) return v;
+        }
+        return {};
+    }
+};
+
+// The most any UTC offset moves a wall time, for checks that skip converting.
+constexpr int64_t kIcsSlack = 14 * 3600;
+// Caps on one series' periods and instances, against runaway rules.
+constexpr int64_t kIcsMaxPeriods = 100000;
+constexpr int kIcsMaxInstances = 200000;
+
+
+// FLOOR DIVIDER
+// Divides rounding toward negative infinity, so days before 1970 come out
+// whole.
+int64_t IcsFloorDiv(int64_t a, int64_t b) {
+    return a / b - (a % b != 0 && (a < 0) != (b < 0));
+}
+
+
+// DAY COUNTER
+// Counts days from 1970-01-01 to a civil date, negative before it.
+int64_t IcsDays(int64_t y, int m, int d) {
+    y -= m <= 2;
+    int64_t era = (y >= 0 ? y : y - 399) / 400;
+    int64_t yoe = y - era * 400;
+    int64_t doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    return era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+}
+
+
+// CIVIL DATE CONVERTER
+// Converts a day count from 1970-01-01 back to its year, month and day.
+void IcsCivil(int64_t days, int64_t& y, int& m, int& d) {
+    days += 719468;
+    int64_t era = (days >= 0 ? days : days - 146096) / 146097;
+    int64_t doe = days - era * 146097;
+    int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    int64_t mp = (5 * doy + 2) / 153;
+    d = (int)(doy - (153 * mp + 2) / 5 + 1);
+    m = (int)(mp < 10 ? mp + 3 : mp - 9);
+    y = yoe + era * 400 + (m <= 2);
+}
+
+
+// WEEKDAY FINDER
+// Finds a day count's weekday, Monday 0.
+int IcsWeekday(int64_t days) {
+    return (int)(((days + 3) % 7 + 7) % 7);
+}
+
+
+// MONTH LENGTH COUNTER
+// Counts the days in month `m` of year `y`.
+int IcsMonthLength(int64_t y, int m) {
+    return (int)(IcsDays(y + m / 12, m % 12 + 1, 1) - IcsDays(y, m, 1));
+}
+
+
+// WALL TIME SPLITTER
+// Splits wall-clock seconds into a SYSTEMTIME; false outside its years.
+bool IcsSystemTime(int64_t wall, SYSTEMTIME& st) {
+    int64_t days = IcsFloorDiv(wall, 86400), secs = wall - days * 86400;
+    int64_t y;
+    int m, d;
+    IcsCivil(days, y, m, d);
+    if (y < 1601 || y > 30000) return false;
+    st = {};
+    st.wYear = (WORD)y;
+    st.wMonth = (WORD)m;
+    st.wDay = (WORD)d;
+    st.wDayOfWeek = (WORD)((IcsWeekday(days) + 1) % 7);
+    st.wHour = (WORD)(secs / 3600);
+    st.wMinute = (WORD)(secs / 60 % 60);
+    st.wSecond = (WORD)(secs % 60);
+    return true;
+}
+
+
+// SYSTEMTIME JOINER
+// Joins a SYSTEMTIME's fields back into seconds since 1970 on its own clock.
+int64_t IcsJoin(SYSTEMTIME const& st) {
+    return IcsDays(st.wYear, st.wMonth, st.wDay) * 86400 + st.wHour * 3600 +
+           st.wMinute * 60 + st.wSecond;
+}
+
+
+// LOCAL TIME CONVERTER
+// Converts a local wall time to Unix seconds by Windows' time zone, with the
+// zone's rules for that year.
+int64_t IcsLocalToUnix(int64_t wall) {
+    DYNAMIC_TIME_ZONE_INFORMATION tz;
+    SYSTEMTIME local, utc;
+    if (GetDynamicTimeZoneInformation(&tz) == TIME_ZONE_ID_INVALID ||
+        !IcsSystemTime(wall, local) ||
+        !TzSpecificLocalTimeToSystemTimeEx(&tz, &local, &utc)) {
+        return wall;
+    }
+    return IcsJoin(utc);
+}
+
+
+// UNIX TIME LOCALIZER
+// Localizes Unix seconds to a local wall time, the inverse of IcsLocalToUnix.
+int64_t IcsUnixToLocal(int64_t unix) {
+    DYNAMIC_TIME_ZONE_INFORMATION tz;
+    SYSTEMTIME utc, local;
+    if (GetDynamicTimeZoneInformation(&tz) == TIME_ZONE_ID_INVALID ||
+        !IcsSystemTime(unix, utc) ||
+        !SystemTimeToTzSpecificLocalTimeEx(&tz, &utc, &local)) {
+        return unix;
+    }
+    return IcsJoin(local);
+}
+
+
+// ICU's calendar functions, from Windows' own icu.dll (Windows 10 1903 on);
+// UErrorCode is an int32_t, failed when above 0.
+struct IcuCalendar {
+    void* (*open)(wchar_t const*, int32_t, char const*, int32_t, int32_t*);
+    void (*close)(void*);
+    void (*setMillis)(void*, double, int32_t*);
+    void (*setDateTime)(void*, int32_t, int32_t, int32_t, int32_t, int32_t,
+                        int32_t, int32_t*);
+    double (*getMillis)(void const*, int32_t*);
+    int32_t (*canonical)(wchar_t const*, int32_t, wchar_t*, int32_t, int8_t*,
+                         int32_t*);
+    int32_t (*forWindows)(wchar_t const*, int32_t, char const*, wchar_t*,
+                          int32_t, int32_t*);
+};
+
+
+// ICU LOADER
+// Loads ICU's calendar functions once; nullptr where Windows has no icu.dll.
+IcuCalendar const* Icu() {
+    static IcuCalendar const* api = []() -> IcuCalendar const* {
+        HMODULE lib = LoadLibraryExW(L"icu.dll", nullptr,
+                                     LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!lib) return nullptr;
+        static IcuCalendar a;
+        a.open = (decltype(a.open))GetProcAddress(lib, "ucal_open");
+        a.close = (decltype(a.close))GetProcAddress(lib, "ucal_close");
+        a.setMillis =
+            (decltype(a.setMillis))GetProcAddress(lib, "ucal_setMillis");
+        a.setDateTime =
+            (decltype(a.setDateTime))GetProcAddress(lib, "ucal_setDateTime");
+        a.getMillis =
+            (decltype(a.getMillis))GetProcAddress(lib, "ucal_getMillis");
+        a.canonical = (decltype(a.canonical))GetProcAddress(
+            lib, "ucal_getCanonicalTimeZoneID");
+        a.forWindows = (decltype(a.forWindows))GetProcAddress(
+            lib, "ucal_getTimeZoneIDForWindowsID");
+        bool all = a.open && a.close && a.setMillis && a.setDateTime &&
+                   a.getMillis && a.canonical && a.forWindows;
+        return all ? &a : nullptr;
+    }();
+    return api;
+}
+
+
+// ICS LINE SPLITTER
+// Splits ICS text into its content lines, unfolded and parsed.
+std::vector<IcsLine> IcsLines(std::wstring_view text) {
+    std::vector<IcsLine> lines;
+    std::wstring line;
+    // Parses the line gathered so far into `lines`.
+    auto flush = [&] {
+        IcsLine l;
+        size_t i = line.find_first_of(L";:");
+        if (i == std::wstring::npos || i == 0) return;
+        l.name = line.substr(0, i);
+        while (i < line.size() && line[i] == L';') {
+            size_t eq = line.find(L'=', i);
+            if (eq == std::wstring::npos) return;
+            std::wstring key = line.substr(i + 1, eq - i - 1), value;
+            i = eq + 1;
+            bool quoted = false;
+            for (; i < line.size(); i++) {
+                wchar_t c = line[i];
+                if (c == L'"') {
+                    quoted = !quoted;
+                } else if (!quoted && (c == L';' || c == L':')) {
+                    break;
+                } else {
+                    value += c;
+                }
+            }
+            for (auto& c : key) c = towupper(c);
+            l.params.emplace_back(std::move(key), std::move(value));
+        }
+        if (i >= line.size() || line[i] != L':') return;
+        l.value = line.substr(i + 1);
+        for (auto& c : l.name) c = towupper(c);
+        lines.push_back(std::move(l));
+    };
+    size_t i = 0;
+    while (i < text.size()) {
+        size_t nl = text.find(L'\n', i);
+        size_t end = nl == std::wstring_view::npos ? text.size() : nl;
+        std::wstring_view raw = text.substr(i, end - i);
+        if (!raw.empty() && raw.back() == L'\r') raw.remove_suffix(1);
+        i = end + 1;
+        // A folded line goes on after one leading space or tab.
+        if (!raw.empty() && (raw[0] == L' ' || raw[0] == L'\t')) {
+            line.append(raw.substr(1));
+            continue;
+        }
+        flush();
+        line.assign(raw);
+    }
+    flush();
+    return lines;
+}
+
+
+// ICS TEXT UNESCAPER
+// Unescapes a TEXT value, turning its line breaks into spaces for one-line
+// faces, and trims it.
+std::wstring IcsText(std::wstring const& v) {
+    std::wstring s;
+    for (size_t i = 0; i < v.size(); i++) {
+        wchar_t c = v[i];
+        if (c == L'\\' && i + 1 < v.size()) {
+            c = v[++i];
+            if (c == L'n' || c == L'N') c = L' ';
+        }
+        s += c;
+    }
+    size_t first = s.find_first_not_of(L" \t");
+    if (first == std::wstring::npos) return {};
+    return s.substr(first, s.find_last_not_of(L" \t") - first + 1);
+}
+
+
+// ICS TIME PARSER
+// Parses one DATE or DATE-TIME value of `line`, by its TZID and VALUE
+// parameters; not ok when unreadable.
+//
+// Example: "20261221T100000Z" gives wall 1797847200 with utc set.
+IcsTime IcsParseTime(std::wstring_view v, IcsLine const& line) {
+    IcsTime t;
+    // A PERIOD value's start, before its slash.
+    v = v.substr(0, v.find(L'/'));
+    // Reads `n` digits at `at` as a number, -1 when they are not digits.
+    auto num = [&](size_t at, size_t n) {
+        int x = 0;
+        for (size_t i = at; i < at + n; i++) {
+            if (i >= v.size() || !iswdigit(v[i])) return -1;
+            x = x * 10 + (v[i] - L'0');
+        }
+        return x;
+    };
+    int y = num(0, 4), mo = num(4, 2), d = num(6, 2);
+    if (y < 0 || mo < 1 || mo > 12 || d < 1 || d > 31) return t;
+    t.wall = IcsDays(y, mo, d) * 86400;
+    t.date = v.size() < 15 || v[8] != L'T' || line.Param(L"VALUE") == L"DATE";
+    if (!t.date) {
+        int hh = num(9, 2), mi = num(11, 2), ss = num(13, 2);
+        if (hh < 0 || mi < 0 || ss < 0) return t;
+        t.wall += hh * 3600 + mi * 60 + ss;
+        t.utc = v.size() > 15 && (v[15] == L'Z' || v[15] == L'z');
+        if (!t.utc) {
+            t.tzid = line.Param(L"TZID");
+            // A globally unique TZID starts with a slash.
+            if (!t.tzid.empty() && t.tzid[0] == L'/') t.tzid.erase(0, 1);
+        }
+    }
+    t.ok = true;
+    return t;
+}
+
+
+// ICS TIME LIST PARSER
+// Parses a comma-separated list of times, as EXDATE and RDATE hold, into
+// `out`, skipping unreadable ones.
+void IcsParseTimes(IcsLine const& line, std::vector<IcsTime>& out) {
+    size_t i = 0;
+    while (i <= line.value.size()) {
+        size_t comma = line.value.find(L',', i);
+        if (comma == std::wstring::npos) comma = line.value.size();
+        IcsTime t = IcsParseTime(
+            std::wstring_view(line.value).substr(i, comma - i), line);
+        if (t.ok) out.push_back(t);
+        i = comma + 1;
+    }
+}
+
+
+// ICS DURATION READER
+// Reads a DURATION such as "PT1H30M" or "P1W" in seconds, days counting
+// 86400; -1 when unreadable.
+int64_t IcsDuration(std::wstring_view v) {
+    bool negative = !v.empty() && v[0] == L'-';
+    if (!v.empty() && (v[0] == L'-' || v[0] == L'+')) v.remove_prefix(1);
+    if (v.empty() || v[0] != L'P') return -1;
+    int64_t total = 0, n = 0;
+    bool digits = false;
+    for (size_t i = 1; i < v.size(); i++) {
+        wchar_t c = v[i];
+        if (iswdigit(c)) {
+            n = n * 10 + (c - L'0');
+            digits = true;
+            continue;
+        }
+        if (c == L'T') continue;
+        if (!digits) return -1;
+        int64_t unit = c == L'W' ? 604800 : c == L'D' ? 86400 : c == L'H' ? 3600
+                     : c == L'M' ? 60 : c == L'S' ? 1 : 0;
+        if (!unit) return -1;
+        total += n * unit;
+        n = 0;
+        digits = false;
+    }
+    return negative ? -1 : total;
+}
+
+
+// UTC OFFSET READER
+// Reads a TZOFFSETFROM or TZOFFSETTO value such as "-0500" in seconds.
+int IcsOffset(std::wstring const& v) {
+    if (v.size() < 5) return 0;
+    int sign = v[0] == L'-' ? -1 : 1;
+    int hh = _wtoi(v.substr(1, 2).c_str()), mm = _wtoi(v.substr(3, 2).c_str());
+    int ss = v.size() >= 7 ? _wtoi(v.substr(5, 2).c_str()) : 0;
+    return sign * (hh * 3600 + mm * 60 + ss);
+}
+
+
+// ICS RULE PARSER
+// Parses an RRULE value; parts it does not know, such as BYHOUR, are left out.
+IcsRule IcsParseRule(std::wstring const& v) {
+    IcsRule r;
+    // Finds a weekday code's number, Monday 0, -1 for none.
+    auto weekday = [](std::wstring_view code) {
+        constexpr std::wstring_view kCodes = L"MOTUWETHFRSASU";
+        size_t at = code.size() == 2 ? kCodes.find(code)
+                                     : std::wstring_view::npos;
+        return at == std::wstring_view::npos || at % 2 ? -1 : (int)at / 2;
+    };
+    // Calls `each` with every item of a comma-separated list.
+    auto list = [](std::wstring const& s, auto each) {
+        size_t i = 0;
+        while (i < s.size()) {
+            size_t comma = s.find(L',', i);
+            if (comma == std::wstring::npos) comma = s.size();
+            if (comma > i) each(s.substr(i, comma - i));
+            i = comma + 1;
+        }
+    };
+    size_t i = 0;
+    while (i < v.size()) {
+        size_t semi = v.find(L';', i);
+        if (semi == std::wstring::npos) semi = v.size();
+        std::wstring part = v.substr(i, semi - i);
+        i = semi + 1;
+        size_t eq = part.find(L'=');
+        if (eq == std::wstring::npos) continue;
+        std::wstring key = part.substr(0, eq), value = part.substr(eq + 1);
+        for (auto& c : key) c = towupper(c);
+        for (auto& c : value) c = towupper(c);
+        if (key == L"FREQ") {
+            r.freq = value == L"DAILY"     ? kIcsDaily
+                     : value == L"WEEKLY"  ? kIcsWeekly
+                     : value == L"MONTHLY" ? kIcsMonthly
+                     : value == L"YEARLY"  ? kIcsYearly
+                                           : 0;
+        } else if (key == L"INTERVAL") {
+            r.interval = std::max(1, _wtoi(value.c_str()));
+        } else if (key == L"COUNT") {
+            r.count = std::max(1, _wtoi(value.c_str()));
+        } else if (key == L"UNTIL") {
+            IcsLine bare;
+            r.until = IcsParseTime(value, bare);
+        } else if (key == L"WKST") {
+            r.wkst = std::max(0, weekday(value));
+        } else if (key == L"BYDAY") {
+            list(value, [&](std::wstring const& item) {
+                // The weekday is the last two letters, after any ordinal.
+                std::wstring_view code(item);
+                if (code.size() >= 2) code.remove_prefix(code.size() - 2);
+                int wd = weekday(code);
+                if (wd >= 0) {
+                    r.byDay.emplace_back(_wtoi(item.c_str()), wd);
+                }
+            });
+        } else if (key == L"BYMONTHDAY" || key == L"BYMONTH" ||
+                   key == L"BYSETPOS") {
+            auto& out = key == L"BYMONTH"      ? r.byMonth
+                        : key == L"BYSETPOS"   ? r.bySetPos
+                                               : r.byMonthDay;
+            list(value, [&](std::wstring const& item) {
+                if (int n = _wtoi(item.c_str())) out.push_back(n);
+            });
+        }
+    }
+    return r;
+}
+
+
+// RECURRENCE EXPANDER
+// Expands a rule from `start`, a wall time, calling `emit` with each
+// instance's wall time in order, `start` first, until `emit` returns false,
+// COUNT is reached, or a period starts after wall time `limit`.
+void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
+              std::function<bool(int64_t)> const& emit) {
+    int64_t day0 = IcsFloorDiv(start, 86400), tod = start - day0 * 86400;
+    int64_t y0;
+    int m0, d0;
+    IcsCivil(day0, y0, m0, d0);
+    int emitted = 0;
+    // Emits one instance unless COUNT is reached; false stops the expansion.
+    auto out = [&](int64_t wall) {
+        if (r.count && emitted >= r.count) return false;
+        ++emitted;
+        return emit(wall);
+    };
+    if (!out(start) || !r.freq) return;
+    // Checks whether a list holds `x`.
+    auto has = [](std::vector<int> const& v, int x) {
+        return std::find(v.begin(), v.end(), x) != v.end();
+    };
+    // Checks whether BYDAY names weekday `wd`, ordinals aside.
+    auto dayListed = [&](int wd) {
+        return std::any_of(r.byDay.begin(), r.byDay.end(),
+                           [&](auto const& p) { return p.second == wd; });
+    };
+    // Picks the BYDAY days among `len` days from day `first`, ordinals
+    // counting within that span.
+    auto byDayIn = [&](int64_t first, int len) {
+        std::vector<int64_t> picked;
+        for (auto const& [ord, wd] : r.byDay) {
+            int64_t firstWd = first + (wd - IcsWeekday(first) + 7) % 7;
+            int n = (int)((first + len - 1 - firstWd) / 7) + 1;
+            if (ord == 0) {
+                for (int k = 0; k < n; k++) picked.push_back(firstWd + 7 * k);
+            } else if (ord > 0 && ord <= n) {
+                picked.push_back(firstWd + 7 * (ord - 1));
+            } else if (ord < 0 && -ord <= n) {
+                picked.push_back(firstWd + 7 * (n + ord));
+            }
+        }
+        return picked;
+    };
+    std::vector<int64_t> days;
+    // Adds the days of a month that BYMONTHDAY and BYDAY pick, both when both
+    // are given, else the start's day of the month.
+    auto monthDays = [&](int64_t y, int m) {
+        int len = IcsMonthLength(y, m);
+        int64_t first = IcsDays(y, m, 1);
+        std::vector<int64_t> picked;
+        for (int md : r.byMonthDay) {
+            int dd = md > 0 ? md : len + md + 1;
+            if (dd >= 1 && dd <= len) picked.push_back(first + dd - 1);
+        }
+        if (r.byMonthDay.empty() && r.byDay.empty() && d0 <= len) {
+            picked.push_back(first + d0 - 1);
+        }
+        if (!r.byDay.empty()) {
+            auto weekdays = byDayIn(first, len);
+            if (r.byMonthDay.empty()) {
+                picked = weekdays;
+            } else {
+                std::erase_if(picked, [&](int64_t d) {
+                    return std::find(weekdays.begin(), weekdays.end(), d) ==
+                           weekdays.end();
+                });
+            }
+        }
+        days.insert(days.end(), picked.begin(), picked.end());
+    };
+    int64_t weekStart = day0 - (IcsWeekday(day0) - r.wkst + 7) % 7;
+    for (int64_t k = 0; k < kIcsMaxPeriods; k++) {
+        days.clear();
+        int64_t step = k * r.interval, periodStart = 0;
+        if (r.freq == kIcsDaily) {
+            int64_t d = periodStart = day0 + step;
+            int64_t y;
+            int m, dd;
+            IcsCivil(d, y, m, dd);
+            int len = IcsMonthLength(y, m);
+            if ((r.byMonth.empty() || has(r.byMonth, m)) &&
+                (r.byDay.empty() || dayListed(IcsWeekday(d))) &&
+                (r.byMonthDay.empty() || has(r.byMonthDay, dd) ||
+                 has(r.byMonthDay, dd - len - 1))) {
+                days.push_back(d);
+            }
+        } else if (r.freq == kIcsWeekly) {
+            periodStart = weekStart + 7 * step;
+            for (int i = 0; i < 7; i++) {
+                int64_t d = periodStart + i, y;
+                int m, dd;
+                IcsCivil(d, y, m, dd);
+                bool day = r.byDay.empty() ? IcsWeekday(d) == IcsWeekday(day0)
+                                           : dayListed(IcsWeekday(d));
+                if (day && (r.byMonth.empty() || has(r.byMonth, m))) {
+                    days.push_back(d);
+                }
+            }
+        } else if (r.freq == kIcsMonthly) {
+            int64_t index = y0 * 12 + m0 - 1 + step;
+            int64_t y = IcsFloorDiv(index, 12);
+            int m = (int)(index - y * 12) + 1;
+            periodStart = IcsDays(y, m, 1);
+            if (r.byMonth.empty() || has(r.byMonth, m)) monthDays(y, m);
+        } else {
+            int64_t y = y0 + step;
+            periodStart = IcsDays(y, 1, 1);
+            if (!r.byMonth.empty()) {
+                for (int m : r.byMonth) {
+                    if (m >= 1 && m <= 12) monthDays(y, m);
+                }
+            } else if (!r.byDay.empty() && r.byMonthDay.empty()) {
+                // Ordinals count within the year, as 20MO for its 20th Monday.
+                days = byDayIn(periodStart,
+                               (int)(IcsDays(y + 1, 1, 1) - periodStart));
+            } else if (!r.byMonthDay.empty()) {
+                for (int m = 1; m <= 12; m++) monthDays(y, m);
+            } else {
+                monthDays(y, m0);
+            }
+        }
+        if (periodStart * 86400 > limit) return;
+        std::sort(days.begin(), days.end());
+        days.erase(std::unique(days.begin(), days.end()), days.end());
+        if (!r.bySetPos.empty()) {
+            std::vector<int64_t> set;
+            int n = (int)days.size();
+            for (int pos : r.bySetPos) {
+                int at = pos > 0 ? pos - 1 : n + pos;
+                if (at >= 0 && at < n) set.push_back(days[at]);
+            }
+            std::sort(set.begin(), set.end());
+            days = std::move(set);
+        }
+        for (int64_t d : days) {
+            int64_t wall = d * 86400 + tod;
+            if (wall <= start) continue;
+            if (!out(wall)) return;
+        }
+    }
+}
+
+
+// Turns one calendar's wall times into Unix seconds: by its VTIMEZONE
+// blocks, else ICU's zone of the same IANA or Windows name, else local time.
+struct IcsZones {
+    std::map<std::wstring, std::vector<IcsZonePart>> defined;
+    std::map<std::wstring, void*> icu;  // nullptr: not a zone ICU knows
+
+    ~IcsZones() {
+        for (auto const& [id, cal] : icu) {
+            if (cal) Icu()->close(cal);
+        }
+    }
+
+    // ICU CALENDAR OPENER
+    // Opens, once per name, an ICU calendar in the zone a TZID names, by IANA
+    // or Windows name; nullptr when ICU knows neither.
+    void* IcuZone(std::wstring const& tzid) {
+        if (auto it = icu.find(tzid); it != icu.end()) return it->second;
+        void*& cal = icu[tzid];
+        auto api = Icu();
+        if (!api) return cal;
+        wchar_t id[128];
+        int8_t system = 0;
+        int32_t status = 0;
+        int32_t n = api->canonical(tzid.c_str(), (int32_t)tzid.size(), id,
+                                   ARRAYSIZE(id), &system, &status);
+        if (status > 0 || n <= 0 || n >= (int32_t)ARRAYSIZE(id)) {
+            status = 0;
+            n = api->forWindows(tzid.c_str(), (int32_t)tzid.size(), "001", id,
+                                ARRAYSIZE(id), &status);
+        }
+        if (status > 0 || n <= 0 || n >= (int32_t)ARRAYSIZE(id)) return cal;
+        status = 0;
+        // 1 is UCAL_GREGORIAN.
+        cal = api->open(id, n, nullptr, 1, &status);
+        if (status > 0 && cal) {
+            api->close(cal);
+            cal = nullptr;
+        }
+        return cal;
+    }
+
+    // ZONE PART ONSET FINDER
+    // Finds the latest onset of a VTIMEZONE part at or before wall time
+    // `wall`, INT64_MIN for none.
+    static int64_t Onset(IcsZonePart const& p, int64_t wall) {
+        int64_t last = INT64_MIN;
+        if (!p.start.ok) return last;
+        bool until = p.rule.until.ok;
+        // UNTIL is in UTC, and onsets in the part's earlier offset.
+        int64_t untilAt = p.rule.until.wall + (p.rule.until.utc ? p.from : 0);
+        IcsRecur(p.rule, p.start.wall, wall, [&](int64_t w) {
+            if (w > wall || (until && w > untilAt)) return false;
+            last = w;
+            return true;
+        });
+        for (auto const& rd : p.rdates) {
+            int64_t w = rd.wall + (rd.utc ? p.from : 0);
+            if (w <= wall) last = std::max(last, w);
+        }
+        return last;
+    }
+
+    // THE WALL TIME CONVERTER
+    // Converts a parsed time to Unix seconds: dates and floating times in
+    // local time, UTC as is, TZID times by their zone.
+    int64_t ToUnix(IcsTime const& t) {
+        if (t.utc) return t.wall;
+        if (t.date || t.tzid.empty()) return IcsLocalToUnix(t.wall);
+        auto it = defined.find(t.tzid);
+        if (it != defined.end() && !it->second.empty()) {
+            int64_t best = INT64_MIN, first = INT64_MAX;
+            int offset = 0, before = 0;
+            for (auto const& p : it->second) {
+                int64_t onset = Onset(p, t.wall);
+                if (onset != INT64_MIN && onset > best) {
+                    best = onset;
+                    offset = p.to;
+                }
+                if (p.start.wall < first) {
+                    first = p.start.wall;
+                    before = p.from;
+                }
+            }
+            return t.wall - (best == INT64_MIN ? before : offset);
+        }
+        if (void* cal = IcuZone(t.tzid)) {
+            SYSTEMTIME st;
+            if (IcsSystemTime(t.wall, st)) {
+                auto api = Icu();
+                int32_t status = 0;
+                api->setMillis(cal, 0, &status);
+                api->setDateTime(cal, st.wYear, st.wMonth - 1, st.wDay,
+                                 st.wHour, st.wMinute, st.wSecond, &status);
+                double ms = api->getMillis(cal, &status);
+                if (status <= 0) return (int64_t)std::floor(ms / 1000);
+            }
+        }
+        return IcsLocalToUnix(t.wall);
+    }
+};
+
+
+// ICS EVENT EXPANDER
+// Expands ICS text into the occurrences that overlap Unix seconds [from, to),
+// soonest first, recurrences expanded and cancelled ones left out; `name`
+// takes the calendar's X-WR-CALNAME.
+std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
+                                int64_t to, std::wstring* name = nullptr) {
+    std::vector<IcsEvent> events;
+    IcsZones zones;
+    std::vector<std::wstring> stack;
+    std::wstring tzid;
+    IcsZonePart part;
+    for (auto const& l : IcsLines(text)) {
+        std::wstring value = l.value;
+        if (l.name == L"BEGIN" || l.name == L"END") {
+            for (auto& c : value) c = towupper(c);
+        }
+        bool inPart = !stack.empty() && (stack.back() == L"STANDARD" ||
+                                         stack.back() == L"DAYLIGHT");
+        if (l.name == L"BEGIN") {
+            stack.push_back(value);
+            if (value == L"VEVENT") events.emplace_back();
+            if (value == L"VTIMEZONE") tzid.clear();
+            if (value == L"STANDARD" || value == L"DAYLIGHT") part = {};
+            continue;
+        }
+        if (l.name == L"END") {
+            if (inPart && !tzid.empty()) zones.defined[tzid].push_back(part);
+            if (!stack.empty()) stack.pop_back();
+            continue;
+        }
+        std::wstring const& top = stack.empty() ? L"" : stack.back();
+        if (top == L"VEVENT") {
+            IcsEvent& e = events.back();
+            std::wstring const& n = l.name;
+            if (n == L"UID") e.uid = l.value;
+            else if (n == L"SUMMARY") e.title = IcsText(l.value);
+            else if (n == L"LOCATION") e.location = IcsText(l.value);
+            else if (n == L"DTSTART") e.start = IcsParseTime(l.value, l);
+            else if (n == L"DTEND") e.end = IcsParseTime(l.value, l);
+            else if (n == L"DURATION") e.duration = IcsDuration(l.value);
+            else if (n == L"RECURRENCE-ID") {
+                e.recurrenceId = IcsParseTime(l.value, l);
+            }
+            else if (n == L"EXDATE") IcsParseTimes(l, e.exdates);
+            else if (n == L"RDATE") IcsParseTimes(l, e.rdates);
+            else if (n == L"RRULE" && !e.rule.freq) {
+                e.rule = IcsParseRule(l.value);
+            }
+            else if (n == L"STATUS") {
+                e.cancelled = _wcsicmp(l.value.c_str(), L"CANCELLED") == 0;
+            }
+        } else if (top == L"VTIMEZONE" && l.name == L"TZID") {
+            tzid = l.value;
+            if (!tzid.empty() && tzid[0] == L'/') tzid.erase(0, 1);
+        } else if (inPart) {
+            // A part's times are wall times in its own zone, whatever they say.
+            IcsLine bare;
+            if (l.name == L"DTSTART") part.start = IcsParseTime(l.value, bare);
+            else if (l.name == L"TZOFFSETFROM") part.from = IcsOffset(l.value);
+            else if (l.name == L"TZOFFSETTO") part.to = IcsOffset(l.value);
+            else if (l.name == L"RRULE") part.rule = IcsParseRule(l.value);
+            else if (l.name == L"RDATE") IcsParseTimes(l, part.rdates);
+        } else if (top == L"VCALENDAR" && l.name == L"X-WR-CALNAME" && name) {
+            *name = IcsText(l.value);
+        }
+    }
+
+    std::map<std::wstring, std::vector<IcsEvent const*>> overrides;
+    for (auto const& e : events) {
+        if (e.recurrenceId.ok && e.start.ok) overrides[e.uid].push_back(&e);
+    }
+    std::vector<CalEvent> out;
+    // Adds an occurrence that overlaps the window.
+    auto add = [&](IcsEvent const& e, int64_t start, int64_t end, bool allDay) {
+        bool overlaps = end > from || (end <= start && start >= from);
+        if (overlaps && start < to) {
+            out.push_back({e.title, e.location, start, std::max(start, end),
+                           allDay});
+        }
+    };
+    for (auto const& e : events) {
+        if (!e.start.ok || (e.cancelled && !e.recurrenceId.ok)) continue;
+        bool single = e.recurrenceId.ok || (!e.rule.freq && e.rdates.empty());
+        // A single event far outside the window is left out unconverted, as
+        // most of a calendar with years of history is.
+        int64_t lastWall = std::max(
+            e.start.wall, e.end.ok ? e.end.wall
+                                   : e.start.wall + std::max<int64_t>(
+                                                        e.duration, 86400));
+        if (single && (lastWall + kIcsSlack < from ||
+                       e.start.wall - kIcsSlack >= to)) {
+            continue;
+        }
+        bool allDay = e.start.date;
+        // An all-day length in wall seconds; a timed one in real seconds.
+        int64_t length;
+        if (allDay) {
+            length = e.end.ok ? e.end.wall - e.start.wall
+                     : e.duration >= 0 ? e.duration : 86400;
+        } else {
+            length = e.end.ok ? zones.ToUnix(e.end) - zones.ToUnix(e.start)
+                              : std::max<int64_t>(e.duration, 0);
+        }
+        length = std::max<int64_t>(length, 0);
+        // Adds the occurrence starting at wall time `wall`.
+        auto occur = [&](int64_t wall, int64_t start) {
+            IcsTime endAt;
+            endAt.ok = endAt.date = true;
+            endAt.wall = wall + length;
+            int64_t end = allDay ? zones.ToUnix(endAt) : start + length;
+            add(e, start, end, allDay);
+        };
+        if (single) {
+            if (!e.cancelled) occur(e.start.wall, zones.ToUnix(e.start));
+            continue;
+        }
+        std::set<int64_t> skipped;
+        for (auto const& x : e.exdates) skipped.insert(zones.ToUnix(x));
+        if (auto it = overrides.find(e.uid); it != overrides.end()) {
+            for (auto const* o : it->second) {
+                skipped.insert(zones.ToUnix(o->recurrenceId));
+            }
+        }
+        bool until = e.rule.until.ok;
+        int64_t untilAt = 0;
+        if (until) {
+            IcsTime u = e.rule.until;
+            // A date UNTIL takes in its whole day; a floating one is in
+            // DTSTART's zone.
+            if (u.date) u.wall += 86400;
+            else if (!u.utc) u.tzid = e.start.tzid;
+            untilAt = zones.ToUnix(u) - (u.date ? 1 : 0);
+        }
+        int instances = 0;
+        IcsRecur(e.rule, e.start.wall, to + kIcsSlack, [&](int64_t wall) {
+            if (wall - kIcsSlack >= to) return false;
+            if (until && wall - kIcsSlack > untilAt) return false;
+            if (++instances > kIcsMaxInstances) return false;
+            if (wall + kIcsSlack + length < from) return true;
+            IcsTime t = e.start;
+            t.wall = wall;
+            int64_t start = zones.ToUnix(t);
+            if (until && start > untilAt) return false;
+            if (!skipped.contains(start)) occur(wall, start);
+            return true;
+        });
+        for (auto const& rd : e.rdates) {
+            IcsTime t = rd;
+            if (!t.utc && !t.date && t.tzid.empty()) t.tzid = e.start.tzid;
+            int64_t start = zones.ToUnix(t);
+            if (!skipped.contains(start)) occur(rd.wall, start);
+        }
+    }
+    std::sort(out.begin(), out.end(), [](CalEvent const& a, CalEvent const& b) {
+        return std::tie(a.start, a.end, a.title) <
+               std::tie(b.start, b.end, b.title);
+    });
+    return out;
+}
+
+
+// UNIX CLOCK READER
+// Reads the current time in Unix seconds.
+int64_t UnixNow() {
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               std::chrono::system_clock::now().time_since_epoch())
+        .count();
+}
+
+
+// UPCOMING EVENT PICKER
+// Picks up to `max` events of the given calendars that have not ended and
+// start within 7 days of Unix time `now`, soonest first.
+std::vector<CalEvent> UpcomingEvents(
+    std::vector<std::vector<CalEvent> const*> const& calendars, int64_t now,
+    size_t max) {
+    std::vector<CalEvent> picked;
+    for (auto const* events : calendars) {
+        for (auto const& e : *events) {
+            bool ended = e.end > e.start ? e.end <= now : e.start < now;
+            if (!ended && e.start < now + 7 * 86400) picked.push_back(e);
+        }
+    }
+    std::stable_sort(picked.begin(), picked.end(),
+                     [](CalEvent const& a, CalEvent const& b) {
+                         return a.start < b.start;
+                     });
+    if (picked.size() > max) picked.resize(max);
+    return picked;
+}
+
+
+// EVENT TIME FORMATTER
+// Formats when an event is, as Windows 10 Calendar's tile did, in the user's
+// time format: "All day" or "10:00-11:00" with an en dash, after today led by
+// "Tomorrow" or the day's name, and "Until 11:00" for one running since an
+// earlier day.
+std::wstring CalTimeText(CalEvent const& e, int64_t now) {
+    // Formats a local wall time's clock time, or its day's name.
+    auto format = [](int64_t wall, bool dayName) {
+        SYSTEMTIME st;
+        wchar_t text[80] = L"";
+        if (!IcsSystemTime(wall, st)) return std::wstring();
+        if (dayName) {
+            GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, 0, &st, L"dddd", text,
+                            ARRAYSIZE(text), nullptr);
+        } else {
+            GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, TIME_NOSECONDS, &st,
+                            nullptr, text, ARRAYSIZE(text));
+        }
+        return std::wstring(text);
+    };
+    int64_t today = IcsFloorDiv(IcsUnixToLocal(now), 86400);
+    int64_t startAt = IcsUnixToLocal(e.start), endAt = IcsUnixToLocal(e.end);
+    int64_t startDay = IcsFloorDiv(startAt, 86400);
+    std::wstring day = startDay <= today      ? L""
+                       : startDay == today + 1 ? L"Tomorrow"
+                                               : format(startAt, true);
+    if (e.allDay) return day.empty() ? L"All day" : day + L", all day";
+    // An end at midnight belongs to the day before it.
+    int64_t endDay = IcsFloorDiv(std::max(endAt - 1, startAt), 86400);
+    if (startDay < today) {
+        return L"Until " + (endDay == today       ? format(endAt, false)
+                            : endDay == today + 1 ? std::wstring(L"tomorrow")
+                                                  : format(endAt - 1, true));
+    }
+    std::wstring text = format(startAt, false);
+    if (e.end > e.start && endDay == startDay) {
+        text += L"\u2013" + format(endAt, false);
+    }
+    return day.empty() ? text : day + L", " + text;
+}
+
+
+
+// =============================================================================
 // LIVE DATA
 // =============================================================================
-// Worker side of live tiles: reads the notification database and RSS feeds
-// into a snapshot the UI thread picks up (ApplyPendingLive).
+// Worker side of live tiles: reads the notification database, RSS feeds and
+// calendars into a snapshot the UI thread picks up (ApplyPendingLive).
 
 // One element of an adaptive tile binding, as far as this mod renders them.
 struct LiveNode {
@@ -4776,6 +5727,10 @@ struct FeedItem {
 struct Feed {
     std::wstring title;
     std::vector<FeedItem> items;
+    std::vector<CalEvent> events;  // a calendar's (FetchCalendar)
+    // A calendar's upcoming events as of the last poll (CalendarKey), so
+    // LiveFingerprint redraws as one ends or the day turns.
+    std::wstring shown;
     ULONGLONG fetched = 0;
     ULONGLONG parsed = 0;  // tick of the last fetch that parsed, 0 if none yet
 };
@@ -5181,9 +6136,9 @@ std::wstring WebAppOrigin(std::wstring const& id) {
 
 
 // HTTP GETTER
-// Gets a URL's body over WinHTTP, following redirects, and its HTTP status
-// into `status` when given; empty on failure.
-std::string HttpGet(std::wstring const& url, DWORD* status) {
+// Gets a URL's body over WinHTTP, following redirects, cut off past `cap`
+// bytes, and its HTTP status into `status` when given; empty on failure.
+std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap) {
     if (status) {
         *status = 0;
     }
@@ -5222,7 +6177,7 @@ std::string HttpGet(std::wstring const& url, DWORD* status) {
         }
         DWORD avail = 0;
         while (WinHttpQueryDataAvailable(r, &avail) && avail &&
-               body.size() < 4 * 1024 * 1024) {
+               body.size() < cap) {
             std::string chunk(avail, '\0');
             DWORD read = 0;
             WinHttpReadData(r, chunk.data(), avail, &read);
@@ -5381,6 +6336,75 @@ Feed FetchFeed(std::wstring const& url) {
 }
 
 
+// CALENDAR KEY CHECKER
+// Checks whether a feed key names a calendar: "ics:" and its https URL.
+bool IsCalendar(std::wstring const& url) {
+    return url.starts_with(L"ics:");
+}
+
+
+// CALENDAR HOST EXTRACTOR
+// Extracts a calendar URL's host, the only part of it that may be logged or
+// shown, since Google's secret address keeps its token in the path.
+std::wstring CalendarHost(std::wstring const& url) {
+    std::wstring rest = url.substr(IsCalendar(url) ? 4 : 0);
+    size_t scheme = rest.find(L"://");
+    if (scheme != std::wstring::npos) rest = rest.substr(scheme + 3);
+    rest = rest.substr(0, rest.find_first_of(L"/?#"));
+    // Credentials typed before the host stay out too.
+    size_t at = rest.rfind(L'@');
+    return at == std::wstring::npos ? rest : rest.substr(at + 1);
+}
+
+
+// FEED LOG NAMER
+// Names a feed for the log: an RSS feed by its URL, a calendar by its host.
+std::wstring FeedLogName(std::wstring const& url) {
+    return IsCalendar(url) ? L"calendar at " + CalendarHost(url) : url;
+}
+
+
+// CALENDAR FETCHER
+// Fetches a calendar by its feed key and expands its events from a day ago to
+// 8 days ahead, enough for its faces between refreshes; the returned feed has
+// no `parsed` time when the fetch or parse fails.
+Feed FetchCalendar(std::wstring const& url) {
+    Feed feed;
+    feed.fetched = GetTickCount64();
+    std::wstring host = CalendarHost(url);
+    // A calendar with years of history outgrows HttpGet's usual cap.
+    std::string body = HttpGet(url.substr(4), nullptr, 16 << 20);
+    std::wstring text(winrt::to_hstring(body));
+    if (!text.empty() && text[0] == 0xFEFF) text.erase(0, 1);
+    if (body.empty()) {
+        Log(L"[ics] %s: no response", host.c_str());
+        return feed;
+    }
+    if (text.find(L"BEGIN:VCALENDAR") == std::wstring::npos) {
+        Log(L"[ics] %s: not a calendar", host.c_str());
+        return feed;
+    }
+    int64_t now = UnixNow();
+    feed.events = IcsEvents(text, now - 86400, now + 8 * 86400, &feed.title);
+    feed.parsed = feed.fetched;
+    Log(L"[ics] %s: %zu events near now", host.c_str(), feed.events.size());
+    return feed;
+}
+
+
+// CALENDAR KEY MAKER
+// Makes the key of what a calendar's faces show at Unix time `now`, its
+// local day and soonest upcoming events, for LiveFingerprint.
+std::wstring CalendarKey(Feed const& feed, int64_t now) {
+    std::wstring key = std::to_wstring(IcsFloorDiv(IcsUnixToLocal(now), 86400));
+    for (auto const& e : UpcomingEvents({&feed.events}, now, 3)) {
+        key += L"|" + std::to_wstring(e.start) + L"," + std::to_wstring(e.end) +
+               L"," + e.title + L"," + e.location;
+    }
+    return key;
+}
+
+
 // LIVE FINGERPRINTER
 // Fingerprints a snapshot cheaply, so an unchanged poll does not redraw the
 // tiles; ApplyPendingLive leaves out badges to spot a badge-only change.
@@ -5400,7 +6424,7 @@ std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
     }
     for (auto const& [url, f] : snap.feeds) {
         sig += url + L"|" + std::to_wstring(f.items.size()) +
-               (f.items.empty() ? L"" : f.items[0].title);
+               (f.items.empty() ? L"" : f.items[0].title) + f.shown;
     }
     for (auto const& [id, origin] : snap.webOrigins) {
         sig += id + L"=" + origin + L";";
@@ -5468,21 +6492,34 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
         snap->steam = ReadSteamTiles(ids);
     }
 
+    int64_t now = UnixNow();
     for (auto const& url : urls) {
         auto it = last.feeds.find(url);
         bool due = FeedDue(last, url);
-        Feed feed = due ? FetchFeed(url) : it->second;
+        bool calendar = IsCalendar(url);
+        Feed feed = !due      ? it->second
+                    : calendar ? FetchCalendar(url)
+                               : FetchFeed(url);
+        bool failed = due && !feed.parsed;
         if (!feed.parsed && it != last.feeds.end()) {
             feed.parsed = it->second.parsed;
         }
         // A failed refresh keeps the old headlines until the next one is due.
         if (due && feed.items.empty() && it != last.feeds.end() &&
             !it->second.items.empty()) {
-            Log(L"[live] %s: refresh failed, keeping %zu old items", url.c_str(),
-                it->second.items.size());
+            Log(L"[live] %s: refresh failed, keeping %zu old items",
+                FeedLogName(url).c_str(), it->second.items.size());
             feed.title = it->second.title;
             feed.items = it->second.items;
         }
+        // And a calendar's events, which a successful one may rightly empty.
+        if (calendar && failed && it != last.feeds.end()) {
+            Log(L"[live] %s: refresh failed, keeping %zu old events",
+                FeedLogName(url).c_str(), it->second.events.size());
+            feed.title = it->second.title;
+            feed.events = it->second.events;
+        }
+        if (calendar) feed.shown = CalendarKey(feed, now);
         snap->feeds[url] = std::move(feed);
     }
 
@@ -10149,14 +11186,64 @@ FrameworkElement SteamStatsFace(SteamInfo const& info, Tile const& tile,
 }
 
 
+// CALENDAR FACE MAKER
+// Makes a calendar face from a tile's calendars (UpcomingEvents): the next
+// event's title, location and time (CalTimeText), or on Large the 3 soonest,
+// each title over its time and location; nullptr with none coming up.
+FrameworkElement CalendarFace(
+    std::vector<std::vector<CalEvent> const*> const& calendars,
+    Tile const& tile, TileChrome& chrome) {
+    int64_t now = UnixNow();
+    bool large = tile.size == 3;
+    auto events = UpcomingEvents(calendars, now, large ? 3 : 1);
+    if (events.empty()) return nullptr;
+    auto face = FaceFrame({}, 0, chrome, true, true);
+    auto stack = ContentStack(true);
+    // Adds a line of text, up to `maxLines` long, skipping an empty one.
+    auto add = [](xc::Panel const& panel, std::wstring const& text,
+                  wchar_t const* style, int maxLines) {
+        if (text.empty()) return;
+        xc::TextBlock t;
+        t.Text(text);
+        StyleText(t, style);
+        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
+        t.TextTrimming(TextTrimming::CharacterEllipsis);
+        t.MaxLines(maxLines);
+        panel.Children().Append(t);
+    };
+    if (large) {
+        for (size_t i = 0; i < events.size(); ++i) {
+            auto const& e = events[i];
+            xc::StackPanel entry;
+            entry.Margin(ThicknessHelper::FromLengths(0, i ? 8 : 0, 0, 0));
+            add(entry, e.title, L"base", 1);
+            // One line, so the location shows only where it fits.
+            add(entry,
+                CalTimeText(e, now) +
+                    (e.location.empty() ? L"" : L", " + e.location),
+                L"captionSubtle", 1);
+            stack.Children().Append(entry);
+        }
+    } else {
+        auto const& e = events[0];
+        add(stack, e.title, L"base", e.location.empty() ? 2 : 1);
+        add(stack, e.location, L"captionSubtle", 1);
+        add(stack, CalTimeText(e, now), L"captionSubtle", 1);
+    }
+    face.Children().Append(stack);
+    return face;
+}
+
+
 // FACE BUILDER
 // Builds a tile's faces in flip order from its TileSources and the feeds
 // switched on, filling toastFace (-1 for none), toastFaces and per-face links:
 // the track Now playing, tile notifications for its size (each after its peek
 // image), recent toasts (on Large, one face listing 3), recent files, each
-// feed's headlines, a Steam game's news first, its Play stats, then the
-// static face after any toast, recent file, added feed or Steam face; empty
-// means the tile stays static, as a Small Steam tile always does.
+// feed's headlines, a Steam game's news first, its calendars' events on one
+// face, its Play stats, then the static face after any toast, recent file,
+// added feed or calendar, or Steam face; empty means the tile stays static,
+// as a Small Steam tile always does.
 std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
                                              std::vector<std::wstring>& links,
@@ -10313,6 +11400,22 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         size_t before = faces.size();
         if (feed.on) addFeed(feed.url, 0);
         withIcon |= faces.size() > before;
+    }
+    // A Small tile has no room for an event, as for a toast.
+    std::vector<std::vector<CalEvent> const*> calendars;
+    for (auto const& feed : tile.feeds) {
+        auto it = g_live.feeds.find(feed.url);
+        if (feed.on && IsCalendar(feed.url) && it != g_live.feeds.end()) {
+            calendars.push_back(&it->second.events);
+        }
+    }
+    FrameworkElement calendar{nullptr};
+    if (tile.size != 0 && !calendars.empty()) {
+        calendar = CalendarFace(calendars, tile, chrome);
+    }
+    if (calendar) {
+        faces.push_back(calendar);
+        withIcon = true;
     }
     auto steam = steamApp && (sources & kSourceStats) ? FindSteamInfo(tile.id)
                                                       : nullptr;
@@ -11171,11 +12274,14 @@ void EditTile(int gi, int ti, std::wstring const& id,
 
 
 // FEED TITLER
-// Titles a feed by the title it last fetched with, else by its URL.
+// Titles a feed by the title it last fetched with, else an RSS feed by its URL
+// and a calendar by its host.
 std::wstring FeedTitle(std::wstring const& url) {
     auto it = g_live.feeds.find(url);
-    return it != g_live.feeds.end() && !it->second.title.empty() ? it->second.title
-                                                                 : url;
+    if (it != g_live.feeds.end() && !it->second.title.empty()) {
+        return it->second.title;
+    }
+    return IsCalendar(url) ? CalendarHost(url) : url;
 }
 
 
@@ -11215,6 +12321,22 @@ std::wstring FeedUrl(std::wstring const& text) {
         url = L"https://" + url;
     }
     return url;
+}
+
+
+// CALENDAR URL NORMALIZER
+// Normalizes a typed calendar address to its feed key, "ics:" and an https
+// URL, taking webcal as https and https when it has no scheme; empty for
+// blank text or any other scheme.
+std::wstring CalendarUrl(std::wstring const& text) {
+    std::wstring url = FeedUrl(text);
+    std::wstring scheme = Lower(url.substr(0, url.find(L"://") + 3));
+    if (scheme == L"webcal://") {
+        url = L"https://" + url.substr(9);
+    } else if (scheme != L"https://") {
+        return {};
+    }
+    return L"ics:" + url;
 }
 
 
@@ -11454,13 +12576,21 @@ std::wstring SourceStatus(Tile const& tile, int bit) {
 
 // FEED STATUS DESCRIBER
 // Describes what g_live holds now for a feed: its count of items at most
-// `maxAge` seconds old (FeedItemFresh) and the age of its last fetch that
-// parsed, else failed or not fetched yet.
+// `maxAge` seconds old (FeedItemFresh), or a calendar's of upcoming events,
+// and the age of its last fetch that parsed, else failed or not fetched yet.
 std::wstring FeedStatus(std::wstring const& url, int64_t maxAge = 0) {
     auto it = g_live.feeds.find(url);
     if (it == g_live.feeds.end()) return L"not fetched yet";
     Feed const& f = it->second;
     if (!f.parsed) return L"failed";
+    if (IsCalendar(url)) {
+        size_t n = UpcomingEvents({&f.events}, UnixNow(), SIZE_MAX).size();
+        std::wstring count = std::to_wstring(n) + L" upcoming events";
+        if (n < 2) {
+            count = n ? L"1 upcoming event" : L"no upcoming events";
+        }
+        return count + L", " + AgeText((int64_t)(GetTickCount64() - f.parsed));
+    }
     size_t n = std::count_if(f.items.begin(), f.items.end(),
                              [&](FeedItem const& i) { return FeedItemFresh(i, maxAge); });
     std::wstring count = n == 0   ? std::wstring(maxAge && !f.items.empty()
@@ -11488,20 +12618,26 @@ std::wstring SteamStatus(Tile const& tile, int bit) {
 
 
 // FEED DIALOG SHOWER
-// Shows a dialog asking for a feed URL under `title`, that hands the
-// normalized URL to `apply` (FeedUrl) and refuses blank text.
+// Shows a dialog asking for a feed URL under `title`, or with `calendar` an
+// ICS calendar's, that hands the normalized feed key to `apply` (FeedUrl,
+// CalendarUrl) and refuses text it cannot take.
 void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
                     wchar_t const* action,
-                    std::function<void(std::wstring const&)> apply) {
+                    std::function<void(std::wstring const&)> apply,
+                    bool calendar = false) {
     auto spec = std::make_shared<DialogSpec>();
     spec->title = title;
-    spec->placeholder = L"RSS or Atom feed URL";
-    spec->text = url;
+    spec->placeholder = calendar ? L"https:// or webcal:// calendar URL"
+                                 : L"RSS or Atom feed URL";
+    spec->text = IsCalendar(url) ? url.substr(4) : url;
     spec->action = action;
-    spec->submit = [apply](std::wstring const& text) {
-        std::wstring changed = FeedUrl(text);
+    spec->submit = [apply, calendar](std::wstring const& text) {
+        std::wstring changed = calendar ? CalendarUrl(text) : FeedUrl(text);
         if (changed.empty()) {
-            return std::wstring(L"Type the address of an RSS or Atom feed.");
+            return std::wstring(
+                calendar ? L"Type the https:// or webcal:// address of an ICS "
+                           L"calendar."
+                         : L"Type the address of an RSS or Atom feed.");
         }
         apply(changed);
         return std::wstring();
@@ -11553,7 +12689,7 @@ void ShowSteamPicker() {
 // LIVE SOURCE MENU BUILDER
 // Builds the Live tile sources submenu, disabled while live tile is off: a
 // check per source the tile offers with its status from g_live, a submenu per
-// feed to show, edit or remove it, and Add RSS feed.
+// feed or calendar to show, edit or remove it, Add RSS feed and Add calendar.
 xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     std::wstring id = tile.id;
     bool isFeed = id.starts_with(L"rss:");
@@ -11595,6 +12731,7 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     // Adds a feed's submenu; `own` marks an RSS tile's own feed, which only
     // unpinning removes.
     auto addFeed = [&](std::wstring const& url, bool on, bool own) {
+        bool calendar = IsCalendar(url);
         xc::MenuFlyoutSubItem feed;
         // A submenu item has no accelerator column, so its status goes inline.
         feed.Text(FeedTitle(url) + L" (" + FeedStatus(url) + L")");
@@ -11613,8 +12750,9 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
             });
         });
         feed.Items().Append(show);
-        feed.Items().Append(MenuItem(L"Edit feed...", [gi, ti, id, url, own] {
-            ShowFeedDialog(L"Edit feed", url, L"Save",
+        auto edit = [gi, ti, id, url, own, calendar] {
+            ShowFeedDialog(calendar ? L"Edit calendar" : L"Edit feed", url,
+                           L"Save",
                            [gi, ti, id, url, own](std::wstring const& changed) {
                 EditTile(gi, ti, id, [&](Tile& t) {
                     if (own) t.id = L"rss:" + changed;
@@ -11623,16 +12761,21 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
                     }
                     DropRepeatFeeds(t);
                 });
-            });
-        }, L"\uE70F"));
+            }, calendar);
+        };
+        feed.Items().Append(MenuItem(
+            calendar ? L"Edit calendar..." : L"Edit feed...", edit, L"\uE70F"));
         if (!own) {
-            feed.Items().Append(MenuItem(L"Remove feed", [gi, ti, id, url] {
+            auto remove = [gi, ti, id, url] {
                 EditTile(gi, ti, id, [&](Tile& t) {
                     std::erase_if(t.feeds, [&](TileFeed const& f) {
                         return f.url == url;
                     });
                 });
-            }, L"\uE74D"));
+            };
+            feed.Items().Append(MenuItem(
+                calendar ? L"Remove calendar" : L"Remove feed", remove,
+                L"\uE74D"));
         }
         sub.Items().Append(feed);
     };
@@ -11642,23 +12785,28 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     for (auto const& f : tile.feeds) {
         addFeed(f.url, f.on, false);
     }
-    sub.Items().Append(MenuItem(L"Add RSS feed...", [gi, ti, id] {
-        ShowFeedDialog(L"Add RSS feed", L"", L"Add feed",
-                       [gi, ti, id](std::wstring const& url) {
-            EditTile(gi, ti, id, [&](Tile& t) {
-                // A feed the tile has already is switched on instead.
-                auto it = std::find_if(t.feeds.begin(), t.feeds.end(),
-                                       [&](TileFeed const& f) { return f.url == url; });
-                if (t.id == L"rss:" + url) {
-                    t.sources = TileSources(t) | kSourceFeed;
-                } else if (it != t.feeds.end()) {
-                    it->on = true;
-                } else {
-                    t.feeds.push_back({url, true});
-                }
-            });
+    // Adds a feed or calendar by its feed key; one the tile has already is
+    // switched on instead.
+    auto add = [gi, ti, id](std::wstring const& url) {
+        EditTile(gi, ti, id, [&](Tile& t) {
+            auto it = std::find_if(
+                t.feeds.begin(), t.feeds.end(),
+                [&](TileFeed const& f) { return f.url == url; });
+            if (t.id == L"rss:" + url) {
+                t.sources = TileSources(t) | kSourceFeed;
+            } else if (it != t.feeds.end()) {
+                it->on = true;
+            } else {
+                t.feeds.push_back({url, true});
+            }
         });
+    };
+    sub.Items().Append(MenuItem(L"Add RSS feed...", [add] {
+        ShowFeedDialog(L"Add RSS feed", L"", L"Add feed", add);
     }, L"\uE710"));
+    sub.Items().Append(MenuItem(L"Add calendar (ICS)...", [add] {
+        ShowFeedDialog(L"Add calendar", L"", L"Add calendar", add, true);
+    }, L"\uE787"));
     return sub;
 }
 
