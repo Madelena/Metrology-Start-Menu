@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.10
+// @version         0.10.11
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -28,8 +28,8 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   the top of the list, as in Windows 10. Start policies are ignored.
 - Tile sizes, live tiles, group columns and RSS tiles are changed from the
   right-click menus in Start.
-- Group columns, the refresh, poll and flip intervals, recent toasts and the
-  entrance animation are also on this mod's Settings tab.
+- Group columns, the refresh, poll and flip intervals and recent toasts are
+  also on this mod's Settings tab.
 - Start opens at the Start button by default, as in Windows 10. The Settings
   tab can leave it where Windows 11 puts its own Start, or fix it to a side
   or corner of the screen, with padding from the edges.
@@ -99,12 +99,6 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: Space below each group in a group column, above the next group's name. Default is 24.
   #! $min: 8
   #! $max: 96
-- entrance: "on"
-  $name: Entrance animation
-  $description: Group columns rise and fade in when Start opens. Default is On.
-  $options:
-    - "on": "On"
-    - "off": "Off"
 - theme: automatic
   $name: Theme
   $description: Light or dark. Automatic follows Windows' app mode. A choice made in the tile area menu holds until this value next changes. Default is Automatic.
@@ -398,7 +392,6 @@ struct Settings {
     std::atomic<int> pollSec;
     std::atomic<int> flipSec;
     std::atomic<int> toasts;
-    std::atomic<bool> entrance;
     std::atomic<bool> recentNames;
     std::atomic<int> theme;
     std::atomic<int> tileStyle;
@@ -6328,7 +6321,7 @@ void AimReveal(RevealRegion& rg, wf::Point window) {
     }
     float reach = RevealReach(rg);
     // The pointer and size in each frame, asked once per aim and not cached,
-    // so scrolling, the All apps slide and the entrance animation count.
+    // so scrolling and the All apps slide count.
     struct At {
         bool asked = false;
         bool ok = false;
@@ -7725,7 +7718,7 @@ void StepSlide() {
         RefitColumns();
         return;
     }
-    // ExponentialEase EaseOut with exponent 6, as PlayEntrance uses.
+    // ExponentialEase EaseOut with exponent 6, Windows 10's slide curve.
     double eased = (1 - std::exp(-6 * t)) / (1 - std::exp(-6.0));
     try {
         SetListWidth(g_slideFrom + (g_slideTo - g_slideFrom) * eased);
@@ -11405,8 +11398,8 @@ wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
 // =============================================================================
 // THEME AND MOTION
 // =============================================================================
-// Applies the theme, tile style and background, follows Windows' accent and,
-// in Automatic, its app mode, and plays the tile entrance when Start opens.
+// Applies the theme, tile style and background, and follows Windows' accent
+// and, in Automatic, its app mode.
 
 
 // DARK MODE DETECTOR
@@ -11750,49 +11743,6 @@ void OnColorValuesChanged() {
 }
 
 
-// ENTRANCE PLAYER
-// Plays Windows 10's tile entrance: each group column rises and fades in,
-// staggered left to right.
-void PlayEntrance() {
-    if (!g_tileColumns) {
-        return;
-    }
-    xa::Storyboard sb;
-    auto children = g_tileColumns.Children();
-    for (uint32_t i = 0; i < children.Size(); i++) {
-        auto col = children.GetAt(i).as<FrameworkElement>();
-        if (!col.RenderTransform().try_as<xm::TranslateTransform>()) {
-            col.RenderTransform(xm::TranslateTransform());
-        }
-        auto begin = std::chrono::milliseconds(40 * i);
-        auto dur = DurationHelper::FromTimeSpan(std::chrono::milliseconds(450));
-        xa::ExponentialEase ease;
-        ease.Exponent(6);
-        ease.EasingMode(xa::EasingMode::EaseOut);
-
-        xa::DoubleAnimation rise;
-        rise.From(80.0);
-        rise.To(0.0);
-        rise.Duration(dur);
-        rise.BeginTime(wf::TimeSpan(begin));
-        rise.EasingFunction(ease);
-        xa::Storyboard::SetTarget(rise, col.RenderTransform());
-        xa::Storyboard::SetTargetProperty(rise, L"Y");
-        sb.Children().Append(rise);
-
-        xa::DoubleAnimation fade;
-        fade.From(0.0);
-        fade.To(1.0);
-        fade.Duration(dur);
-        fade.BeginTime(wf::TimeSpan(begin));
-        xa::Storyboard::SetTarget(fade, col);
-        xa::Storyboard::SetTargetProperty(fade, L"Opacity");
-        sb.Children().Append(fade);
-    }
-    sb.Begin();
-}
-
-
 
 // =============================================================================
 // OPEN DETECTION
@@ -11909,7 +11859,7 @@ wchar_t const* DetectOpening(ULONGLONG awayMs) {
     }
     wchar_t const* by = g_hiddenBy;
     g_hiddenBy = nullptr;
-    // A system that never sends a hide signal must not lose the entrance.
+    // A system that never sends a hide signal must not lose its openings.
     if (!by && !g_sawHide && awayMs > 1000) {
         by = L"focus timing";
     }
@@ -13679,14 +13629,12 @@ void Inject() {
                 ULONGLONG away = deactivatedAt ? now - deactivatedAt : 0;
                 wchar_t const* openedBy = DetectOpening(away);
                 bool opened = openedBy != nullptr;
-                bool entrance = opened && g_settings.entrance;
                 // Times since the last close request and hide signal tell a
                 // re-activation during a close from Start reopening after it.
                 Log(L"[activate] state %d, %llums after deactivation, opened "
-                    L"by %s%s; cloak %s, close asked %lldms ago, hidden "
+                    L"by %s; cloak %s, close asked %lldms ago, hidden "
                     L"%lldms ago",
-                    (int)state, away, opened ? openedBy : L"nothing",
-                    entrance ? L", playing entrance" : L"", ReadCloak(),
+                    (int)state, away, opened ? openedBy : L"nothing", ReadCloak(),
                     g_closeAskedAt ? (long long)(now - g_closeAskedAt) : -1LL,
                     g_hiddenAt ? (long long)(now - g_hiddenAt) : -1LL);
                 deactivatedAt = 0;
@@ -13703,11 +13651,7 @@ void Inject() {
                     EndSlide();
                     // Retitles the hamburger button for the view.
                     FitStart();
-                    // Before the entrance, which animates the columns it finds.
                     RefitColumns();
-                }
-                if (entrance) {
-                    PlayEntrance();
                 }
             });
 
@@ -13956,11 +13900,6 @@ void LoadSettings() {
     g_settings.groupGap = number(L"groupGap", 24, 8, 96);
     g_settings.fullScreenScale = number(L"fullScreenTileScale", 125, 100, 200);
     g_settings.fullAppColumns = number(L"fullScreenAppColumns", 3, 1, 6);
-    // A string, as a missing boolean reads like a stored false, and not named
-    // entranceAnimation, where 0.6.0 may have left a number.
-    PCWSTR entrance = Wh_GetStringSetting(L"entrance");
-    g_settings.entrance = wcscmp(entrance, L"off") != 0;
-    Wh_FreeStringSetting(entrance);
     PCWSTR recentNames = Wh_GetStringSetting(L"recentFileNames");
     g_settings.recentNames = wcscmp(recentNames, L"on") == 0;
     Wh_FreeStringSetting(recentNames);
@@ -13991,13 +13930,12 @@ void LoadSettings() {
     // 0 is both the default and what a missing value reads.
     g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
     Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
-        L"%ds, %d toasts, entrance %s, theme %s, tiles %s, background %s, %d "
+        L"%ds, %d toasts, theme %s, tiles %s, background %s, %d "
         L"cells a group, %dpx tiles %dpx apart, columns %dpx apart, groups "
         L"%dpx apart",
         g_settings.columns.load(), g_settings.feedRefreshMin.load(),
         g_settings.pollSec.load(), g_settings.flipSec.load(),
         g_settings.toasts.load(),
-        g_settings.entrance ? L"on" : L"off",
         kChoices[0].names[g_settings.theme.load()],
         kChoices[1].names[g_settings.tileStyle.load()],
         kChoices[2].names[g_settings.background.load()],

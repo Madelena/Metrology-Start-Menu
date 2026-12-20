@@ -45,7 +45,7 @@ Tail mod log.
   stores only values changed on the settings page, so `LoadSettings` must
   give every missing value its default. A missing value reads 0 or "", so
   an on-by-default switch is a string with `$options`, not a boolean, which
-  could not tell missing from off (`entrance`). Windhawk here is
+  could not tell missing from off. Windhawk here is
   1.7.3, so 2.0-only annotations such as `$min` go behind `#! ` markers.
 
 ## Settings that also have a menu
