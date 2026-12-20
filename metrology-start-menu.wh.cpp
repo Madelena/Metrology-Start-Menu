@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.9.2
+// @version         0.9.3
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -145,6 +145,11 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $options:
     - "off": "Off"
     - "on": "On"
+- fullScreenTileScale: 125
+  $name: Full screen tile scale (%)
+  $description: How much larger tiles and the gaps between them are in full screen mode. Icons and names keep their size. Default is 125.
+  #! $min: 100
+  #! $max: 200
 */
 // ==/WindhawkModSettings==
 
@@ -370,6 +375,7 @@ struct Settings {
     std::atomic<int> tileStyle;
     std::atomic<int> background;
     std::atomic<int> fullScreen;
+    std::atomic<int> fullScreenScale; // percent
     std::atomic<int> groupCells;
     std::atomic<int> tileSize;
     std::atomic<int> tileGap;
@@ -425,10 +431,6 @@ struct TileGrid {
     double zoom = 1;        // full screen's scale, not on icons or text
     bool operator==(TileGrid const&) const = default;
 };
-
-// Full screen mode's scale on tiles and every gap, as Windows 10 drew larger
-// tiles there while keeping their icons and names the same size.
-constexpr double kFullScreenZoom = 4.0 / 3;
 
 // UI thread only: the grid the tiles on screen were laid out with, which
 // SyncGrid moves to the settings outside a drag, so drag math matches them.
@@ -6932,7 +6934,7 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
 // BADGE MAKER
 // Makes the badge for a tile from a badge value: a count (capped at 99+) or a
 // glyph name, or nullptr when there is nothing to show.
-FrameworkElement MakeBadge(std::wstring const& value, int size) {
+FrameworkElement MakeBadge(std::wstring const& value) {
     if (value.empty() || value == L"0" || value == L"none") {
         return nullptr;
     }
@@ -6949,21 +6951,16 @@ FrameworkElement MakeBadge(std::wstring const& value, int size) {
         int n = _wtoi(value.c_str());
         xc::TextBlock t;
         t.Text(n > 99 ? L"99+" : std::to_wstring(n));
-        t.FontSize(size == 0 ? 10 : 12);
+        t.FontSize(12);
         t.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
         badge = t;
     } else {
         auto it = kGlyphs.find(value);
-        badge = Glyph(it == kGlyphs.end() ? L"" : it->second, size == 0 ? 10 : 12);
+        badge = Glyph(it == kGlyphs.end() ? L"" : it->second, 12);
     }
     badge.IsHitTestVisible(false);
-    if (size == 0) {
-        badge.HorizontalAlignment(HorizontalAlignment::Right);
-        badge.VerticalAlignment(VerticalAlignment::Top);
-        badge.Margin(ThicknessHelper::FromLengths(0, 2, 4, 0));
-        return badge;
-    }
-    // Centered in a strip placed like a branding row, to line up with the name.
+    // Centered in a strip placed like a branding row, to line up with the name,
+    // on a Small tile too, which shows no name.
     badge.VerticalAlignment(VerticalAlignment::Center);
     xc::Grid slot;
     slot.Height(kBrandRow);
@@ -6995,7 +6992,7 @@ void SetBadge(std::shared_ptr<TileChrome> const& chrome) {
         root.Children().RemoveAt(index);
     }
     chrome->badgeValue = value;
-    chrome->badge = MakeBadge(value, chrome->size);
+    chrome->badge = MakeBadge(value);
     if (!chrome->badge) {
         ReserveBadgeRoom(*chrome, 0);
         return;
@@ -8570,7 +8567,8 @@ UIElement BuildNewGroupZone(int column) {
 // Reads the tile grid the settings ask for, in px, zoomed in full screen mode.
 TileGrid GridFromSettings() {
     TileGrid grid;
-    grid.zoom = IsFullScreen() ? kFullScreenZoom : 1;
+    // Windows 10 drew larger tiles in full screen, with icons and names as is.
+    grid.zoom = IsFullScreen() ? g_settings.fullScreenScale / 100.0 : 1;
     grid.small = g_settings.tileSize * grid.zoom;
     grid.gap = g_settings.tileGap * grid.zoom;
     grid.cell = grid.small + grid.gap;
@@ -8608,6 +8606,32 @@ bool SyncGrid() {
 }
 
 
+// FULL SCREEN PADDER
+// Pads the tile area in full screen mode by half a Medium tile, one cell.
+double FullScreenPadding() {
+    return g_grid.cell;
+}
+
+
+// TILE AREA PADDER
+// Pads the group columns as the screen mode asks: centered with
+// FullScreenPadding all around in full screen, else inset from the list.
+void PadTileArea() {
+    if (IsFullScreen()) {
+        double pad = FullScreenPadding();
+        // The last column's own gap counts toward the right padding, so the
+        // tiles themselves sit centered.
+        g_tileColumns.Margin(ThicknessHelper::FromLengths(pad, pad, pad - g_grid.columnGap, pad));
+        g_tileColumns.HorizontalAlignment(HorizontalAlignment::Center);
+    } else {
+        // A margin on the content rather than ScrollViewer.Padding, which
+        // insets the clip and left a band where scrolled tiles vanished.
+        g_tileColumns.Margin(ThicknessHelper::FromLengths(kTileAreaInset, 16, 0, 16));
+        g_tileColumns.HorizontalAlignment(HorizontalAlignment::Stretch);
+    }
+}
+
+
 // COLUMN FIT COUNTER
 // Counts the group columns that fit, 1 to kMaxColumns, across the work area of
 // the monitor Start is on, beside the rail, the All apps list, the mobile
@@ -8618,8 +8642,8 @@ int FitColumns(std::wstring* where = nullptr) {
     if (IsFullScreen()) {
         double width = FullScreenSize().Width;
         if (where) *where = L"full screen " + std::to_wstring((int)width) + L" DIPs";
-        return std::clamp((int)std::floor((width - kRailWidth - kTileAreaInset) / step),
-                          1, kMaxColumns);
+        double room = width - kRailWidth - 2 * FullScreenPadding() + g_grid.columnGap;
+        return std::clamp((int)std::floor(room / step), 1, kMaxColumns);
     }
     HWND wnd = FindStartWindow();
     HMONITOR monitor = wnd ? MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST)
@@ -8684,6 +8708,7 @@ void RenderTiles() {
     if (SyncGrid() && g_layoutLoaded) {
         SaveLayout();
     }
+    PadTileArea();
     g_tileColumns.Children().Clear();
     DetachTileCallbacks();
     g_chromes.clear();
@@ -8802,9 +8827,6 @@ UIElement BuildTileArea() {
     g_tileScroll = scroll;
     g_tileColumns = xc::StackPanel();
     g_tileColumns.Orientation(xc::Orientation::Horizontal);
-    // A margin on the content rather than ScrollViewer.Padding, which insets
-    // the clip and left a band where scrolled tiles vanished short of the frame.
-    g_tileColumns.Margin(ThicknessHelper::FromLengths(kTileAreaInset, 16, 0, 16));
     scroll.Content(g_tileColumns);
     // Stretched to the viewport, so a new group zone's host reaches the bottom
     // of the tile area even when every column is short.
@@ -12085,6 +12107,7 @@ void LoadSettings() {
     g_settings.tileGap = number(L"tileGap", 4, 1, 24);
     g_settings.columnGap = number(L"groupColumnGap", 32, 1, 160);
     g_settings.groupGap = number(L"groupGap", 24, 8, 96);
+    g_settings.fullScreenScale = number(L"fullScreenTileScale", 125, 100, 200);
     // A string, as a missing boolean reads like a stored false, and not named
     // entranceAnimation, where 0.6.0 may have left a number.
     PCWSTR entrance = Wh_GetStringSetting(L"entrance");
@@ -12131,10 +12154,11 @@ void LoadSettings() {
         g_settings.tileGap.load(), g_settings.columnGap.load(),
         g_settings.groupGap.load());
     Log(L"[settings] position %d (across %d, up and down %d), edge padding %dpx, "
-        L"full screen %s",
+        L"full screen %s at %d%%",
         g_settings.position.load(), g_settings.across.load(),
         g_settings.upDown.load(), g_settings.edgePadding.load(),
-        kChoices[kFullScreenChoice].names[g_settings.fullScreen.load()]);
+        kChoices[kFullScreenChoice].names[g_settings.fullScreen.load()],
+        g_settings.fullScreenScale.load());
 }
 
 
