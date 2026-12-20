@@ -85,20 +85,29 @@ update breaks something.
 - **Thread access:** the UI thread is reached with a one-shot `WH_CALLWNDPROC`
   hook on Start's `Windows.UI.Core.CoreWindow` (the Start Menu Groups mod's
   pattern).
-- **Start settings (unverified):** Settings > Personalization > Start is
-  taken to write
+- **Start settings:** Settings > Personalization > Start is taken to write
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Start`: `VisiblePlaces`
   (16-byte folder GUIDs in display order, listed in `kStartPlaces`),
   `ShowRecentList`, `ShowFrequentList`, `ShowAllAppsSection` and
   `HideUserInformation`; Most used also needs `Start_TrackProgs` in
-  `Explorer\Advanced`. Only the values' presence on this machine was seen;
-  which toggle writes which, and the GUID-to-folder pairing, are inferred
-  until someone toggles each setting with a read-only registry watch
-  running. Start writes `SearchBoxOffsetX/Y` and other values to the same
+  `Explorer\Advanced`. The folders, account picture, All apps and both
+  lists work end to end, but which toggle writes which value was inferred,
+  never watched. Start writes `SearchBoxOffsetX/Y` and other values to the same
   key, so a change notification alone means nothing. The account picture
   files are listed under
   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\<SID>`.
   The mod ignores Start policies on purpose.
+- **Taskbar pinning:** `TaskbarPinnableSurface`, in-process in
+  `windows.internal.shell.broker.dll`, comes from its factory's `GetCurrent`
+  (activating it answers E_NOTIMPL) and pins only packaged `Family!App` ids;
+  a desktop id gets E_INVALIDARG. Desktop apps go to the helper it calls,
+  `TaskbarPinHelper::SetTaskbarPin`, resolved by symbol, with an AppsFolder
+  item that must be made on an STA: AppsFolder answers E_NOINTERFACE on
+  the taskbar thread's MTA.
+- **Settings links:** `ms-settings:appsfeatures-app?<family name>` opens
+  Installed apps and ignores the app, even with Settings closed, and no
+  other link reaches an app's Advanced options, so the menus have no App
+  settings item. Windows 11's own Start has none either.
 - **Notification database:** the types are `badge`, `tile`, `toast` and
   `toastCondensed`, and `toastCondensed` payloads are empty. Apps keep their
   last 20 toasts. `ExpiryTime` 0 means never expires. Join `HandlerId` to
@@ -128,6 +137,13 @@ update breaks something.
   than 1s out of focus counts instead. Within 1s of `CloseStart` or its late
   check asking for a close, only an activation after a newer hide signal, with
   Start uncloaked and visible again, counts (#31).
+- **Rail menus:** the click that opens a flyout also re-activates Start,
+  which light-dismisses it, so it showed only on a double click.
+  `TrackRailMenu` refuses a close within 500ms of opening.
+- **Focus on activation:** a click that re-activates Start focuses the
+  first tab stop, which turned the first group name into a text box. Group
+  names are tab stops only once clicked, and `g_focusSink`, an invisible
+  first tab stop, takes focus back (`ParkFocus`).
 - **Popups:** Flyouts and other popups are clipped at Start's frame edge, so
   UI is drawn in the mod's own tree instead, like the dialog (`ShowDialog`).
 - **Rebuilding during a drag:** rebuilding tiles mid-drag destroys the drag
