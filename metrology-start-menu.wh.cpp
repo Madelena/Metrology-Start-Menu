@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.6
+// @version         0.10.7
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -7291,7 +7291,8 @@ FrameworkElement BuildLetterHeader(wchar_t letter) {
 
 // SECTION HEADER BUILDER
 // Builds the title above the Recently added or Most used section, placed as
-// a letter header but smaller than the rows below it, and taking no clicks.
+// a letter header but smaller than the rows below it, that opens the jump
+// grid when tapped.
 FrameworkElement BuildSectionHeader(wchar_t const* title) {
     xc::Grid header;
     header.Height(40);
@@ -7301,6 +7302,8 @@ FrameworkElement BuildSectionHeader(wchar_t const* title) {
     t.FontSize(12);
     t.VerticalAlignment(VerticalAlignment::Center);
     header.Children().Append(t);
+    header.Background(Brush(0, 0, 0, 0));
+    header.Tapped([](auto&&, auto&&) { ShowJumpOverlay(true); });
     return header;
 }
 
@@ -7425,7 +7428,7 @@ void RenderAppList() {
             if (!headed) {
                 auto header = BuildSectionHeader(title);
                 g_letterHeaders.emplace(key, header);
-                append(header, false);
+                append(header);
                 headed = true;
             }
             appendRow(BuildAppRow(*app).as<FrameworkElement>());
