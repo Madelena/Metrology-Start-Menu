@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.9.4
+// @version         0.9.5
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -9895,6 +9895,11 @@ void RoundFrame() {
         g_tintLayer.CornerRadius(corners);
     }
     if (g_frameStroke) {
+        HWND wnd = FindStartWindow();
+        UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
+        // One physical pixel, as layout rounding widens 1 DIP at 150% to 2px.
+        g_frameStroke.BorderThickness(
+            ThicknessHelper::FromUniformLength(96.0 / (dpi ? dpi : GetDpiForSystem())));
         g_frameStroke.CornerRadius(corners);
         g_frameStroke.BorderBrush(g_dark ? Brush(0x33, 0xFF, 0xFF, 0xFF)
                                          : Brush(0x33, 0, 0, 0));
@@ -11796,7 +11801,6 @@ void Inject() {
         BuildBackdrop();
         // Before ApplyTheme, whose RoundFrame styles it.
         g_frameStroke = xc::Border();
-        g_frameStroke.BorderThickness(ThicknessHelper::FromUniformLength(1));
         g_frameStroke.IsHitTestVisible(false);
         xc::Grid::SetColumnSpan(g_frameStroke, 3);
         ApplyTheme();
