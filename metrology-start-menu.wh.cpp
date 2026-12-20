@@ -29,8 +29,9 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   the top of the list, as in Windows 10. Start policies are ignored.
 - Tile sizes, live tiles, group columns and RSS tiles are changed from the
   right-click menus in Start.
-- Group columns, the refresh, poll and flip intervals and recent toasts are
-  also on this mod's Settings tab.
+- Group columns, the refresh, poll and flip intervals, the live tile
+  animation (Windows 10's slide or Windows Phone's 3D flip) and recent
+  toasts are also on this mod's Settings tab.
 - Start opens at the Start button by default, as in Windows 10. The Settings
   tab can leave it where Windows 11 puts its own Start, or fix it to a side
   or corner of the screen, with padding from the edges.
@@ -68,6 +69,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default is 6.
   #! $min: 2
   #! $max: 60
+- liveTileAnimation: slide
+  $name: Live tile animation
+  $description: How a live tile moves to its next face. Slide pushes the next face up into place, as Windows 10 did. 3D flip turns the tile over like a card, as Windows Phone did. Default is Slide.
+  $options:
+    - slide: Slide
+    - flip: 3D flip
 - recentToasts: 5
   $name: Recent toasts per live tile
   $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
@@ -407,6 +414,7 @@ struct Settings {
     std::atomic<int> steamNewsDays;
     std::atomic<int> pollSec;
     std::atomic<int> flipSec;
+    std::atomic<int> tileAnimation;  // a TileAnimation
     std::atomic<int> toasts;
     std::atomic<bool> recentNames;
     std::atomic<int> theme;
@@ -430,6 +438,8 @@ struct Settings {
 enum StartPosition { kPosStartButton, kPosWindows, kPosFixed };
 enum FixedAcross { kAcrossLeft, kAcrossCenter, kAcrossRight };
 enum FixedUpDown { kUpDownBottom, kUpDownMiddle, kUpDownTop };
+// Values of the Live tile animation setting (Flip).
+enum TileAnimation { kAnimSlide, kAnimFlip };
 
 // One appearance choice: its Windhawk setting, also its layout.json key; the
 // names of its values in both, default first; their menu labels; and where
@@ -8864,6 +8874,13 @@ struct FlipState {
     xa::Storyboard sb{nullptr};  // the last flip's slide, stopped by the next
     winrt::event_token slid{};   // sb's Completed handler
     std::weak_ptr<TileChrome> chrome;  // whose badge follows the faces
+    // A 3D flip, not a slide, fixed when the faces are attached since only
+    // then are they set up for it (AttachLiveFaces).
+    bool turn = false;
+    std::vector<wc::Visual> visuals;  // each face's, turned by a 3D flip
+    wc::CompositionScopedBatch turnBatch{nullptr};  // the last 3D flip's
+    winrt::event_token turned{};  // turnBatch's Completed handler
+    bool turning = false;         // turnBatch has not completed yet
 };
 
 LiveSnapshot g_live;
@@ -8876,6 +8893,8 @@ int g_toastsRendered = 0;
 bool g_recentNamesRendered = false;
 // The steamNewsDays setting the tiles last rendered with, likewise.
 int g_newsDaysRendered = 0;
+// The liveTileAnimation setting the tiles last rendered with, likewise.
+int g_animationRendered = kAnimSlide;
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 // Tile elements that only an image-load handler reaches, held strongly (see
@@ -8888,10 +8907,27 @@ DispatcherTimer g_flipTimer{nullptr};
 int g_flipCount = 0;
 
 
+// TURN STOPPER
+// Stops a live tile's 3D flip and lays every face flat, revoking the flip's
+// completion so it cannot hide a face later; does nothing for a slide.
+void StopTurn(FlipState& flip) {
+    if (flip.turnBatch) {
+        flip.turnBatch.Completed(flip.turned);
+        flip.turnBatch = nullptr;
+    }
+    flip.turning = false;
+    for (auto const& visual : flip.visuals) {
+        // A stopped animation leaves its last value behind, not the base one.
+        visual.StopAnimation(L"RotationAngleInDegrees");
+        visual.RotationAngleInDegrees(0);
+    }
+}
+
+
 // TILE CALLBACK DETACHER
-// Detaches the callbacks tiles leave with XAML, stopping each flip's slide and
-// revoking its and the image-load handlers, then forgets flips, held tiles and
-// Reveal lights (ForgetReveal).
+// Detaches the callbacks tiles leave with XAML, stopping each flip's slide or
+// 3D flip and revoking its and the image-load handlers, then forgets flips,
+// held tiles and Reveal lights (ForgetReveal).
 //
 // A slide begun while Start is hidden finishes on its next opening, which
 // crashed Start whenever the mod version that began it had been unloaded since.
@@ -8904,6 +8940,8 @@ void DetachTileCallbacks() {
                 flip->sb.Stop();
                 flip->sb.Completed(flip->slid);
             }
+            running += flip->turning;
+            StopTurn(*flip);
         }
         for (auto const& revoke : g_imageRevokes) {
             revoke();
@@ -8912,7 +8950,7 @@ void DetachTileCallbacks() {
         Log(L"[live] detaching tile callbacks threw");
     }
     if (running) {
-        Log(L"[live] stopped %d running slides", running);
+        Log(L"[live] stopped %d running flips", running);
     }
     g_flips.clear();
     g_imageRevokes.clear();
@@ -9913,19 +9951,72 @@ void UpdateBadges() {
 }
 
 
+// FACE TURNER
+// Turns a live tile over from face `prev` to its current one in 3D, as a
+// Windows Phone tile flipped: top edge away, like a card, in 700ms.
+// Each face is rotated on its own visual, so the tile's tilt (AddTilt) on the
+// visual above still combines with it.
+void TurnFaces(std::shared_ptr<FlipState> const& flip, int prev) {
+    auto old = flip->visuals[prev];
+    auto now = flip->visuals[flip->current];
+    auto compositor = old.Compositor();
+    // Cubic halves of 350ms each, which meet edge-on at the same speed.
+    auto easeIn = compositor.CreateCubicBezierEasingFunction({0.32f, 0},
+                                                             {0.67f, 0});
+    auto easeOut = compositor.CreateCubicBezierEasingFunction({0.33f, 1},
+                                                              {0.68f, 1});
+    auto away = compositor.CreateScalarKeyFrameAnimation();
+    away.InsertKeyFrame(0, 0);
+    away.InsertKeyFrame(0.5f, 90, easeIn);
+    away.InsertKeyFrame(1, 90);
+    // The new face waits edge-on, with its top toward the viewer.
+    auto in = compositor.CreateScalarKeyFrameAnimation();
+    in.InsertKeyFrame(0, -90);
+    in.InsertKeyFrame(0.5f, -90);
+    in.InsertKeyFrame(1, 0, easeOut);
+    away.Duration(std::chrono::milliseconds(700));
+    in.Duration(std::chrono::milliseconds(700));
+    // Before the first frame, which may draw the face before the animation.
+    now.RotationAngleInDegrees(-90);
+    auto batch =
+        compositor.CreateScopedBatch(wc::CompositionBatchTypes::Animation);
+    old.StartAnimation(L"RotationAngleInDegrees", away);
+    now.StartAnimation(L"RotationAngleInDegrees", in);
+    batch.End();
+    std::weak_ptr<FlipState> weak = flip;
+    flip->turned = batch.Completed([weak, prev](auto&&, auto&&) {
+        auto f = weak.lock();
+        if (!f) {
+            return;
+        }
+        f->turning = false;
+        if (f->current == prev) {
+            Log(L"[live] stale flip completion ignored");
+            return;
+        }
+        f->faces[prev].Visibility(Visibility::Collapsed);
+        f->visuals[prev].RotationAngleInDegrees(0);
+    });
+    flip->turnBatch = batch;
+    flip->turning = true;
+}
+
+
 // FACE FLIPPER
-// Flips a live tile to its next face: the old face slides up and out while
-// the new one slides up into place.
+// Flips a live tile to its next face, by the Live tile animation it was
+// attached with: a slide, the old face up and out as the new one slides up
+// into place, or a 3D flip (TurnFaces).
 void Flip(std::shared_ptr<FlipState> const& flip) {
     if (flip->faces.size() < 2) {
         return;
     }
-    // Stop the last slide and set visibility here, so a slide that finishes
+    // Stop the last flip and set visibility here, so a flip that finishes
     // late (such as one started while Start was hidden) cannot hide the
     // current face.
     if (flip->sb) {
         flip->sb.Stop();
     }
+    StopTurn(*flip);
     int prev = flip->current;
     flip->current = (prev + 1) % (int)flip->faces.size();
     for (int i = 0; i < (int)flip->faces.size(); i++) {
@@ -9937,6 +10028,18 @@ void Flip(std::shared_ptr<FlipState> const& flip) {
     if (auto c = flip->chrome.lock()) {
         c->shown = winrt::make_weak(now);
         MatchBadge(*c);
+    }
+    flip->flippedAt = GetTickCount64();
+    g_flipCount++;
+    if (flip->turn) {
+        try {
+            TurnFaces(flip, prev);
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[live] 3D flip failed: %08X", e.code().value);
+            StopTurn(*flip);
+            flip->faces[prev].Visibility(Visibility::Collapsed);
+        }
+        return;
     }
 
     xa::Storyboard sb;
@@ -9968,9 +10071,7 @@ void Flip(std::shared_ptr<FlipState> const& flip) {
         f->faces[prev].Visibility(Visibility::Collapsed);
     });
     flip->sb = sb;
-    flip->flippedAt = GetTickCount64();
     sb.Begin();
-    g_flipCount++;
 }
 
 
@@ -10020,18 +10121,22 @@ void SettleFlips() {
                        std::to_wstring(nth + 1) + L"/" +
                        std::to_wstring(flip->toastFaces);
         }
+        // A 700ms flip still running well past its length means its clock
+        // stalled while Start was hidden; a recent one proves nothing.
+        ULONGLONG age = now - flip->flippedAt;
+        bool running = flip->turning ||
+                       (flip->sb &&
+                        flip->sb.GetCurrentState() == xa::ClockState::Active);
+        if (age > 700 && running) {
+            frozen++;
+            oldest = (std::max)(oldest, age);
+        }
         if (flip->sb) {
-            // A 700ms slide still Active well past its length means its clock
-            // stalled while Start was hidden; a recent one proves nothing.
-            ULONGLONG age = now - flip->flippedAt;
-            if (age > 700 && flip->sb.GetCurrentState() == xa::ClockState::Active) {
-                frozen++;
-                oldest = (std::max)(oldest, age);
-            }
             // Stopping also returns each face's slide offset to 0.
             flip->sb.Stop();
             flip->sb = nullptr;
         }
+        StopTurn(*flip);
         for (int i = 0; i < (int)flip->faces.size(); i++) {
             flip->faces[i].Visibility(i == flip->current ? Visibility::Visible
                                                          : Visibility::Collapsed);
@@ -10044,7 +10149,7 @@ void SettleFlips() {
     }
     // TODO: drop the counts after "oldest", and g_flipCount, once a toast
     // face is confirmed on screen when this line says one is showing.
-    Log(L"[live] open: %zu live tiles, %d slides frozen, oldest %llums; %d "
+    Log(L"[live] open: %zu live tiles, %d flips frozen, oldest %llums; %d "
         L"live app tiles, %d with tile faces, %d with toast faces (%d in all), "
         L"on one now: %s; %d flips since the last open",
         g_flips.size(), frozen, oldest, liveApps, tileFaced, toasted, toastFaces,
@@ -10087,12 +10192,39 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
     if (faces.empty()) {
         host.Children().Append(iconFace);
     } else {
+        flip = std::make_shared<FlipState>();
+        flip->turn = g_animationRendered == kAnimFlip;
+        namespace wfn = winrt::Windows::Foundation::Numerics;
+        // Perspective about the tile's centre, which composition applies
+        // after a face's rotation, from 3 tile heights away: steep enough to
+        // read as 3D, and a turning face widens past the clip by at most 1/5.
+        wfn::float3 centre{(float)w / 2, (float)h / 2, 0};
+        wfn::float4x4 depth = wfn::float4x4::identity();
+        depth.m34 = -1.0f / (3 * (float)h);
+        auto perspective = wfn::make_float4x4_translation(-centre) * depth *
+                           wfn::make_float4x4_translation(centre);
+        try {
+            for (size_t i = 0; flip->turn && i < faces.size(); i++) {
+                auto visual = Hosting::ElementCompositionPreview::
+                    GetElementVisual(faces[i]);
+                visual.CenterPoint(centre);
+                visual.RotationAxis({1, 0, 0});
+                visual.TransformMatrix(perspective);
+                flip->visuals.push_back(visual);
+            }
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[live] setting up a 3D flip failed: %08X", e.code().value);
+            StopTurn(*flip);
+            flip->visuals.clear();
+            flip->turn = false;
+        }
         for (size_t i = 0; i < faces.size(); i++) {
-            faces[i].RenderTransform(xm::TranslateTransform());
+            if (!flip->turn) {
+                faces[i].RenderTransform(xm::TranslateTransform());
+            }
             faces[i].Visibility(i == 0 ? Visibility::Visible : Visibility::Collapsed);
             host.Children().Append(faces[i]);
         }
-        flip = std::make_shared<FlipState>();
         flip->host = winrt::make_weak(host);
         flip->toastFace = toastFace;
         flip->toastFaces = toastFaces;
@@ -11787,6 +11919,7 @@ void RenderTiles() {
     g_toastsRendered = g_settings.toasts;
     g_recentNamesRendered = g_settings.recentNames;
     g_newsDaysRendered = g_settings.steamNewsDays;
+    g_animationRendered = g_settings.tileAnimation;
     HWND wnd = FindStartWindow();
     UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
     g_iconScale = (dpi ? dpi : GetDpiForSystem()) / 96.0;
@@ -15418,14 +15551,17 @@ void LoadSettings() {
     g_settings.position = option(L"startPosition", {L"startButton", L"windows", L"fixed"});
     g_settings.across = option(L"horizontalPosition", {L"left", L"center", L"right"});
     g_settings.upDown = option(L"verticalPosition", {L"bottom", L"middle", L"top"});
+    g_settings.tileAnimation =
+        option(L"liveTileAnimation", {L"slide", L"flip"});
     // 0 is both the default and what a missing value reads.
     g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
     Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
-        L"%ds, %d toasts, theme %s, tiles %s, background %s, %d "
+        L"%ds by %s, %d toasts, theme %s, tiles %s, background %s, %d "
         L"cells a group, %dpx tiles %dpx apart, columns %dpx apart, groups "
         L"%dpx apart",
         g_settings.columns.load(), g_settings.feedRefreshMin.load(),
         g_settings.pollSec.load(), g_settings.flipSec.load(),
+        g_settings.tileAnimation == kAnimFlip ? L"3D flip" : L"slide",
         g_settings.toasts.load(),
         kChoices[0].names[g_settings.theme.load()],
         kChoices[1].names[g_settings.tileStyle.load()],
@@ -15445,8 +15581,9 @@ void LoadSettings() {
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: re-themes for a new theme,
 // tile style, background or full screen mode, redraws the tiles for those, a
-// new column count, tile grid, toast count or Steam news age, pulls each live tile's next flip
-// within the new interval, and places Start again (ApplyPlacement).
+// new column count, tile grid, toast count, Steam news age or live tile
+// animation, pulls each live tile's next flip within the new interval, and
+// places Start again (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
@@ -15463,6 +15600,7 @@ void ApplySettings() {
     } else if (columns || g_settings.toasts != g_toastsRendered ||
                g_settings.recentNames != g_recentNamesRendered ||
                g_settings.steamNewsDays != g_newsDaysRendered ||
+               g_settings.tileAnimation != g_animationRendered ||
                GridFromSettings() != g_grid) {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();
