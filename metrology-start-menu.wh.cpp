@@ -220,6 +220,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <random>
 #include <set>
 #include <string>
 #include <string_view>
@@ -254,6 +255,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <winrt/Windows.UI.Xaml.Automation.Provider.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
+#include <winrt/Windows.UI.Xaml.Documents.h>
 #include <winrt/Windows.UI.Xaml.Data.h>
 #include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
@@ -350,13 +352,29 @@ struct TileFeed {
     bool on = true;
 };
 
+// A Markdown file or folder of notes added to a tile, shown on it while `on`.
+struct TileNote {
+    std::wstring path;
+    bool on = true;
+};
+
+// Values of Tile::galleryOrder, indexing the names layout.json and the Order
+// submenu use for them.
+enum GalleryOrder { kOrderName, kOrderDate, kOrderShuffle };
+constexpr wchar_t const* kGalleryOrderKeys[] = {L"name", L"date", L"shuffle"};
+constexpr wchar_t const* kGalleryOrderNames[] = {L"By name", L"By date",
+                                                 L"Shuffled"};
+// What a gallery tile's id holds before its folder's path.
+constexpr std::wstring_view kGalleryPrefix = L"gallery:";
+
 // Values of Tile::iconSize, indexing the names layout.json and the Icon size
 // submenu use for them.
 enum IconSize { kIconDefault, kIconLarge, kIconFit };
 constexpr wchar_t const* kIconSizeKeys[] = {L"default", L"large", L"fit"};
 constexpr wchar_t const* kIconSizeNames[] = {L"Default", L"Large", L"Fit tile"};
 
-// An id starting with "rss:" is a feed tile; anything else is an AppsFolder id.
+// An id starting with "rss:" is a feed tile and one starting with "gallery:" a
+// gallery tile (IsAppless); anything else is an AppsFolder id.
 // Row and col are the top-left cell, -1 until ArrangeTiles places the tile.
 struct Tile {
     std::wstring id;
@@ -368,6 +386,8 @@ struct Tile {
     std::wstring image;  // custom icon as a web or file URI, empty for none
     int sources = -1;    // kSource bits, -1 for the default (TileSources)
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
+    std::vector<TileNote> notes;
+    int galleryOrder = kOrderName;  // a gallery tile's GalleryOrder
     // The name on its faces (Show name); DefaultShowName gives its default.
     bool showName = true;
     int iconSize = kIconDefault;  // an IconSize
@@ -633,6 +653,8 @@ xc::StackPanel g_appList{nullptr};
 xc::ScrollViewer g_appScroll{nullptr};
 xc::Grid g_jumpOverlay{nullptr};
 xc::StackPanel g_tileColumns{nullptr};
+// What a dialog's Browse button picks (DescribePick).
+enum PickKind { kPickIcon, kPickFolder, kPickNote, kPickNoteFolder };
 // What a dialog asks for and does with the answer (ShowDialog). It holds no
 // XAML, as a file picker's thread may release it.
 struct DialogSpec {
@@ -648,6 +670,8 @@ struct DialogSpec {
     // A pick list's choices, ids and names, which the typed text filters and
     // whose id picked `submit` gets in place of the text (Pin a Steam game).
     std::vector<std::pair<std::wstring, std::wstring>> choices;
+    std::vector<int> picks;  // PickKinds of Browse buttons under the text box
+    std::wstring hint;       // a line under those buttons
     bool closed = false;    // submitted, reset or cancelled
     bool picking = false;   // a file picker is open for it
 };
@@ -661,7 +685,7 @@ std::shared_ptr<DialogSpec> g_dialogSpec;
 xc::TextBox g_dialogBox{nullptr};
 xc::ListView g_dialogList{nullptr};
 xc::TextBlock g_dialogError{nullptr};
-xc::Button g_dialogBrowse{nullptr};
+std::vector<xc::Button> g_dialogBrowse;
 // Change icon's preview: the tile's own icon, the typed image over it once it
 // loads, that image's bitmap, and the URI it was asked for.
 FrameworkElement g_previewIcon{nullptr};
@@ -719,12 +743,29 @@ void PreviewIcon(bool force);
 uint64_t Ticks(FILETIME const& ft);
 void AddSteamGames(std::vector<AppEntry>& apps,
                    std::set<std::wstring> const* known, HDC dc);
+std::wstring Trim(std::wstring const& s);
+void ApplyPendingFiles();
 
 
 // FULL SCREEN CHECKER
 // Checks whether the layout asks for full screen mode.
 bool IsFullScreen() {
     return g_layout.fullScreen.value == kFullScreen;
+}
+
+
+// APPLESS TILE CHECKER
+// Checks whether a tile id names no app: an RSS tile's or a gallery tile's.
+bool IsAppless(std::wstring const& id) {
+    return id.starts_with(L"rss:") || id.starts_with(kGalleryPrefix);
+}
+
+
+// GALLERY FOLDER READER
+// Reads a gallery tile's folder from its id, or "" for any other tile.
+std::wstring GalleryFolder(std::wstring const& id) {
+    return id.starts_with(kGalleryPrefix) ? id.substr(kGalleryPrefix.size())
+                                          : std::wstring();
 }
 
 
@@ -1093,7 +1134,7 @@ void SaveLayout() {
                     t.sources & (15 | kSourceRecent | kSourceStats)));
                 // Now playing is saved only when off, so the sources of layouts
                 // saved before it existed load with it on (LoadLayout).
-                if (!(t.sources & kSourceMedia) && !t.id.starts_with(L"rss:")) {
+                if (!(t.sources & kSourceMedia) && !IsAppless(t.id)) {
                     jt.SetNamedValue(L"nowPlaying",
                                      wj::JsonValue::CreateBooleanValue(false));
                 }
@@ -1124,6 +1165,23 @@ void SaveLayout() {
                     jfeeds.Append(jf);
                 }
                 jt.SetNamedValue(L"feeds", jfeeds);
+            }
+            if (!t.notes.empty()) {
+                wj::JsonArray jnotes;
+                for (auto const& n : t.notes) {
+                    wj::JsonObject jn;
+                    jn.SetNamedValue(L"path",
+                                     wj::JsonValue::CreateStringValue(n.path));
+                    jn.SetNamedValue(L"on",
+                                     wj::JsonValue::CreateBooleanValue(n.on));
+                    jnotes.Append(jn);
+                }
+                jt.SetNamedValue(L"notes", jnotes);
+            }
+            if (t.galleryOrder != kOrderName) {
+                jt.SetNamedValue(L"galleryOrder",
+                                 wj::JsonValue::CreateStringValue(
+                                     kGalleryOrderKeys[t.galleryOrder]));
             }
             jtiles.Append(jt);
         }
@@ -1303,6 +1361,17 @@ bool LoadLayout() {
                 if (!url.empty()) {
                     t.feeds.push_back({url, jf.GetNamedBoolean(L"on", true)});
                 }
+            }
+            for (auto const& nv : jt.GetNamedArray(L"notes", wj::JsonArray())) {
+                auto jn = nv.GetObject();
+                std::wstring path(jn.GetNamedString(L"path", L""));
+                if (!path.empty()) {
+                    t.notes.push_back({path, jn.GetNamedBoolean(L"on", true)});
+                }
+            }
+            std::wstring order(jt.GetNamedString(L"galleryOrder", L""));
+            for (int i = 0; i < (int)std::size(kGalleryOrderKeys); i++) {
+                if (order == kGalleryOrderKeys[i]) t.galleryOrder = i;
             }
             t.missingSince = (int64_t)jt.GetNamedNumber(L"missingSince", 0);
             if (t.missingSince > 0) {
@@ -2144,7 +2213,7 @@ TaskbarState GetTaskbarState(std::wstring const& id) {
 void PrefetchTaskbarStates() {
     for (auto const& g : g_layout.groups) {
         for (auto const& t : g.tiles) {
-            if (!t.id.starts_with(L"rss:") && LooksLikeApp(t.id)) {
+            if (!IsAppless(t.id) && LooksLikeApp(t.id)) {
                 GetTaskbarState(t.id);
             }
         }
@@ -5949,6 +6018,840 @@ void WatchMedia() {
 
 
 // =============================================================================
+// GALLERIES AND NOTES
+// =============================================================================
+// A thread of its own reads gallery tiles' pictures and Markdown notes from the
+// local folders it watches, for ApplyPendingFiles.
+
+// A run of a note's line in one style, and the line as a note face draws it.
+struct NoteSpan {
+    std::wstring text;
+    bool bold = false, italic = false;
+};
+struct NoteLine {
+    enum Kind { Text, Heading, Bullet, Number, Task, Quote, Code } kind = Text;
+    int indent = 0;       // a list item's nesting
+    bool done = false;    // a task's check
+    bool gap = false;     // a blank line came before it
+    std::wstring marker;  // a numbered item's "3."
+    std::vector<NoteSpan> spans;
+};
+struct Note {
+    std::wstring title;
+    std::vector<NoteLine> lines;
+};
+
+// What the files thread read of one notes source, newest note first.
+struct NoteSet {
+    std::vector<Note> notes;
+    bool missing = false;  // no such file or folder
+};
+
+// What it read of one gallery: up to kGalleryMax pictures in its order.
+struct Gallery {
+    std::vector<std::shared_ptr<JumpThumb const>> images;
+    size_t found = 0;      // pictures in the folder, before the cap
+    bool missing = false;  // the folder could not be listed
+};
+
+struct FilesSnapshot {
+    std::map<std::wstring, Gallery> galleries;  // by GalleryKey
+    std::map<std::wstring, NoteSet> notes;      // by the source's path
+};
+
+// A source a tile reads, as PublishFileSources lists them: a gallery tile's
+// folder, in its GalleryOrder with thumbnails `px` square, or a notes path.
+struct FileSource {
+    bool gallery = false;
+    std::wstring path;
+    int order = kOrderName;
+    int px = 0;
+    bool operator==(FileSource const&) const = default;
+};
+
+// What the files thread keeps of one source between reads.
+struct FileState {
+    bool read = false;
+    std::wstring dir;      // the folder watched for it
+    std::wstring listing;  // its files' paths, times and sizes (SignListing)
+    ULONGLONG shuffledAt = 0;
+    // Thumbnails by path and time, null for a picture that has none.
+    std::map<std::wstring, std::shared_ptr<JumpThumb const>> thumbs;
+};
+
+// One file a folder listing found.
+struct FoundFile {
+    std::wstring path, name;
+    uint64_t time = 0;  // last written, in FILETIME units
+    uint64_t size = 0;
+    DWORD attrs = 0;
+};
+
+// Pictures a gallery cycles at most, to bound memory, and the types it takes.
+constexpr size_t kGalleryMax = 30;
+constexpr wchar_t const* kGalleryTypes[] = {L".jpg", L".jpeg", L".png", L".gif",
+                                            L".bmp", L".webp", L".heic"};
+// Sides a gallery's pictures are read at (GalleryPx), the largest also the cap.
+constexpr int kGalleryPx[] = {128, 256, 512};
+// How long a shuffled gallery keeps its pick while its folder is unchanged.
+constexpr ULONGLONG kShuffleMs = 60 * 60 * 1000;
+// Markdown file types, the notes a folder shows, and how much of each is read.
+constexpr wchar_t const* kNoteTypes[] = {L".md", L".markdown"};
+constexpr size_t kNotesMax = 5;
+constexpr DWORD kNoteBytes = 64 * 1024;
+// Lines of a note kept, more than a Large tile shows.
+constexpr size_t kNoteLinesMax = 40;
+// How long a folder's changes must pause before its sources are read again,
+// and the longest a burst of changes can put that off.
+constexpr ULONGLONG kFilesQuietMs = 300;
+constexpr ULONGLONG kFilesMaxWaitMs = 2000;
+// FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: a cloud file that is not on disk.
+constexpr DWORD kRecallOnAccess = 0x00400000;
+
+std::mutex g_filesMutex;
+// The sources on the layout, published by PublishFileSources.
+std::vector<FileSource> g_fileSources;
+// The files thread's latest read, waiting for ApplyPendingFiles.
+std::shared_ptr<FilesSnapshot> g_pendingFiles;
+// Set by RequestFilesRead, as Start opens.
+std::atomic<bool> g_filesAsked{false};
+HANDLE g_filesWake = nullptr;
+std::thread g_filesThread;
+
+
+// GALLERY KEY BUILDER
+// Builds the FilesSnapshot key of a gallery's folder read in `order` at `px`.
+std::wstring GalleryKey(std::wstring const& folder, int order, int px) {
+    return folder + L"|" + std::to_wstring(order) + L"|" + std::to_wstring(px);
+}
+
+
+// EXTENSION MATCHER
+// Matches a file name's extension, in any case, against `exts`.
+template <size_t N>
+bool HasExtension(std::wstring const& name, wchar_t const* const (&exts)[N]) {
+    wchar_t const* ext = PathFindExtensionW(name.c_str());
+    return std::any_of(std::begin(exts), std::end(exts),
+                       [&](wchar_t const* e) { return !_wcsicmp(ext, e); });
+}
+
+
+// PATH TITLER
+// Titles a file or folder by the last part of its path, without a Markdown
+// extension; a drive's root keeps its whole path.
+std::wstring PathTitle(std::wstring const& path) {
+    std::wstring p = path;
+    while (p.size() > 3 && (p.back() == L'\\' || p.back() == L'/')) {
+        p.pop_back();
+    }
+    std::wstring leaf = PathFindFileNameW(p.c_str());
+    if (HasExtension(leaf, kNoteTypes)) {
+        leaf.resize(PathFindExtensionW(leaf.c_str()) - leaf.c_str());
+    }
+    return leaf.empty() ? p : leaf;
+}
+
+
+// FOLDER LISTER
+// Lists the files of `exts` types directly in `folder` into `files`, leaving
+// out hidden and system ones; false when the folder cannot be listed.
+template <size_t N>
+bool ListFolder(std::wstring const& folder, wchar_t const* const (&exts)[N],
+                std::vector<FoundFile>& files) {
+    std::wstring base = folder;
+    if (!base.empty() && base.back() != L'\\') base += L'\\';
+    WIN32_FIND_DATAW fd;
+    HANDLE h = FindFirstFileExW((base + L"*").c_str(), FindExInfoBasic, &fd,
+                                FindExSearchNameMatch, nullptr,
+                                FIND_FIRST_EX_LARGE_FETCH);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    constexpr DWORD kSkip = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN |
+                            FILE_ATTRIBUTE_SYSTEM;
+    do {
+        if ((fd.dwFileAttributes & kSkip) ||
+            !HasExtension(fd.cFileName, exts)) {
+            continue;
+        }
+        files.push_back({base + fd.cFileName, fd.cFileName,
+                         Ticks(fd.ftLastWriteTime),
+                         ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow,
+                         fd.dwFileAttributes});
+    } while (!g_unloading && FindNextFileW(h, &fd));
+    FindClose(h);
+    return true;
+}
+
+
+// LISTING SIGNER
+// Signs a listing with its files' paths, times and sizes, so a read can tell
+// whether anything in it changed; `found` false signs a missing folder.
+std::wstring SignListing(std::vector<FoundFile> const& files, bool found) {
+    std::wstring sig = found ? L"" : L"?";
+    for (auto const& f : files) {
+        sig += f.path + L"|" + std::to_wstring(f.time) + L"|" +
+               std::to_wstring(f.size) + L"\n";
+    }
+    return sig;
+}
+
+
+// PICTURE READER
+// Reads a picture's shell thumbnail `px` square, else, for a type XAML
+// decodes, the file itself as a URI; null when neither will do.
+std::shared_ptr<JumpThumb const> ReadPicture(FoundFile const& f, int px,
+                                             HDC dc) {
+    auto t = std::make_shared<JumpThumb>();
+    t->name = f.name;
+    winrt::com_ptr<IShellItem> item;
+    if (SUCCEEDED(SHCreateItemFromParsingName(f.path.c_str(), nullptr,
+                                              IID_PPV_ARGS(item.put()))) &&
+        ReadImage(item.get(), px, SIIGBF_THUMBNAILONLY, dc, t->image)) {
+        return t;
+    }
+    // Decoding a cloud file that is not on disk would download all of it.
+    constexpr DWORD kNotHere = kRecallOnAccess | FILE_ATTRIBUTE_OFFLINE;
+    if (IsXamlImage(f.path) && !(f.attrs & kNotHere)) {
+        t->uri = FileUri(f.path);
+        return t;
+    }
+    return nullptr;
+}
+
+
+// GALLERY READER
+// Reads a gallery's folder, its first kGalleryMax pictures in its order as
+// thumbnails, reusing those `st` holds; nullopt when the folder is unchanged
+// since `st`'s last read and a shuffled pick is not due again.
+std::optional<Gallery> ReadGallery(FileSource const& s, FileState& st, HDC dc) {
+    st.dir = s.path;
+    std::vector<FoundFile> files;
+    bool listed = ListFolder(s.path, kGalleryTypes, files);
+    std::wstring listing = SignListing(files, listed);
+    ULONGLONG now = GetTickCount64();
+    bool reshuffle =
+        s.order == kOrderShuffle && now - st.shuffledAt >= kShuffleMs;
+    if (st.read && listing == st.listing && !reshuffle) {
+        return std::nullopt;
+    }
+    st.read = true;
+    st.listing = std::move(listing);
+    Gallery g;
+    g.missing = !listed;
+    g.found = files.size();
+    if (s.order == kOrderShuffle) {
+        std::shuffle(files.begin(), files.end(),
+                     std::mt19937(std::random_device()()));
+        st.shuffledAt = now;
+    } else if (s.order == kOrderDate) {
+        std::stable_sort(files.begin(), files.end(),
+                         [](auto const& a, auto const& b) {
+            return a.time > b.time;
+        });
+    } else {
+        // Explorer's order, so "2.jpg" comes before "10.jpg".
+        std::sort(files.begin(), files.end(), [](auto const& a, auto const& b) {
+            return StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0;
+        });
+    }
+    std::map<std::wstring, std::shared_ptr<JumpThumb const>> kept;
+    for (auto const& f : files) {
+        if (g.images.size() >= kGalleryMax || g_unloading) break;
+        std::wstring key = f.path + L"|" + std::to_wstring(f.time);
+        auto it = st.thumbs.find(key);
+        auto thumb =
+            it != st.thumbs.end() ? it->second : ReadPicture(f, s.px, dc);
+        kept[key] = thumb;
+        if (thumb) g.images.push_back(thumb);
+    }
+    st.thumbs = std::move(kept);
+    Log(L"[gallery] %s: %zu of %zu pictures at %dpx%s", s.path.c_str(),
+        g.images.size(), g.found, s.px, listed ? L"" : L", folder not found");
+    return g;
+}
+
+
+// LINK SIMPLIFIER
+// Simplifies a Markdown line's links for a note face: images and embeds go, a
+// link or wikilink leaves its text, and Obsidian comments go.
+//
+// Example: "See ![[a.png]][[Daily|today]] and [site](https://x.y) %%hi%%"
+// gives "See today and site ".
+std::wstring SimplifyLinks(std::wstring const& s) {
+    std::wstring out;
+    size_t i = 0;
+    while (i < s.size()) {
+        // Kept whole, so ParseInline still sees the escape.
+        if (s[i] == L'\\' && i + 1 < s.size()) {
+            out += s.substr(i, 2);
+            i += 2;
+            continue;
+        }
+        if (s.compare(i, 2, L"%%") == 0) {
+            size_t end = s.find(L"%%", i + 2);
+            if (end != std::wstring::npos) {
+                i = end + 2;
+                continue;
+            }
+        }
+        bool embed = s[i] == L'!' && i + 1 < s.size() && s[i + 1] == L'[';
+        size_t open = embed ? i + 1 : i;
+        if (s.compare(open, 2, L"[[") == 0) {
+            size_t end = s.find(L"]]", open + 2);
+            if (end != std::wstring::npos) {
+                std::wstring inner = s.substr(open + 2, end - open - 2);
+                // An alias wins; a heading link reads "Note > Heading".
+                size_t bar = inner.find(L'|');
+                size_t hash = inner.find(L'#');
+                if (bar != std::wstring::npos) {
+                    inner = inner.substr(bar + 1);
+                } else if (hash != std::wstring::npos) {
+                    inner = hash ? inner.substr(0, hash) + L" > " +
+                                       inner.substr(hash + 1)
+                                 : inner.substr(1);
+                }
+                if (!embed) out += inner;
+                i = end + 2;
+                continue;
+            }
+        } else if (s[open] == L'[') {
+            size_t close = s.find(L']', open + 1);
+            size_t end = close != std::wstring::npos && close + 1 < s.size() &&
+                                 s[close + 1] == L'('
+                             ? s.find(L')', close + 2)
+                             : std::wstring::npos;
+            if (end != std::wstring::npos) {
+                if (!embed) out += s.substr(open + 1, close - open - 1);
+                i = end + 1;
+                continue;
+            }
+        }
+        out += s[i++];
+    }
+    return out;
+}
+
+
+// INLINE MARKDOWN PARSER
+// Parses a line's emphasis into runs of plain, bold and italic text, keeping
+// escaped characters and code spans literal, dropping strikethrough and
+// highlight marks, and leaving as text a mark that is never closed.
+//
+// Example: "a **b** _c_ `*d*`" gives "a ", "b" bold, " ", "c" italic, then
+// " *d*".
+std::vector<NoteSpan> ParseInline(std::wstring const& s) {
+    std::vector<NoteSpan> spans;
+    std::wstring text;
+    bool bold = false, italic = false, strike = false, mark = false;
+    // Ends the run so far, before the style changes.
+    auto flush = [&] {
+        if (!text.empty()) spans.push_back({text, bold, italic});
+        text.clear();
+    };
+    auto alnum = [&](size_t j) { return j < s.size() && iswalnum(s[j]); };
+    for (size_t i = 0; i < s.size();) {
+        wchar_t c = s[i];
+        if (c == L'\\' && i + 1 < s.size() && iswpunct(s[i + 1])) {
+            text += s[i + 1];
+            i += 2;
+            continue;
+        }
+        if (c == L'`') {
+            size_t n = std::min(s.find_first_not_of(L'`', i), s.size()) - i;
+            std::wstring fence(n, L'`');
+            size_t end = s.find(fence, i + n);
+            if (end == std::wstring::npos) {
+                text += fence;
+                i += n;
+            } else {
+                text += s.substr(i + n, end - i - n);
+                i = end + n;
+            }
+            continue;
+        }
+        std::wstring pair(2, c);
+        if ((c == L'~' || c == L'=') && s.compare(i, 2, pair) == 0) {
+            bool& on = c == L'~' ? strike : mark;
+            if (on || s.find(pair, i + 2) != std::wstring::npos) {
+                on = !on;
+                i += 2;
+                continue;
+            }
+        }
+        if (c == L'*' || c == L'_') {
+            size_t n = 1;
+            while (n < 3 && i + n < s.size() && s[i + n] == c) n++;
+            // Underscores inside a word, as in snake_case, are text.
+            bool inWord = c == L'_' && i > 0 && alnum(i - 1) && alnum(i + n);
+            bool closes = n == 3 ? bold && italic : n == 2 ? bold : italic;
+            bool opens = !closes && i + n < s.size() && !iswspace(s[i + n]) &&
+                         s.find(std::wstring(n, c), i + n) !=
+                             std::wstring::npos;
+            if (!inWord && (closes || opens)) {
+                flush();
+                if (n != 1) bold = opens;
+                if (n != 2) italic = opens;
+            } else {
+                text.append(n, c);
+            }
+            i += n;
+            continue;
+        }
+        text += c;
+        i++;
+    }
+    flush();
+    return spans;
+}
+
+
+// NOTE PARSER
+// Parses a note's Markdown into its title, its first heading else `fallback`,
+// and up to kNoteLinesMax lines of the subset a note face draws: front matter,
+// rules, images and embeds dropped, code as plain text, callouts as quotes.
+Note ParseNote(std::wstring const& text, std::wstring const& fallback) {
+    Note note;
+    std::vector<std::wstring> rows;
+    for (size_t at = 0; at <= text.size();) {
+        size_t end = std::min(text.find(L'\n', at), text.size());
+        std::wstring row = text.substr(at, end - at);
+        if (!row.empty() && row.back() == L'\r') row.pop_back();
+        rows.push_back(std::move(row));
+        at = end + 1;
+    }
+    size_t i = 0;
+    if (!rows.empty() && Trim(rows[0]) == L"---") {
+        for (size_t j = 1; j < rows.size(); j++) {
+            std::wstring t = Trim(rows[j]);
+            if (t == L"---" || t == L"...") {
+                i = j + 1;
+                break;
+            }
+        }
+    }
+    // Joins runs into plain text, for the title.
+    auto plain = [](std::vector<NoteSpan> const& spans) {
+        std::wstring s;
+        for (auto const& span : spans) s += span.text;
+        return s;
+    };
+    bool gap = false;
+    // Adds `line`, unless nothing is left of it, after any blank line.
+    auto push = [&](NoteLine line) {
+        if (Trim(plain(line.spans)).empty() && line.kind != NoteLine::Task) {
+            return;
+        }
+        line.gap = gap && !note.lines.empty();
+        gap = false;
+        note.lines.push_back(std::move(line));
+    };
+    // Adds `line` with Markdown `md` as its text.
+    auto add = [&](NoteLine line, std::wstring const& md) {
+        line.spans = ParseInline(SimplifyLinks(md));
+        push(std::move(line));
+    };
+    // A thematic break: three or more of one of - * _, spaces allowed.
+    auto rule = [](std::wstring const& t) {
+        if (t.size() < 3 || (t[0] != L'-' && t[0] != L'*' && t[0] != L'_')) {
+            return false;
+        }
+        size_t n = 0;
+        for (wchar_t ch : t) {
+            if (ch == t[0]) {
+                n++;
+            } else if (ch != L' ') {
+                return false;
+            }
+        }
+        return n >= 3;
+    };
+    std::wstring fence;  // the open code fence's mark, "" outside one
+    for (; i < rows.size() && note.lines.size() < kNoteLinesMax; i++) {
+        std::wstring const& row = rows[i];
+        std::wstring t = Trim(row);
+        if (!fence.empty()) {
+            if (t.starts_with(fence)) {
+                fence.clear();
+            } else {
+                NoteLine code;
+                code.kind = NoteLine::Code;
+                code.spans.push_back({row});
+                push(std::move(code));
+            }
+            continue;
+        }
+        if (t.starts_with(L"```") || t.starts_with(L"~~~")) {
+            fence = t.substr(0, 3);
+            continue;
+        }
+        if (t.empty()) {
+            gap = true;
+            continue;
+        }
+        if (rule(t)) {
+            continue;
+        }
+        NoteLine line;
+        size_t hashes = std::min(t.find_first_not_of(L'#'), t.size());
+        if (hashes >= 1 && hashes <= 6 &&
+            (hashes == t.size() || t[hashes] == L' ')) {
+            std::wstring h = Trim(t.substr(hashes));
+            while (!h.empty() && h.back() == L'#') h.pop_back();
+            if (note.title.empty() && !Trim(h).empty()) {
+                note.title = Trim(plain(ParseInline(SimplifyLinks(h))));
+                continue;
+            }
+            line.kind = NoteLine::Heading;
+            add(line, h);
+            continue;
+        }
+        if (t[0] == L'>') {
+            size_t start = t.find_first_not_of(L"> ");
+            std::wstring q =
+                start == std::wstring::npos ? L"" : t.substr(start);
+            line.kind = NoteLine::Quote;
+            size_t close =
+                q.starts_with(L"[!") ? q.find(L']') : std::wstring::npos;
+            if (close == std::wstring::npos) {
+                add(line, q);
+                continue;
+            }
+            // A callout shows its title, else its type, in bold.
+            std::wstring title = q.substr(close + 1);
+            if (!title.empty() && (title[0] == L'+' || title[0] == L'-')) {
+                title.erase(0, 1);
+            }
+            title = Trim(title);
+            if (title.empty()) {
+                title = q.substr(2, close - 2);
+                if (!title.empty()) title[0] = towupper(title[0]);
+            }
+            line.spans = ParseInline(SimplifyLinks(title));
+            for (auto& span : line.spans) span.bold = true;
+            push(std::move(line));
+            continue;
+        }
+        // Two columns a level, a tab counting as two.
+        int columns = 0;
+        for (size_t k = 0;
+             k < row.size() && (row[k] == L' ' || row[k] == L'\t'); k++) {
+            columns += row[k] == L'\t' ? 2 : 1;
+        }
+        line.indent = std::min(columns / 2, 4);
+        wchar_t c = t[0];
+        if ((c == L'-' || c == L'*' || c == L'+') &&
+            (t.size() == 1 || t[1] == L' ')) {
+            std::wstring item = Trim(t.substr(1));
+            line.kind = NoteLine::Bullet;
+            bool box = item.size() >= 3 && item[0] == L'[' && item[2] == L']' &&
+                       (item.size() == 3 || item[3] == L' ');
+            if (box &&
+                (item[1] == L' ' || item[1] == L'x' || item[1] == L'X')) {
+                line.kind = NoteLine::Task;
+                line.done = item[1] != L' ';
+                item = Trim(item.substr(3));
+            }
+            add(line, item);
+            continue;
+        }
+        size_t digits = t.find_first_not_of(L"0123456789");
+        if (digits > 0 && digits <= 9 && digits != std::wstring::npos &&
+            (t[digits] == L'.' || t[digits] == L')') &&
+            (digits + 1 == t.size() || t[digits + 1] == L' ')) {
+            line.kind = NoteLine::Number;
+            line.marker = t.substr(0, digits) + L".";
+            add(line, Trim(t.substr(digits + 1)));
+            continue;
+        }
+        line.indent = 0;
+        add(line, t);
+    }
+    if (note.title.empty()) {
+        note.title = fallback;
+    }
+    return note;
+}
+
+
+// NOTE TEXT READER
+// Reads up to kNoteBytes of a UTF-8 file, with or without a BOM, as text;
+// nullopt when it cannot be read.
+std::optional<std::wstring> ReadNoteText(std::wstring const& path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
+                           FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN,
+                           nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return std::nullopt;
+    }
+    std::string bytes(kNoteBytes, '\0');
+    DWORD read = 0;
+    BOOL ok = ReadFile(h, bytes.data(), kNoteBytes, &read, nullptr);
+    CloseHandle(h);
+    if (!ok) {
+        return std::nullopt;
+    }
+    bytes.resize(read);
+    size_t skip = bytes.starts_with("\xEF\xBB\xBF") ? 3 : 0;
+    int n = MultiByteToWideChar(CP_UTF8, 0, bytes.data() + skip,
+                                (int)(bytes.size() - skip), nullptr, 0);
+    std::wstring text(n, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, bytes.data() + skip,
+                        (int)(bytes.size() - skip), text.data(), n);
+    return text;
+}
+
+
+// NOTES READER
+// Reads a notes source, a Markdown file or the kNotesMax most recently changed
+// Markdown files directly in a folder, newest first; nullopt when its files,
+// their times and sizes match `st`'s last read.
+std::optional<NoteSet> ReadNotes(std::wstring const& path, FileState& st) {
+    std::vector<FoundFile> files;
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    bool found = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a);
+    if (found && (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+        st.dir = path;
+        found = ListFolder(path, kNoteTypes, files);
+        std::stable_sort(files.begin(), files.end(),
+                         [](auto const& x, auto const& y) {
+            return x.time > y.time;
+        });
+        if (files.size() > kNotesMax) files.resize(kNotesMax);
+    } else {
+        // A file's folder is watched, since a file cannot be.
+        size_t slash = path.find_last_of(L"\\/");
+        st.dir = slash == std::wstring::npos ? path : path.substr(0, slash);
+        if (st.dir.size() == 2 && st.dir[1] == L':') st.dir += L'\\';
+        if (found) {
+            files.push_back({path, PathFindFileNameW(path.c_str()),
+                             Ticks(a.ftLastWriteTime),
+                             ((uint64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow,
+                             a.dwFileAttributes});
+        }
+    }
+    std::wstring listing = SignListing(files, found);
+    if (st.read && listing == st.listing) {
+        return std::nullopt;
+    }
+    st.read = true;
+    st.listing = std::move(listing);
+    NoteSet set;
+    set.missing = !found;
+    for (auto const& f : files) {
+        if (g_unloading) break;
+        if (auto text = ReadNoteText(f.path)) {
+            set.notes.push_back(ParseNote(*text, PathTitle(f.path)));
+        }
+    }
+    // The path only: a note's words never go to the log.
+    Log(L"[notes] %s: %zu notes%s", path.c_str(), set.notes.size(),
+        found ? L"" : L", not found");
+    return set;
+}
+
+
+// FILE SOURCE NAMER
+// Names a source for the files thread's state: its GalleryKey, or its path.
+std::wstring SourceKey(FileSource const& s) {
+    return s.gallery ? GalleryKey(s.path, s.order, s.px) : L"notes|" + s.path;
+}
+
+
+// FILE SOURCE READER
+// Reads source `s` into `snap` if it changed since `st`'s last read, getting
+// `dc` for a gallery's thumbnails; returns true when `snap` changed.
+bool ReadFileSource(FileSource const& s, FileState& st, FilesSnapshot& snap,
+                    HDC& dc) {
+    if (!s.gallery) {
+        auto set = ReadNotes(s.path, st);
+        if (set) snap.notes[s.path] = std::move(*set);
+        return set.has_value();
+    }
+    if (!dc) dc = GetDC(nullptr);
+    auto g = ReadGallery(s, st, dc);
+    if (!g) {
+        return false;
+    }
+    std::wstring key = SourceKey(s);
+    auto it = snap.galleries.find(key);
+    bool same = it != snap.galleries.end() &&
+                it->second.images == g->images &&
+                it->second.found == g->found &&
+                it->second.missing == g->missing;
+    snap.galleries[key] = std::move(*g);
+    return !same;
+}
+
+
+// FILES READ REQUESTER
+// Requests that the files thread read every source again, as Start opens,
+// for changes no folder watch reported.
+void RequestFilesRead() {
+    g_filesAsked = true;
+    if (g_filesWake) SetEvent(g_filesWake);
+}
+
+
+// THE FILES THREAD
+// Runs the files thread until the mod unloads: reads each gallery and notes
+// source when it is new, when its folder changes and the changes pause, and
+// when Start opens (RequestFilesRead), handing any change to the UI thread.
+void RunFilesThread() {
+    HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    // Change notifications by watched folder, lowercased.
+    std::map<std::wstring, HANDLE> watches;
+    // An exception escaping a std::thread would end Start.
+    try {
+        std::vector<FileSource> sources;
+        FilesSnapshot snap;
+        std::map<std::wstring, FileState> states;  // by SourceKey
+        // Folders changed since their sources were last read, and when the
+        // first and the latest of those changes came.
+        std::set<std::wstring> dirty;
+        ULONGLONG dirtyFirst = 0, dirtyLast = 0;
+        while (!g_unloading) {
+            std::vector<FileSource> next;
+            {
+                std::lock_guard lock(g_filesMutex);
+                next = g_fileSources;
+            }
+            std::set<std::wstring> due;
+            if (g_filesAsked.exchange(false)) {
+                for (auto const& s : next) due.insert(SourceKey(s));
+            }
+            if (next != sources) {
+                sources = std::move(next);
+                std::set<std::wstring> keys;
+                for (auto const& s : sources) {
+                    keys.insert(SourceKey(s));
+                    if (!states.contains(SourceKey(s))) {
+                        due.insert(SourceKey(s));
+                    }
+                }
+                std::erase_if(states, [&](auto const& e) {
+                    return !keys.contains(e.first);
+                });
+                std::erase_if(snap.galleries, [&](auto const& e) {
+                    return !keys.contains(e.first);
+                });
+                std::erase_if(snap.notes, [&](auto const& e) {
+                    return !keys.contains(L"notes|" + e.first);
+                });
+            }
+            ULONGLONG now = GetTickCount64();
+            if (!dirty.empty() && (now - dirtyLast >= kFilesQuietMs ||
+                                   now - dirtyFirst >= kFilesMaxWaitMs)) {
+                for (auto const& [key, st] : states) {
+                    if (dirty.contains(Lower(st.dir))) due.insert(key);
+                }
+                dirty.clear();
+            }
+            bool changed = false;
+            HDC dc = nullptr;
+            for (auto const& s : sources) {
+                std::wstring key = SourceKey(s);
+                if (g_unloading || !due.contains(key)) continue;
+                try {
+                    changed |= ReadFileSource(s, states[key], snap, dc);
+                } catch (winrt::hresult_error const& e) {
+                    Log(L"[files] %s failed: %08X", s.path.c_str(),
+                        e.code().value);
+                } catch (...) {
+                    Log(L"[files] %s failed: unknown exception",
+                        s.path.c_str());
+                }
+            }
+            if (dc) ReleaseDC(nullptr, dc);
+            if (changed && !g_unloading) {
+                {
+                    std::lock_guard lock(g_filesMutex);
+                    g_pendingFiles = std::make_shared<FilesSnapshot>(snap);
+                }
+                // At once, rather than at the worker's next pass (Inject).
+                if (HWND wnd = FindStartWindow()) {
+                    RunFromWindowThread(wnd, ApplyPendingFiles);
+                }
+            }
+            std::set<std::wstring> dirs;
+            for (auto const& [key, st] : states) {
+                if (!st.dir.empty()) dirs.insert(Lower(st.dir));
+            }
+            for (auto it = watches.begin(); it != watches.end();) {
+                if (dirs.contains(it->first)) {
+                    ++it;
+                    continue;
+                }
+                FindCloseChangeNotification(it->second);
+                it = watches.erase(it);
+            }
+            // A folder that cannot be watched now, as a missing one, is tried
+            // again at the next pass.
+            for (auto const& dir : dirs) {
+                if (watches.contains(dir) ||
+                    watches.size() >= MAXIMUM_WAIT_OBJECTS - 2) {
+                    continue;
+                }
+                HANDLE h = FindFirstChangeNotificationW(
+                    dir.c_str(), FALSE,
+                    FILE_NOTIFY_CHANGE_FILE_NAME |
+                        FILE_NOTIFY_CHANGE_LAST_WRITE |
+                        FILE_NOTIFY_CHANGE_SIZE);
+                if (h != INVALID_HANDLE_VALUE) watches[dir] = h;
+            }
+            std::vector<HANDLE> waits{g_filesWake};
+            std::vector<std::wstring> waitDirs;
+            for (auto const& [dir, h] : watches) {
+                waits.push_back(h);
+                waitDirs.push_back(dir);
+            }
+            DWORD timeout = INFINITE;
+            if (!dirty.empty()) {
+                ULONGLONG at = std::min(dirtyLast + kFilesQuietMs,
+                                        dirtyFirst + kFilesMaxWaitMs);
+                ULONGLONG t = GetTickCount64();
+                timeout = at > t ? (DWORD)(at - t) : 0;
+            }
+            // Pumps messages too, so COM can call into this apartment.
+            DWORD r = MsgWaitForMultipleObjects(
+                (DWORD)waits.size(), waits.data(), FALSE, timeout,
+                QS_ALLINPUT);
+            size_t index = r - WAIT_OBJECT_0;
+            if (r > WAIT_OBJECT_0 && index < waits.size()) {
+                std::wstring dir = waitDirs[index - 1];
+                if (!FindNextChangeNotification(waits[index])) {
+                    FindCloseChangeNotification(waits[index]);
+                    watches.erase(dir);
+                }
+                ULONGLONG t = GetTickCount64();
+                if (dirty.empty()) dirtyFirst = t;
+                dirty.insert(dir);
+                dirtyLast = t;
+            } else if (r == WAIT_OBJECT_0 + waits.size()) {
+                MSG msg;
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
+                }
+            } else if (r == WAIT_FAILED) {
+                Sleep(1000);
+            }
+        }
+    } catch (...) {
+        Log(L"[files] thread stopped: unknown exception");
+    }
+    for (auto const& [dir, h] : watches) {
+        FindCloseChangeNotification(h);
+    }
+    if (SUCCEEDED(init)) {
+        CoUninitialize();
+    }
+}
+
+
+
+// =============================================================================
 // XAML HELPERS
 // =============================================================================
 // Small builders shared by the rail, the list and the tiles.
@@ -8268,12 +9171,12 @@ bool ReconcileMissingTiles() {
                       std::chrono::system_clock::now().time_since_epoch())
                       .count();
     auto present = [](Tile const& t) {
-        return t.id.starts_with(L"rss:") || g_names.contains(t.id);
+        return IsAppless(t.id) || g_names.contains(t.id);
     };
     int appTiles = 0, gone = 0;
     for (auto const& g : g_layout.groups) {
         for (auto const& t : g.tiles) {
-            appTiles += !t.id.starts_with(L"rss:");
+            appTiles += !IsAppless(t.id);
             gone += !present(t);
         }
     }
@@ -8391,7 +9294,7 @@ void RequestJumpLists(std::vector<std::wstring> const& ids, bool first) {
     {
         std::lock_guard lock(g_jumpMutex);
         for (auto const& id : ids) {
-            if (id.starts_with(L"rss:")) continue;
+            if (IsAppless(id)) continue;
             auto queued = std::find_if(g_jumpQueue.begin(), g_jumpQueue.end(),
                                        [&](JumpTask const& t) {
                                            return !t.launch && t.id == id;
@@ -8479,7 +9382,7 @@ size_t JumpRows() {
 // a header that takes no clicks, its entries, then a separator; nothing when
 // it has none.
 void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id) {
-    if (id.starts_with(L"rss:") || g_unloading) {
+    if (IsAppless(id) || g_unloading) {
         return;
     }
     JumpData data = GetJumpList(id);
@@ -8534,13 +9437,14 @@ void AddTaskbarItem(xc::MenuFlyoutSubItem const& more, std::wstring const& id,
 
 // APP ITEM ADDER
 // Adds More, holding whatever the caller put in `more` plus the app actions
-// that apply, then Uninstall; an RSS tile gets only the caller's items.
+// that apply, then Uninstall; a tile with no app (IsAppless) gets only the
+// caller's items.
 void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
                  std::wstring const& id) {
     more.Text(L"More");
     more.Icon(Glyph(L"\uE712"));
     AppActions a;
-    if (!id.starts_with(L"rss:")) {
+    if (!IsAppless(id)) {
         ForgetTaskbarPins();
         a = ReadAppActions(id);
     }
@@ -9471,12 +10375,12 @@ SteamInfo const* FindSteamInfo(std::wstring const& id) {
 
 // TILE SOURCE RESOLVER
 // Resolves a tile's live tile sources to kSource bits: its saved choice, else
-// today's default of an RSS tile's own feed, a Steam game's news and Play
-// stats, or an app's tile notifications for the tile's size when it has some
-// and its toasts when not, plus badge and Now playing; Recent files is never
-// on by default.
+// today's default of an RSS tile's own feed or a gallery tile's pictures, both
+// kSourceFeed, a Steam game's news and Play stats, or an app's tile
+// notifications for the tile's size when it has some and its toasts when not,
+// plus badge and Now playing; Recent files is never on by default.
 int TileSources(Tile const& tile) {
-    if (tile.id.starts_with(L"rss:")) {
+    if (IsAppless(tile.id)) {
         return tile.sources < 0 ? kSourceFeed : tile.sources & kSourceFeed;
     }
     if (SteamAppId(tile.id)) {
@@ -9488,6 +10392,113 @@ int TileSources(Tile const& tile) {
     auto live = FindLive(tile.id);
     bool tiles = live && !live->tiles[tile.size].empty();
     return (tiles ? kSourceTile : kSourceToasts) | kSourceBadge | kSourceMedia;
+}
+
+
+// The galleries and notes the files thread read last (ApplyPendingFiles).
+FilesSnapshot g_files;
+// Bitmaps of the gallery pictures g_files holds, made once (GalleryBitmap).
+std::map<JumpThumb const*, std::pair<std::shared_ptr<JumpThumb const>,
+                                     xm::Imaging::WriteableBitmap>>
+    g_galleryBitmaps;
+
+
+// GALLERY SIDE PICKER
+// Picks the side, in physical pixels, a gallery tile's pictures are read at:
+// the smallest of kGalleryPx that covers the tile's longer side.
+int GalleryPx(Tile const& tile) {
+    double w = kSpanCols[tile.size] * g_grid.cell - g_grid.gap;
+    double h = kSpanRows[tile.size] * g_grid.cell - g_grid.gap;
+    return PickSide((int)std::ceil(std::max(w, h) * g_iconScale), kGalleryPx);
+}
+
+
+// GALLERY FINDER
+// Finds what g_files holds for a gallery tile, read at its size or, until a
+// read at a new size comes in, at another; nullptr for any other tile or a
+// gallery not read yet.
+Gallery const* FindGallery(Tile const& tile) {
+    std::wstring folder = GalleryFolder(tile.id);
+    if (folder.empty()) {
+        return nullptr;
+    }
+    auto it = g_files.galleries.find(
+        GalleryKey(folder, tile.galleryOrder, GalleryPx(tile)));
+    if (it != g_files.galleries.end()) {
+        return &it->second;
+    }
+    // The key up to its side, which comes last.
+    std::wstring stem = GalleryKey(folder, tile.galleryOrder, 0);
+    stem.pop_back();
+    for (auto const& [key, gallery] : g_files.galleries) {
+        if (key.starts_with(stem)) return &gallery;
+    }
+    return nullptr;
+}
+
+
+// FILE SOURCE PUBLISHER
+// Publishes the layout's gallery folders and notes sources to the files
+// thread (RunFilesThread), waking it when they changed.
+void PublishFileSources() {
+    std::vector<FileSource> sources;
+    // Adds `s` unless another tile reads it already.
+    auto add = [&](FileSource s) {
+        if (std::find(sources.begin(), sources.end(), s) == sources.end()) {
+            sources.push_back(std::move(s));
+        }
+    };
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            // Pictures are read only while they would show.
+            std::wstring folder = GalleryFolder(t.id);
+            if (!folder.empty() && t.live && (TileSources(t) & kSourceFeed)) {
+                add({true, folder, t.galleryOrder, GalleryPx(t)});
+            }
+            // Notes switched off too, since the menu shows their status.
+            for (auto const& n : t.notes) add({false, n.path});
+        }
+    }
+    {
+        std::lock_guard lock(g_filesMutex);
+        if (sources == g_fileSources) {
+            return;
+        }
+        g_fileSources = std::move(sources);
+    }
+    if (g_filesWake) SetEvent(g_filesWake);
+}
+
+
+// FILES APPLIER
+// Applies the galleries and notes the files thread read last, redrawing the
+// tiles now or, during a drag, once it ends.
+void ApplyPendingFiles() {
+    std::shared_ptr<FilesSnapshot> snap;
+    {
+        std::lock_guard lock(g_filesMutex);
+        snap.swap(g_pendingFiles);
+    }
+    if (!snap || g_unloading) {
+        return;
+    }
+    g_files = std::move(*snap);
+    std::set<JumpThumb const*> shown;
+    for (auto const& [key, gallery] : g_files.galleries) {
+        for (auto const& image : gallery.images) shown.insert(image.get());
+    }
+    std::erase_if(g_galleryBitmaps, [&](auto const& e) {
+        return !shown.contains(e.first);
+    });
+    Log(L"[files] new read: %zu galleries, %zu notes sources; %s",
+        g_files.galleries.size(), g_files.notes.size(),
+        g_dragActive ? L"redrawing once the drag ends" : L"redrawing tiles");
+    if (g_dragActive) {
+        // Rebuilding mid-drag destroys the drag source; FinishDrag redraws.
+        g_renderPending = true;
+    } else {
+        RenderTiles();
+    }
 }
 
 
@@ -9729,17 +10740,19 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
 
 // TILE ICON MAKER
 // Makes a tile's icon `size` square, the app's icon or an RSS tile's feed
-// glyph at `glyphSize`, overlaid by the tile's custom icon once that loads,
+// glyph or a gallery tile's folder glyph at `glyphSize`, overlaid by the
+// tile's custom icon once that loads,
 // fitted to `boxW` by `boxH` when given (Fit tile), else to `size` square;
 // both in glass while the glassIcons setting is on (GlassCustomIcon).
 FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize,
                           double boxW = 0, double boxH = 0) {
     FrameworkElement icon{nullptr};
-    if (chrome.id.starts_with(L"rss:")) {
+    if (IsAppless(chrome.id)) {
         xc::Grid box;
         box.Width(size);
         box.Height(size);
-        auto g = Glyph(L"\uE774", glyphSize);
+        auto g = Glyph(chrome.id.starts_with(L"rss:") ? L"\uE774" : L"\uE8B7",
+                       glyphSize);
         g.HorizontalAlignment(HorizontalAlignment::Center);
         g.VerticalAlignment(VerticalAlignment::Center);
         box.Children().Append(g);
@@ -9944,6 +10957,127 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     name.MaxLines(large ? 6 : 3);
     stack.Children().Append(name);
     face.Children().Append(stack);
+    return face;
+}
+
+
+// GALLERY BITMAP GETTER
+// Gets the bitmap of a gallery picture's thumbnail, made once and kept while
+// g_files holds the picture (ApplyPendingFiles).
+xm::Imaging::WriteableBitmap GalleryBitmap(
+    std::shared_ptr<JumpThumb const> const& thumb) {
+    auto it = g_galleryBitmaps.find(thumb.get());
+    if (it == g_galleryBitmaps.end()) {
+        auto made = std::pair(thumb, IconBitmap(thumb->image));
+        it = g_galleryBitmaps.emplace(thumb.get(), std::move(made)).first;
+    }
+    return it->second.second;
+}
+
+
+// GALLERY FACE MAKER
+// Makes a gallery tile's face for one picture, cropped to fill the tile, with
+// the tile's name over a shade along its bottom while Show name is on.
+xc::Grid GalleryFace(std::shared_ptr<JumpThumb const> const& thumb,
+                     TileChrome& chrome) {
+    xc::Grid face;
+    xc::Image img{nullptr};
+    if (!thumb->image.bgra.empty()) {
+        img = xc::Image();
+        img.Source(GalleryBitmap(thumb));
+        img.Stretch(xm::Stretch::UniformToFill);
+    } else if ((img = UriImage(thumb->uri, xm::Stretch::UniformToFill))) {
+        // Decoded near tile size, not at the photo's own.
+        if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
+            bitmap.DecodePixelWidth(kGalleryPx[std::size(kGalleryPx) - 1]);
+        }
+    }
+    if (img) {
+        face.Children().Append(img);
+    }
+    if (chrome.size != 0 && chrome.showName) {
+        // Shaded only under the name, so the picture shows as it is.
+        xm::LinearGradientBrush fade;
+        fade.StartPoint({0, 0});
+        fade.EndPoint({0, 1});
+        for (auto [offset, alpha] : {std::pair{0.0, 0}, std::pair{1.0, 0x80}}) {
+            xm::GradientStop stop;
+            stop.Offset(offset);
+            stop.Color(wui::ColorHelper::FromArgb((uint8_t)alpha, 0, 0, 0));
+            fade.GradientStops().Append(stop);
+        }
+        xc::Grid shade;
+        shade.Height(kBrandRoom + 16);
+        shade.VerticalAlignment(VerticalAlignment::Bottom);
+        shade.Background(fade);
+        face.Children().Append(shade);
+    }
+    face.RequestedTheme(ElementTheme::Dark);
+    AddBranding(face, chrome, true, false);
+    return face;
+}
+
+
+// NOTE FACE MAKER
+// Makes a note's face on a Medium or larger tile: its title above as much of
+// its text as fits, tasks with check glyphs, in the style of other text faces.
+xc::Grid NoteFace(Note const& note, Tile const& tile, TileChrome& chrome) {
+    namespace xd = winrt::Windows::UI::Xaml::Documents;
+    namespace wt = winrt::Windows::UI::Text;
+    auto face = FaceFrame({}, 0, chrome, true, true);
+    xc::Grid body;
+    body.Margin(ThicknessHelper::FromLengths(8, 6, 8, kBrandRoom));
+    xc::RowDefinition titleRow;
+    titleRow.Height(GridLengthHelper::Auto());
+    body.RowDefinitions().Append(titleRow);
+    body.RowDefinitions().Append(xc::RowDefinition());
+    xc::TextBlock title;
+    title.Text(note.title);
+    StyleText(title, tile.size == 3 ? L"largeHeading" : L"base");
+    title.TextTrimming(TextTrimming::CharacterEllipsis);
+    body.Children().Append(title);
+    // One block for every line, so the last line that fits ends in an
+    // ellipsis and the rest is cut.
+    xc::RichTextBlock text;
+    text.FontSize(12);
+    text.TextWrapping(TextWrapping::WrapWholeWords);
+    text.TextTrimming(TextTrimming::CharacterEllipsis);
+    text.IsTextSelectionEnabled(false);
+    text.Margin(ThicknessHelper::FromLengths(0, 2, 0, 0));
+    for (auto const& line : note.lines) {
+        xd::Paragraph p;
+        double left = line.indent * 12 + (line.kind == NoteLine::Quote ? 8 : 0);
+        p.Margin(ThicknessHelper::FromLengths(left, line.gap ? 4 : 0, 0, 0));
+        // Adds a run of `s`, in the icon font for a check glyph.
+        auto run = [&](std::wstring const& s, bool bold, bool italic,
+                       bool strike = false, bool glyph = false) {
+            xd::Run r;
+            r.Text(s);
+            if (bold) r.FontWeight(wt::FontWeights::SemiBold());
+            if (italic) r.FontStyle(wt::FontStyle::Italic);
+            if (strike) r.TextDecorations(wt::TextDecorations::Strikethrough);
+            if (glyph) r.FontFamily(xm::FontFamily(kIconFont));
+            p.Inlines().Append(r);
+        };
+        if (line.kind == NoteLine::Bullet) {
+            run(L"\u2022 ", false, false);
+        } else if (line.kind == NoteLine::Number) {
+            run(line.marker + L" ", false, false);
+        } else if (line.kind == NoteLine::Task) {
+            run(line.done ? L"\uE73A" : L"\uE739", false, false, false, true);
+            run(L" ", false, false);
+        }
+        bool heading = line.kind == NoteLine::Heading;
+        bool quote = line.kind == NoteLine::Quote;
+        for (auto const& span : line.spans) {
+            run(span.text, span.bold || heading, span.italic || quote,
+                line.done);
+        }
+        text.Blocks().Append(p);
+    }
+    xc::Grid::SetRow(text, 1);
+    body.Children().Append(text);
+    face.Children().Append(body);
     return face;
 }
 
@@ -10154,9 +11288,10 @@ FrameworkElement SteamStatsFace(SteamInfo const& info, Tile const& tile,
 // switched on, filling toastFace (-1 for none), toastFaces and per-face links:
 // the track Now playing, tile notifications for its size (each after its peek
 // image), recent toasts (on Large, one face listing 3), recent files, each
-// feed's headlines, a Steam game's news first, its Play stats, then the
-// static face after any toast, recent file, added feed or Steam face; empty
-// means the tile stays static, as a Small Steam tile always does.
+// feed's headlines, a Steam game's news or a gallery tile's pictures first,
+// notes, its Play stats, then the static face after any toast, recent file,
+// added feed, note or Steam face; empty means the tile stays static, as a
+// Small Steam tile always does.
 std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
                                              std::vector<std::wstring>& links,
@@ -10305,7 +11440,11 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     if (sources & kSourceFeed) {
         if (steamApp) {
             addFeed(SteamNewsUrl(steamApp), SteamNewsMaxAge());
-        } else {
+        } else if (auto gallery = FindGallery(tile)) {
+            for (auto const& image : gallery->images) {
+                faces.push_back(GalleryFace(image, chrome));
+            }
+        } else if (tile.id.starts_with(L"rss:")) {
             addFeed(tile.id.substr(4), 0);
         }
     }
@@ -10313,6 +11452,15 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         size_t before = faces.size();
         if (feed.on) addFeed(feed.url, 0);
         withIcon |= faces.size() > before;
+    }
+    // Notes are not the tile's own content either; Small has no room for one.
+    for (auto const& n : tile.notes) {
+        auto set = g_files.notes.find(n.path);
+        if (!n.on || tile.size == 0 || set == g_files.notes.end()) continue;
+        for (auto const& note : set->second.notes) {
+            faces.push_back(NoteFace(note, tile, chrome));
+            withIcon = true;
+        }
     }
     auto steam = steamApp && (sources & kSourceStats) ? FindSteamInfo(tile.id)
                                                       : nullptr;
@@ -10379,7 +11527,7 @@ FrameworkElement MakeBadge(std::wstring const& value) {
 void SetBadge(std::shared_ptr<TileChrome> const& chrome) {
     auto root = chrome->root.get();
     if (!root || !chrome->live || !chrome->badgeOn ||
-        chrome->id.starts_with(L"rss:")) {
+        IsAppless(chrome->id)) {
         return;
     }
     auto live = FindLive(chrome->id);
@@ -10613,7 +11761,7 @@ void SettleFlips() {
     }
     int liveApps = 0;
     for (auto const& c : g_chromes) {
-        liveApps += c->live && !c->id.starts_with(L"rss:");
+        liveApps += c->live && !IsAppless(c->id);
     }
     // TODO: drop the counts after "oldest", and g_flipCount, once a toast
     // face is confirmed on screen when this line says one is showing.
@@ -11181,13 +12329,17 @@ std::wstring FeedTitle(std::wstring const& url) {
 
 // TILE NAMER
 // Names a tile as it shows everywhere: its custom name, unless `custom` is
-// false, else the app's name or an RSS tile's FeedTitle, else its id.
+// false, else the app's name, an RSS tile's FeedTitle or a gallery tile's
+// folder's name (PathTitle), else its id.
 std::wstring TileName(Tile const& tile, bool custom = true) {
     if (custom && !tile.label.empty()) {
         return tile.label;
     }
     if (tile.id.starts_with(L"rss:")) {
         return FeedTitle(tile.id.substr(4));
+    }
+    if (std::wstring folder = GalleryFolder(tile.id); !folder.empty()) {
+        return PathTitle(folder);
     }
     auto it = g_names.find(tile.id);
     return it != g_names.end() ? it->second : tile.id;
@@ -11253,6 +12405,51 @@ std::wstring IconPath(std::wstring const& uri) {
         return path;
     }
     return uri;
+}
+
+
+// LOCAL PATH NORMALIZER
+// Normalizes typed text into a full local or network path without a trailing
+// backslash, or "" when it names none; touches no disk.
+std::wstring LocalPath(std::wstring const& text) {
+    std::wstring s = Trim(text);
+    if (s.size() >= 2 && s.front() == L'"' && s.back() == L'"') {
+        s = Trim(s.substr(1, s.size() - 2));
+    }
+    // A file URI, as some apps copy a path, becomes the path.
+    s = IconPath(s);
+    wchar_t expanded[4096];
+    DWORD n =
+        ExpandEnvironmentStringsW(s.c_str(), expanded, ARRAYSIZE(expanded));
+    if (s.empty() || !n || n > ARRAYSIZE(expanded) ||
+        PathIsRelativeW(expanded)) {
+        return {};
+    }
+    wchar_t full[4096];
+    DWORD m = GetFullPathNameW(expanded, ARRAYSIZE(full), full, nullptr);
+    if (!m || m >= ARRAYSIZE(full)) {
+        return {};
+    }
+    std::wstring path = full;
+    // A drive's root keeps its backslash.
+    while (path.size() > 3 && path.back() == L'\\') path.pop_back();
+    return path;
+}
+
+
+// REPEAT NOTES DROPPER
+// Drops a tile's notes sources that repeat an earlier one, in any case, as an
+// edit can make them.
+void DropRepeatNotes(Tile& t) {
+    std::vector<TileNote> kept;
+    for (auto const& n : t.notes) {
+        bool repeat = std::any_of(kept.begin(), kept.end(),
+                                  [&](TileNote const& k) {
+            return !_wcsicmp(k.path.c_str(), n.path.c_str());
+        });
+        if (!repeat) kept.push_back(n);
+    }
+    t.notes = std::move(kept);
 }
 
 
@@ -11472,6 +12669,38 @@ std::wstring FeedStatus(std::wstring const& url, int64_t maxAge = 0) {
 }
 
 
+// GALLERY STATUS DESCRIBER
+// Describes what g_files holds now for a gallery tile's pictures, as
+// BuildSourcesMenu shows it.
+std::wstring GalleryStatus(Tile const& tile) {
+    Gallery const* gallery = FindGallery(tile);
+    if (!gallery) return L"not read yet";
+    if (gallery->missing) return L"folder not found";
+    size_t n = gallery->images.size();
+    if (!n) return L"none";
+    if (gallery->found > n) {
+        return std::to_wstring(n) + L" of " + std::to_wstring(gallery->found) +
+               L" pictures";
+    }
+    return n == 1 ? std::wstring(L"1 picture")
+                  : std::to_wstring(n) + L" pictures";
+}
+
+
+// NOTES STATUS DESCRIBER
+// Describes what g_files holds now for the notes source at `path`, as
+// BuildSourcesMenu shows it.
+std::wstring NotesStatus(std::wstring const& path) {
+    auto it = g_files.notes.find(path);
+    if (it == g_files.notes.end()) return L"not read yet";
+    if (it->second.missing) return L"not found";
+    size_t n = it->second.notes.size();
+    return n == 0   ? std::wstring(L"no notes")
+           : n == 1 ? std::wstring(L"1 note")
+                    : std::to_wstring(n) + L" notes";
+}
+
+
 // STEAM STATUS DESCRIBER
 // Describes what g_live holds now for a Steam tile's news (FeedStatus) or
 // Play stats, as BuildSourcesMenu shows it.
@@ -11504,6 +12733,42 @@ void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
             return std::wstring(L"Type the address of an RSS or Atom feed.");
         }
         apply(changed);
+        return std::wstring();
+    };
+    ShowDialog(spec);
+}
+
+
+// PATH DIALOG SHOWER
+// Shows a dialog asking for a gallery's folder or, when `notes`, a Markdown
+// file or folder, with Browse buttons, that hands the full path to `apply`
+// (LocalPath) and refuses blank or relative text.
+void ShowPathDialog(wchar_t const* title, std::wstring const& path,
+                    wchar_t const* action, bool notes,
+                    std::function<void(std::wstring const&)> apply) {
+    auto spec = std::make_shared<DialogSpec>();
+    spec->title = title;
+    spec->placeholder =
+        notes ? L"Markdown file or folder path" : L"Folder path";
+    spec->text = path;
+    spec->action = action;
+    if (notes) {
+        spec->picks = {kPickNote, kPickNoteFolder};
+        spec->hint = L"A folder shows its " + std::to_wstring(kNotesMax) +
+                     L" most recently changed notes.";
+    } else {
+        spec->picks = {kPickFolder};
+        spec->hint =
+            L"Pictures in the folder show, not those in its subfolders.";
+    }
+    spec->submit = [apply, notes](std::wstring const& text) {
+        std::wstring full = LocalPath(text);
+        if (full.empty()) {
+            return std::wstring(
+                notes ? L"Type the full path of a Markdown file or a folder."
+                      : L"Type the full path of a folder.");
+        }
+        apply(full);
         return std::wstring();
     };
     ShowDialog(spec);
@@ -11552,11 +12817,12 @@ void ShowSteamPicker() {
 
 // LIVE SOURCE MENU BUILDER
 // Builds the Live tile sources submenu, disabled while live tile is off: a
-// check per source the tile offers with its status from g_live, a submenu per
-// feed to show, edit or remove it, and Add RSS feed.
+// check per source the tile offers with its status, a submenu per feed or
+// notes source to show, edit or remove it, then Add RSS feed and Add notes.
 xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     std::wstring id = tile.id;
     bool isFeed = id.starts_with(L"rss:");
+    bool gallery = !GalleryFolder(id).empty();
     bool steam = SteamAppId(id) != 0;
     int sources = TileSources(tile);
     xc::MenuFlyoutSubItem sub;
@@ -11571,8 +12837,10 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
         item.Text(text);
         // The accelerator text column is the menu's only right-aligned,
         // secondary-colored text, and needs no accelerator to show.
-        item.KeyboardAcceleratorTextOverride(steam ? SteamStatus(tile, bit)
-                                                   : SourceStatus(tile, bit));
+        item.KeyboardAcceleratorTextOverride(
+            steam     ? SteamStatus(tile, bit)
+            : gallery ? GalleryStatus(tile)
+                      : SourceStatus(tile, bit));
         item.IsChecked(sources & bit);
         item.Click([gi, ti, id, bit](auto&&, auto&&) {
             EditTile(gi, ti, id, [bit](Tile& t) { t.sources = TileSources(t) ^ bit; });
@@ -11582,6 +12850,9 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     if (steam) {
         addSource(L"Steam news", kSourceFeed);
         addSource(L"Play stats", kSourceStats);
+        sub.Items().Append(xc::MenuFlyoutSeparator());
+    } else if (gallery) {
+        addSource(L"Pictures", kSourceFeed);
         sub.Items().Append(xc::MenuFlyoutSeparator());
     } else if (!isFeed) {
         addSource(L"Now playing", kSourceMedia);
@@ -11642,6 +12913,47 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     for (auto const& f : tile.feeds) {
         addFeed(f.url, f.on, false);
     }
+
+    // Adds a notes source's submenu, as addFeed does a feed's.
+    auto addNotes = [&](TileNote const& n) {
+        std::wstring path = n.path;
+        xc::MenuFlyoutSubItem notes;
+        notes.Text(PathTitle(path) + L" (" + NotesStatus(path) + L")");
+        if (n.on) notes.Icon(Glyph(L"\uE73E"));
+        xc::ToggleMenuFlyoutItem show;
+        show.Text(L"Show on tile");
+        show.IsChecked(n.on);
+        show.Click([gi, ti, id, path](auto&&, auto&&) {
+            EditTile(gi, ti, id, [&](Tile& t) {
+                for (auto& x : t.notes) {
+                    if (x.path == path) x.on = !x.on;
+                }
+            });
+        });
+        notes.Items().Append(show);
+        notes.Items().Append(MenuItem(L"Edit notes...", [gi, ti, id, path] {
+            ShowPathDialog(L"Edit notes", path, L"Save", true,
+                           [gi, ti, id, path](std::wstring const& changed) {
+                EditTile(gi, ti, id, [&](Tile& t) {
+                    for (auto& x : t.notes) {
+                        if (x.path == path) x.path = changed;
+                    }
+                    DropRepeatNotes(t);
+                });
+            });
+        }, L"\uE70F"));
+        notes.Items().Append(MenuItem(L"Remove notes", [gi, ti, id, path] {
+            EditTile(gi, ti, id, [&](Tile& t) {
+                std::erase_if(t.notes, [&](TileNote const& x) {
+                    return x.path == path;
+                });
+            });
+        }, L"\uE74D"));
+        sub.Items().Append(notes);
+    };
+    for (auto const& n : tile.notes) {
+        addNotes(n);
+    }
     sub.Items().Append(MenuItem(L"Add RSS feed...", [gi, ti, id] {
         ShowFeedDialog(L"Add RSS feed", L"", L"Add feed",
                        [gi, ti, id](std::wstring const& url) {
@@ -11659,7 +12971,53 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
             });
         });
     }, L"\uE710"));
+    sub.Items().Append(MenuItem(L"Add notes...", [gi, ti, id] {
+        ShowPathDialog(L"Add notes", L"", L"Add notes", true,
+                       [gi, ti, id](std::wstring const& path) {
+            EditTile(gi, ti, id, [&](Tile& t) {
+                // Notes the tile has already are switched on instead.
+                auto it = std::find_if(t.notes.begin(), t.notes.end(),
+                                       [&](TileNote const& n) {
+                    return !_wcsicmp(n.path.c_str(), path.c_str());
+                });
+                if (it != t.notes.end()) {
+                    it->on = true;
+                } else {
+                    t.notes.push_back({path, true});
+                }
+            });
+        });
+    }, L"\uE70B"));
     return sub;
+}
+
+
+// GALLERY ITEM ADDER
+// Adds a gallery tile's Change folder and Order items to its tile menu.
+void AddGalleryItems(xc::MenuFlyout const& menu, int gi, int ti,
+                     Tile const& tile) {
+    std::wstring id = tile.id;
+    menu.Items().Append(MenuItem(L"Change folder...", [gi, ti, id] {
+        ShowPathDialog(L"Change folder", GalleryFolder(id), L"Save", false,
+                       [gi, ti, id](std::wstring const& folder) {
+            EditTile(gi, ti, id, [&](Tile& t) {
+                t.id = std::wstring(kGalleryPrefix) + folder;
+            });
+        });
+    }, L"\uE838"));
+    xc::MenuFlyoutSubItem order;
+    order.Text(L"Order");
+    order.Icon(Glyph(L"\uE8CB"));
+    for (int v = 0; v < (int)std::size(kGalleryOrderNames); v++) {
+        xc::ToggleMenuFlyoutItem item;
+        item.Text(kGalleryOrderNames[v]);
+        item.IsChecked(tile.galleryOrder == v);
+        item.Click([gi, ti, id, v](auto&&, auto&&) {
+            EditTile(gi, ti, id, [v](Tile& t) { t.galleryOrder = v; });
+        });
+        order.Items().Append(item);
+    }
+    menu.Items().Append(order);
 }
 
 
@@ -11754,14 +13112,19 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
     xc::ToolTipService::SetToolTip(t, winrt::box_value(name));
 
     std::wstring id = tile.id;
-    t.Tapped([id, isFeed, flip](auto&&, auto&&) {
+    std::wstring folder = GalleryFolder(id);
+    t.Tapped([id, isFeed, folder, flip](auto&&, auto&&) {
         if (g_unloading) {
             return;
         }
-        // A feed face opens its headline, else a feed tile opens the feed.
+        // A feed face opens its headline, else a gallery tile opens its
+        // folder and a feed tile the feed.
         std::wstring link;
         if (flip && flip->current < (int)flip->links.size()) {
             link = flip->links[flip->current];
+        }
+        if (link.empty()) {
+            link = folder;
         }
         if (link.empty() && !isFeed) {
             Launch(id);
@@ -11812,6 +13175,9 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
         }
         menu.Items().Append(resize);
         menu.Items().Append(BuildCustomizeMenu(gi, ti, *tile));
+        if (!GalleryFolder(id).empty()) {
+            AddGalleryItems(menu, gi, ti, *tile);
+        }
         xc::MenuFlyoutSubItem more;
         more.Items().Append(MenuItem(
             tile->live ? L"Turn live tile off" : L"Turn live tile on",
@@ -12435,7 +13801,7 @@ void RenderTiles() {
             for (auto const& t : g.tiles) {
                 if (t.id.starts_with(L"rss:")) {
                     add(t.id.substr(4));
-                } else {
+                } else if (!IsAppless(t.id)) {
                     auto name = g_names.find(t.id);
                     apps.push_back({t.id, name == g_names.end() ? L"" : name->second});
                     // A Steam game's news, fetched only while it would show.
@@ -12470,6 +13836,7 @@ void RenderTiles() {
         }
         if (!added.empty()) RequestJumpLists(added, false);
     }
+    PublishFileSources();
     // Before the new group zones, whose drops and insert bars depend on it.
     g_shownColumns = CountShownColumns();
     // Each column is its groups, then its new group zone filling the rest.
@@ -12526,7 +13893,8 @@ void RefitColumns() {
 // TILE AREA BUILDER
 // Builds the scrolling tile area, which tracks the pointer for Reveal and whose
 // right-click menu sets the number of group columns, full screen mode, the
-// theme, tile style and background, and adds feed tiles and Steam games.
+// theme, tile style and background, and adds feed, gallery and Steam game
+// tiles.
 UIElement BuildTileArea() {
     xc::ScrollViewer scroll;
     // Before RenderTiles, whose FitStart shows or hides it (EndSlide).
@@ -12578,6 +13946,14 @@ UIElement BuildTileArea() {
                 Commit();
             });
         }));
+        menu.Items().Append(MenuItem(L"Add gallery tile...", [] {
+            ShowPathDialog(L"Add gallery tile", L"", L"Add tile", false,
+                           [](std::wstring const& folder) {
+                AppendTile(FirstGroupTiles(),
+                           NewTile(std::wstring(kGalleryPrefix) + folder, 2));
+                Commit();
+            });
+        }));
         if (!UnpinnedSteamGames().empty()) {
             menu.Items().Append(MenuItem(L"Pin a Steam game...", [] {
                 ShowSteamPicker();
@@ -12608,8 +13984,39 @@ constexpr wchar_t const* kIconTypes[] = {L".png", L".jpg", L".jpeg",
                                          L".gif", L".bmp", L".ico"};
 // Side of the icon in Change icon's preview, a Medium tile's icon.
 constexpr double kPreviewIcon = 40;
-// A FileOpenPicker that answers sooner than this never showed (BrowseForIcon).
+// A picker that answers sooner than this never showed (BrowseForPath).
 constexpr ULONGLONG kPickerShownMs = 500;
+
+// What a Browse of one PickKind offers.
+struct PickSpec {
+    bool folder;
+    std::vector<wchar_t const*> types;  // none for a folder
+    wchar_t const* typesName;
+    wchar_t const* title;  // the Win32 file dialog's
+    wchar_t const* label;  // the Browse button's
+    bool documents;        // starts in Documents, else in Pictures
+};
+
+
+// PICK DESCRIBER
+// Describes what a Browse of PickKind `kind` offers.
+PickSpec DescribePick(int kind) {
+    switch (kind) {
+        case kPickFolder:
+            return {true, {}, L"", L"Choose a picture folder", L"Browse...",
+                    false};
+        case kPickNote:
+            return {false, {std::begin(kNoteTypes), std::end(kNoteTypes)},
+                    L"Markdown notes", L"Choose a note", L"Browse file...",
+                    true};
+        case kPickNoteFolder:
+            return {true, {}, L"", L"Choose a notes folder",
+                    L"Browse folder...", true};
+        default:
+            return {false, {std::begin(kIconTypes), std::end(kIconTypes)},
+                    L"Images", L"Choose an icon", L"Browse...", false};
+    }
+}
 
 
 // DIALOG ERROR SHOWER
@@ -12623,6 +14030,13 @@ void ShowDialogError(std::wstring const& text) {
 }
 
 
+// BROWSE ENABLER
+// Enables or disables the dialog's Browse buttons, as a picker closes or opens.
+void EnableBrowse(bool on) {
+    for (auto const& button : g_dialogBrowse) button.IsEnabled(on);
+}
+
+
 // DIALOG CARD FORGETTER
 // Forgets the parts of the card on screen, before it is replaced or closed.
 void ForgetDialogCard() {
@@ -12632,7 +14046,7 @@ void ForgetDialogCard() {
     g_dialogBox = nullptr;
     g_dialogList = nullptr;
     g_dialogError = nullptr;
-    g_dialogBrowse = nullptr;
+    g_dialogBrowse.clear();
     g_previewIcon = nullptr;
     g_previewImage = nullptr;
     g_previewBitmap = nullptr;
@@ -12792,16 +14206,16 @@ void QueuePreview() {
 }
 
 
-// ICON PICK APPLIER
-// Applies a file `path` that `picker` chose for `spec`, empty when cancelled:
-// into the text box while the dialog shows on a visible Start, else, as Start
-// hid while the picker had the focus, straight to the tile.
-void ApplyIconPick(std::shared_ptr<DialogSpec> const& spec,
-                   std::wstring const& path, wchar_t const* picker) {
+// PICK APPLIER
+// Applies a `path` that `picker` chose for `spec`, empty when cancelled: into
+// the text box while the dialog shows on a visible Start, else, as Start hid
+// while the picker had the focus, straight to the spec's submit.
+void ApplyPick(std::shared_ptr<DialogSpec> const& spec,
+               std::wstring const& path, wchar_t const* picker) {
     spec->picking = false;
     bool showing = g_dialogSpec == spec && g_dialogBox;
-    if (showing && g_dialogBrowse) {
-        g_dialogBrowse.IsEnabled(true);
+    if (showing) {
+        EnableBrowse(true);
     }
     wchar_t const* cloak = ReadCloak();
     bool visible =
@@ -12821,7 +14235,7 @@ void ApplyIconPick(std::shared_ptr<DialogSpec> const& spec,
         return;
     }
     std::wstring error = spec->submit(path);
-    Log(L"[dialog] applied the picked icon straight to the tile%s%s",
+    Log(L"[dialog] applied the pick straight away%s%s",
         error.empty() ? L"" : L", refused: ", error.c_str());
     if (!error.empty()) {
         if (showing) {
@@ -12837,17 +14251,18 @@ void ApplyIconPick(std::shared_ptr<DialogSpec> const& spec,
 
 
 // FILE DIALOG BROWSER
-// Browses for an icon for `spec` with the Win32 file dialog, owned by Start's
-// window, on a thread of its own so Start's UI thread never waits on it.
-void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec) {
+// Browses for PickKind `kind` for `spec` with the Win32 file dialog, owned by
+// Start's window, on a thread of its own so Start's UI thread never waits.
+void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec, int kind) {
     auto dispatcher = g_dispatcher;
     if (spec->closed || !dispatcher) {
         spec->picking = false;
         return;
     }
     HWND owner = FindStartWindow();
+    PickSpec pick = DescribePick(kind);
     Log(L"[dialog] opening the file dialog, owner %p", owner);
-    std::thread([spec, owner, dispatcher]() mutable {
+    std::thread([spec, owner, pick, dispatcher]() mutable {
         // An exception escaping a std::thread would end Start.
         try {
             HRESULT init = CoInitializeEx(
@@ -12870,22 +14285,28 @@ void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec) {
                                       IID_PPV_ARGS(dialog.put()));
                 if (SUCCEEDED(hr)) {
                     std::wstring pattern;
-                    for (auto type : kIconTypes) {
+                    for (auto type : pick.types) {
                         pattern += (pattern.empty() ? L"*" : L";*") +
                                    std::wstring(type);
                     }
-                    COMDLG_FILTERSPEC types[] = {{L"Images", pattern.c_str()}};
-                    dialog->SetFileTypes(1, types);
-                    dialog->SetTitle(L"Choose an icon");
+                    COMDLG_FILTERSPEC types[] = {
+                        {pick.typesName, pattern.c_str()}};
+                    if (!pick.types.empty()) {
+                        dialog->SetFileTypes(1, types);
+                    }
+                    dialog->SetTitle(pick.title);
                     DWORD options = 0;
                     dialog->GetOptions(&options);
-                    dialog->SetOptions(options | FOS_FORCEFILESYSTEM |
-                                       FOS_FILEMUSTEXIST);
-                    winrt::com_ptr<IShellItem> pictures;
+                    dialog->SetOptions(
+                        options | FOS_FORCEFILESYSTEM |
+                        (pick.folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
+                    winrt::com_ptr<IShellItem> start;
                     if (SUCCEEDED(SHGetKnownFolderItem(
-                            FOLDERID_Pictures, KF_FLAG_DEFAULT, nullptr,
-                            IID_PPV_ARGS(pictures.put())))) {
-                        dialog->SetDefaultFolder(pictures.get());
+                            pick.documents ? FOLDERID_Documents
+                                           : FOLDERID_Pictures,
+                            KF_FLAG_DEFAULT, nullptr,
+                            IID_PPV_ARGS(start.put())))) {
+                        dialog->SetDefaultFolder(start.get());
                     }
                     hr = dialog->Show(owner);
                     winrt::com_ptr<IShellItem> item;
@@ -12906,7 +14327,7 @@ void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec) {
             disp.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
                                 [spec, path] {
                 if (!g_unloading) {
-                    ApplyIconPick(spec, path, L"file dialog");
+                    ApplyPick(spec, path, L"file dialog");
                 }
             });
         } catch (...) {
@@ -12918,29 +14339,57 @@ void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec) {
 }
 
 
-// THE ICON BROWSER
-// Browses for an image file for `spec`'s tile without blocking Start's UI
-// thread: with Windows' FileOpenPicker, else the Win32 file dialog when the
+// PATH BROWSER
+// Browses for PickKind `kind` for `spec` without blocking Start's UI thread:
+// with Windows' file or folder picker, else the Win32 file dialog when the
 // picker fails or answers too soon to have shown (BrowseWithFileDialog).
-void BrowseForIcon(std::shared_ptr<DialogSpec> const& spec) {
+void BrowseForPath(std::shared_ptr<DialogSpec> const& spec, int kind) {
     if (!spec || spec->picking || spec->closed || g_unloading || !g_dispatcher) {
         return;
     }
     spec->picking = true;
-    if (g_dialogBrowse) {
-        g_dialogBrowse.IsEnabled(false);
-    }
+    EnableBrowse(false);
     namespace wp = winrt::Windows::Storage::Pickers;
     ULONGLONG started = GetTickCount64();
     auto dispatcher = g_dispatcher;
-    try {
-        wp::FileOpenPicker picker;
-        picker.ViewMode(wp::PickerViewMode::Thumbnail);
-        picker.SuggestedStartLocation(wp::PickerLocationId::PicturesLibrary);
-        for (auto type : kIconTypes) {
-            picker.FileTypeFilter().Append(type);
+    PickSpec pick = DescribePick(kind);
+    // Takes either picker's answer, a StorageFile or a StorageFolder.
+    auto answered = [spec, kind, started, dispatcher](auto const& op,
+                                                      wf::AsyncStatus status) {
+        // Raised on a thread pool thread, where nothing may escape.
+        try {
+            std::wstring path;
+            int32_t error = 0;
+            if (status == wf::AsyncStatus::Completed) {
+                if (auto item = op.GetResults()) path = item.Path();
+            } else if (status == wf::AsyncStatus::Error) {
+                error = op.ErrorCode().value;
+            }
+            ULONGLONG ms = GetTickCount64() - started;
+            if (g_unloading) {
+                return;
+            }
+            dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
+                                [spec, kind, path, error, ms] {
+                if (g_unloading) {
+                    return;
+                }
+                if (error || (path.empty() && ms < kPickerShownMs)) {
+                    Log(L"[dialog] file picker answered in %llums, error "
+                        L"%08X; trying the file dialog", ms, error);
+                    BrowseWithFileDialog(spec, kind);
+                    return;
+                }
+                ApplyPick(spec, path, L"file picker");
+            });
+        } catch (...) {
+            if (!g_unloading) {
+                Log(L"[dialog] file picker answer threw");
+            }
         }
-        // Desktop callers must name an owner window; CoreWindow apps need not.
+    };
+    // Desktop callers must name an owner window; CoreWindow apps need not.
+    auto own = [](auto const& picker) {
         winrt::com_ptr<IInitializeWithWindow> init;
         HRESULT hr = winrt::get_unknown(picker)->QueryInterface(
             IID_PPV_ARGS(init.put()));
@@ -12948,46 +14397,32 @@ void BrowseForIcon(std::shared_ptr<DialogSpec> const& spec) {
             hr = init->Initialize(FindStartWindow());
         }
         Log(L"[dialog] opening the file picker, owner window %08X", hr);
-        picker.PickSingleFileAsync().Completed(
-            [spec, started, dispatcher](
-                wf::IAsyncOperation<winrt::Windows::Storage::StorageFile> const& op,
-                wf::AsyncStatus status) {
-            // Raised on a thread pool thread, where nothing may escape.
-            try {
-                std::wstring path;
-                int32_t error = 0;
-                if (status == wf::AsyncStatus::Completed) {
-                    if (auto file = op.GetResults()) path = file.Path();
-                } else if (status == wf::AsyncStatus::Error) {
-                    error = op.ErrorCode().value;
-                }
-                ULONGLONG ms = GetTickCount64() - started;
-                if (g_unloading) {
-                    return;
-                }
-                dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
-                                    [spec, path, error, ms] {
-                    if (g_unloading) {
-                        return;
-                    }
-                    if (error || (path.empty() && ms < kPickerShownMs)) {
-                        Log(L"[dialog] file picker answered in %llums, error "
-                            L"%08X; trying the file dialog", ms, error);
-                        BrowseWithFileDialog(spec);
-                        return;
-                    }
-                    ApplyIconPick(spec, path, L"file picker");
-                });
-            } catch (...) {
-                if (!g_unloading) {
-                    Log(L"[dialog] file picker answer threw");
-                }
+    };
+    auto location = pick.documents ? wp::PickerLocationId::DocumentsLibrary
+                                    : wp::PickerLocationId::PicturesLibrary;
+    try {
+        if (pick.folder) {
+            wp::FolderPicker picker;
+            picker.SuggestedStartLocation(location);
+            // A folder picker with no type filter throws on opening.
+            picker.FileTypeFilter().Append(L"*");
+            own(picker);
+            picker.PickSingleFolderAsync().Completed(answered);
+        } else {
+            wp::FileOpenPicker picker;
+            picker.ViewMode(kind == kPickIcon ? wp::PickerViewMode::Thumbnail
+                                              : wp::PickerViewMode::List);
+            picker.SuggestedStartLocation(location);
+            for (auto type : pick.types) {
+                picker.FileTypeFilter().Append(type);
             }
-        });
+            own(picker);
+            picker.PickSingleFileAsync().Completed(answered);
+        }
     } catch (winrt::hresult_error const& e) {
         Log(L"[dialog] file picker failed: %08X %s; trying the file dialog",
             e.code().value, e.message().c_str());
-        BrowseWithFileDialog(spec);
+        BrowseWithFileDialog(spec, kind);
     }
 }
 
@@ -13077,12 +14512,13 @@ xc::Grid BuildIconPicker(DialogSpec const& spec) {
     xc::StackPanel side;
     side.VerticalAlignment(VerticalAlignment::Center);
     side.Margin(ThicknessHelper::FromLengths(16, 0, 0, 0));
-    g_dialogBrowse = DialogButton(L"Browse...", false, [] {
+    auto browse = DialogButton(L"Browse...", false, [] {
         auto spec = g_dialogSpec;
-        BrowseForIcon(spec);
+        BrowseForPath(spec, kPickIcon);
     });
-    g_dialogBrowse.IsEnabled(!spec.picking);
-    side.Children().Append(g_dialogBrowse);
+    browse.IsEnabled(!spec.picking);
+    g_dialogBrowse.push_back(browse);
+    side.Children().Append(browse);
     xc::TextBlock hint;
     hint.Text(L"PNG, JPG, GIF, BMP or ICO. Leave the box blank for the app's "
               L"own icon.");
@@ -13155,10 +14591,42 @@ xc::ListView BuildChoiceList() {
 }
 
 
+// BROWSE ROW BUILDER
+// Builds the row of Browse buttons under the text box for `spec`'s picks,
+// with its hint under them.
+xc::StackPanel BuildBrowseRow(DialogSpec const& spec) {
+    xc::StackPanel stack;
+    stack.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
+    xc::StackPanel row;
+    row.Orientation(xc::Orientation::Horizontal);
+    for (int kind : spec.picks) {
+        auto button = DialogButton(DescribePick(kind).label, false, [kind] {
+            auto spec = g_dialogSpec;
+            BrowseForPath(spec, kind);
+        });
+        button.IsEnabled(!spec.picking);
+        button.Margin(ThicknessHelper::FromLengths(0, 0, 8, 0));
+        g_dialogBrowse.push_back(button);
+        row.Children().Append(button);
+    }
+    stack.Children().Append(row);
+    if (!spec.hint.empty()) {
+        xc::TextBlock hint;
+        hint.Text(spec.hint);
+        hint.FontSize(12);
+        hint.Opacity(0.7);
+        hint.TextWrapping(TextWrapping::Wrap);
+        hint.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
+        stack.Children().Append(hint);
+    }
+    return stack;
+}
+
+
 // DIALOG CARD BUILDER
 // Builds the card for `spec`: its title, Change icon's preview and Browse,
-// the text box, any pick list, an error line, then Reset, the primary button
-// and Cancel.
+// the text box, any Browse row or pick list, an error line, then Reset, the
+// primary button and Cancel.
 xc::Border BuildDialogCard(DialogSpec const& spec) {
     bool fluent = g_layout.tileStyle.value == kFluent;
     xc::Border card;
@@ -13226,6 +14694,9 @@ xc::Border BuildDialogCard(DialogSpec const& spec) {
     });
     g_dialogBox = box;
     stack.Children().Append(box);
+    if (!spec.picks.empty()) {
+        stack.Children().Append(BuildBrowseRow(spec));
+    }
     if (!spec.choices.empty()) {
         stack.Children().Append(BuildChoiceList());
     }
@@ -15630,6 +17101,7 @@ void Inject() {
         ApplyPendingSections();
         ApplyPendingLive();
         ApplyPendingJump();
+        ApplyPendingFiles();
         auto frame = FindFrameRoot();
         if (!frame) {
             return;
@@ -15788,6 +17260,7 @@ void Inject() {
                     // The fallback for app changes no watcher reported.
                     RequestAppsRefresh(kAskOpen);
                     PrefetchJumpLists();
+                    RequestFilesRead();
                     PrefetchTaskbarStates();
                     SettleFlips();
                     // Before the refit, which fits columns beside a new panel.
@@ -15920,6 +17393,7 @@ void Remove() {
     g_bigIcons.clear();
     g_bigIconsAsked.clear();
     g_bigIconQueue.clear();
+    g_galleryBitmaps.clear();
     ForgetGlass(true);
     g_plateBrush = nullptr;
     for (auto& theme : g_shadows) theme[0] = theme[1] = nullptr;
@@ -16656,9 +18130,10 @@ void RunWorker() {
 
 // THE MOD INITIALIZER
 // Initializes the mod: in SearchHost starts RunSearchThread only, in Start
-// pins its DLL, loads the settings, then starts the worker (RunWorker), the button thread (RunButtonThread), the jump thread
-// (RunJumpThread), the media session watcher (WatchMedia) and the taskbar
-// thread (RunTaskbarThread).
+// pins its DLL, loads the settings, then starts the worker (RunWorker), the
+// button thread (RunButtonThread), the jump thread (RunJumpThread), the media
+// session watcher (WatchMedia), the taskbar thread (RunTaskbarThread) and the
+// files thread (RunFilesThread).
 BOOL Wh_ModInit() {
     // A pinned DLL that Windhawk loads again keeps its globals from the unload.
     g_unloading = false;
@@ -16706,19 +18181,23 @@ BOOL Wh_ModInit() {
     if (!g_taskbarWake) {
         g_taskbarWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     }
+    if (!g_filesWake) {
+        g_filesWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
     g_worker = std::thread(RunWorker);
     g_buttonThread = std::thread(RunButtonThread);
     g_jumpThread = std::thread(RunJumpThread);
     g_mediaThread = std::thread(WatchMedia);
     g_taskbarThread = std::thread(RunTaskbarThread);
+    g_filesThread = std::thread(RunFilesThread);
     return TRUE;
 }
 
 
 // THE MOD UNINITIALIZER
 // Uninitializes the mod: in SearchHost stops RunSearchThread, in Start stops
-// the worker, the button, jump and taskbar threads and the media session
-// watcher, and restores Start.
+// the worker, the button, jump, taskbar and files threads and the media
+// session watcher, and restores Start.
 void Wh_ModUninit() {
     Log(L"[uninit] %s", WH_MOD_VERSION);
     g_unloading = true;
@@ -16740,6 +18219,9 @@ void Wh_ModUninit() {
     if (g_taskbarWake) {
         SetEvent(g_taskbarWake);
     }
+    if (g_filesWake) {
+        SetEvent(g_filesWake);
+    }
     if (g_worker.joinable()) {
         g_worker.join();
     }
@@ -16755,6 +18237,9 @@ void Wh_ModUninit() {
     // Waits out a pin or unpin already in Explorer's hands.
     if (g_taskbarThread.joinable()) {
         g_taskbarThread.join();
+    }
+    if (g_filesThread.joinable()) {
+        g_filesThread.join();
     }
     HWND wnd = FindStartWindow();
     DWORD tid = wnd ? GetWindowThreadProcessId(wnd, nullptr) : 0;
