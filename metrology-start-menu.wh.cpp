@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.13
+// @version         0.10.14
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -1860,6 +1860,26 @@ void LogPinnableItem(std::wstring const& id, IShellItem* item) {
 }
 
 
+// STA RUNNER
+// Runs `fn` on a short-lived single-threaded apartment and waits for it, for
+// shell calls that fail on the taskbar thread's multithreaded one.
+void RunOnSta(std::function<void()> const& fn) {
+    std::thread sta([&fn] {
+        HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        // An exception escaping a std::thread would end Start.
+        try {
+            fn();
+        } catch (...) {
+            Log(L"[taskbar] STA call failed: unknown exception");
+        }
+        if (SUCCEEDED(init)) {
+            CoUninitialize();
+        }
+    });
+    sta.join();
+}
+
+
 // TASKBAR TASK RUNNER
 // Runs one task on the taskbar thread: reads whether an app can be pinned and
 // is, or pins or unpins it, falling back on the shell's verb for an unpin
@@ -1870,26 +1890,39 @@ void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
     // The surface takes only a packaged app's Family!App id, so a desktop app
     // goes to the helper the surface calls, on the same AppsFolder item.
     bool desktop = task.id.find(L'!') == std::wstring::npos;
-    winrt::com_ptr<IShellItem> item;
-    HRESULT itemHr = S_OK;
+    bool pin = task.op == kTaskbarPin;
+    bool can = false, pinned = false;
+    HRESULT canHr = S_OK, pinnedHr = S_OK, hr = S_OK;
     if (desktop) {
-        itemHr = ResolvePinHelper()
-                     ? SHCreateItemInKnownFolder(FOLDERID_AppsFolder,
-                                                 KF_FLAG_DONT_VERIFY, task.id.c_str(),
-                                                 IID_PPV_ARGS(item.put()))
-                     : E_NOTIMPL;
+        if (!ResolvePinHelper()) {
+            canHr = pinnedHr = hr = E_NOTIMPL;
+        } else {
+            // Inside Start, AppsFolder answers E_NOINTERFACE to an MTA caller.
+            RunOnSta([&] {
+                winrt::com_ptr<IShellItem> item;
+                HRESULT itemHr = SHCreateItemInKnownFolder(
+                    FOLDERID_AppsFolder, KF_FLAG_DONT_VERIFY, task.id.c_str(),
+                    IID_PPV_ARGS(item.put()));
+                if (FAILED(itemHr)) {
+                    Log(L"[taskbar] %s: no shell item: 0x%08X", task.id.c_str(),
+                        (unsigned)itemHr);
+                    canHr = pinnedHr = hr = itemHr;
+                } else if (task.op == kTaskbarRead) {
+                    canHr = g_canPinToTaskbar(item.get(), &can);
+                    pinnedHr = g_isPinnedToTaskbar(item.get(), &pinned);
+                } else {
+                    LogPinnableItem(task.id, item.get());
+                    hr = g_setTaskbarPin(item.get(), pin, kPinCallerSurface, false);
+                }
+            });
+        }
     }
     if (task.op == kTaskbarRead) {
-        bool can = false, pinned = false;
-        HRESULT canHr = itemHr, pinnedHr = itemHr;
         if (!desktop) {
             boolean c = 0, p = 0;
             canHr = surface->CanPinTile(h, nullptr, &c);
             pinnedHr = surface->IsTilePinned(h, nullptr, &p);
             can = c, pinned = p;
-        } else if (SUCCEEDED(itemHr)) {
-            canHr = g_canPinToTaskbar(item.get(), &can);
-            pinnedHr = g_isPinnedToTaskbar(item.get(), &pinned);
         }
         TaskbarState state{SUCCEEDED(canHr) ? (int)can : -1,
                            SUCCEEDED(pinnedHr) ? (int)pinned : -1};
@@ -1900,15 +1933,9 @@ void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
         g_taskbarStates[task.id] = state;
         return;
     }
-    bool pin = task.op == kTaskbarPin;
-    if (desktop && SUCCEEDED(itemHr)) {
-        LogPinnableItem(task.id, item.get());
+    if (!desktop) {
+        hr = pin ? surface->PinTile(h, nullptr) : surface->UnpinTile(h, nullptr);
     }
-    HRESULT hr = desktop ? (FAILED(itemHr) ? itemHr
-                                           : g_setTaskbarPin(item.get(), pin,
-                                                             kPinCallerSurface, false))
-                 : pin   ? surface->PinTile(h, nullptr)
-                         : surface->UnpinTile(h, nullptr);
     Log(L"[taskbar] %s %s by the pin %s: 0x%08X", pin ? L"pin" : L"unpin",
         task.id.c_str(), desktop ? L"helper" : L"surface", (unsigned)hr);
     if (SUCCEEDED(hr)) {
