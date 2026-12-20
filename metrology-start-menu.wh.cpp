@@ -2,12 +2,12 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.8.1
+// @version         0.10.17
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
 // @architecture    x86-64
-// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lshell32 -luuid -lgdi32 -lpowrprof -luser32 -lshlwapi -lwinhttp -ldwmapi
+// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lshell32 -luuid -lgdi32 -lpowrprof -luser32 -lshlwapi -lwinhttp -ldwmapi -lsecur32 -lnetapi32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -20,10 +20,23 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - The All apps list is shown or hidden with the hamburger button at the top
   left of Start. When it is hidden, Start narrows and the tiles take its
   place.
+- Start follows Windows' own Start settings (Settings > Personalization >
+  Start), live: the folders next to the power button become rail buttons,
+  the account button shows the account picture and name unless they are
+  hidden there, the All apps list follows its option there both ways, and
+  Show recently added apps and Show most used apps add those sections at
+  the top of the list, as in Windows 10. Start policies are ignored.
 - Tile sizes, live tiles, group columns and RSS tiles are changed from the
   right-click menus in Start.
-- Group columns, the refresh, poll and flip intervals, recent toasts and the
-  entrance animation are also on this mod's Settings tab.
+- Group columns, the refresh, poll and flip intervals and recent toasts are
+  also on this mod's Settings tab.
+- Start opens at the Start button by default, as in Windows 10. The Settings
+  tab can leave it where Windows 11 puts its own Start, or fix it to a side
+  or corner of the screen, with padding from the edges.
+- Drag Start's top or side edge to resize it, as in Windows 10. The height
+  is free; the width stops at whole group columns.
+- Full screen mode, on the Settings tab or in the tile area's right-click
+  menu, covers the screen above the taskbar, as in Windows 10.
 */
 // ==/WindhawkModReadme==
 
@@ -31,7 +44,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 /*
 - columnCount: 2
   $name: Group columns
-  $description: Number of group columns in the tile area, 1 to 6. Start shows only as many as fit on the screen it opens on, and groups in the columns left out go to the end of the last one shown. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start. Default is 2.
+  $description: Number of group columns in the tile area, 1 to 6. Start shows only as many as fit on the screen it opens on, and groups in the columns left out go to the end of the last one shown. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start, which stays in step with the All apps option in Windows' own Start settings. Default is 2.
   #! $min: 1
   #! $max: 6
 - feedRefreshMinutes: 15
@@ -54,6 +67,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
   #! $min: 1
   #! $max: 20
+- recentFileNames: "off"
+  $name: File names on Recent files tiles
+  $description: Shows each file's name over its thumbnail on a live tile's Recent files faces. Default is Off.
+  $options:
+    - "off": "Off"
+    - "on": "On"
 - mediumTilesAcross: "3"
   $name: Tiles per group
   $description: How many Medium tiles fit across a group. Changing it keeps every tile, flowing them in reading order into the wider or narrower groups. Default is 3 Medium tiles.
@@ -80,12 +99,6 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: Space below each group in a group column, above the next group's name. Default is 24.
   #! $min: 8
   #! $max: 96
-- entrance: "on"
-  $name: Entrance animation
-  $description: Group columns rise and fade in when Start opens. Default is On.
-  $options:
-    - "on": "On"
-    - "off": "Off"
 - theme: automatic
   $name: Theme
   $description: Light or dark. Automatic follows Windows' app mode. A choice made in the tile area menu holds until this value next changes. Default is Automatic.
@@ -106,6 +119,48 @@ tile sizes, drag and drop, live tiles and RSS tiles.
     - acrylic: Acrylic
     - mica: Mica
     - flat: Flat color
+- startPosition: startButton
+  $name: Start position
+  $description: Where Start opens on the screen whose taskbar opened it. Start button puts Start's left edge at the Start button, wherever the taskbar alignment puts it, as Windows 10 did. Windows default leaves Start where Windows 11 puts its own. Fixed position uses the two settings below. Default is Start button.
+  $options:
+    - startButton: Start button
+    - windows: Windows default
+    - fixed: Fixed position
+- horizontalPosition: left
+  $name: Fixed position across
+  $description: Where Start sits across the screen when Start position is Fixed position. Default is Left.
+  $options:
+    - left: Left
+    - center: Center
+    - right: Right
+- verticalPosition: bottom
+  $name: Fixed position up and down
+  $description: Where Start sits up and down the screen when Start position is Fixed position. Default is Bottom.
+  $options:
+    - bottom: Bottom
+    - middle: Middle
+    - top: Top
+- edgePadding: 0
+  $name: Edge padding (px)
+  $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
+  #! $min: 0
+  #! $max: 200
+- fullScreen: "off"
+  $name: Full screen
+  $description: Start covers the screen above the taskbar, as Windows 10 did with Use Start full screen. The All apps list then opens from the rail in place of the tiles. Default is Off.
+  $options:
+    - "off": "Off"
+    - "on": "On"
+- fullScreenTileScale: 125
+  $name: Full screen tile scale (%)
+  $description: How much larger tiles and the gaps between them are in full screen mode. Icons and names keep their size. Default is 125.
+  #! $min: 100
+  #! $max: 200
+- fullScreenAppColumns: 3
+  $name: Full screen All apps columns
+  $description: Columns of apps in full screen mode's All apps view, as many as fit on the screen. Each letter still starts a new row. Default is 3.
+  #! $min: 1
+  #! $max: 6
 */
 // ==/WindhawkModSettings==
 
@@ -120,11 +175,17 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <appmodel.h>
 #include <dwmapi.h>
 #include <powrprof.h>
+#include <roapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
 #include <shobjidl.h>
+#include <uiautomation.h>
 #include <winhttp.h>
+#include <lm.h>
+#include <sddl.h>
+#define SECURITY_WIN32
+#include <security.h>
 
 #include <algorithm>
 #include <array>
@@ -135,6 +196,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <cstdarg>
 #include <deque>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -168,14 +230,18 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <winrt/Windows.UI.Input.h>
 #include <winrt/Windows.UI.Text.h>
 #include <winrt/Windows.UI.ViewManagement.h>
+#include <winrt/Windows.UI.Xaml.Automation.Peers.h>
+#include <winrt/Windows.UI.Xaml.Automation.Provider.h>
 #include <winrt/Windows.UI.Xaml.Controls.Primitives.h>
 #include <winrt/Windows.UI.Xaml.Controls.h>
+#include <winrt/Windows.UI.Xaml.Data.h>
 #include <winrt/Windows.UI.Composition.h>
 #include <winrt/Windows.UI.Xaml.Hosting.h>
 #include <winrt/Windows.UI.Xaml.Input.h>
 #include <winrt/Windows.UI.Xaml.Media.Animation.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.Xaml.Shapes.h>
 #include <winrt/Windows.UI.Xaml.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/base.h>
@@ -205,13 +271,19 @@ constexpr wchar_t kRootName[] = L"Win10StartTilesRoot";
 constexpr wchar_t kIconFont[] = L"Segoe Fluent Icons,Segoe MDL2 Assets";
 constexpr double kRailWidth = 48;
 constexpr double kListWidth = 280;
+// Start's height until its top or bottom edge is dragged (Layout::height),
+// and the least it can be dragged to, which still holds every rail button.
 constexpr double kStartHeight = 680;
+constexpr double kMinStartHeight = 400;
+// The thickness of the resize grips along Start's free edges (THE GRIP
+// BUILDER); corners take twice it.
+constexpr double kGripSize = 6;
 // The most group columns the layout can ask for (columnCount).
 constexpr int kMaxColumns = 6;
 // The tile area's inset left of its first group column.
 constexpr double kTileAreaInset = 24;
-// Kept clear between Start and each side of the work area when fitting
-// group columns (CountShownColumns).
+// Kept clear between Start and each side of the work area by Windows' own
+// placement (SideRoom), and at least by Fluent tiles (EdgePadding).
 constexpr double kScreenMargin = 12;
 // The side of every app icon bitmap enumerated; an icon drawn larger is
 // fetched again at a bigger size (AppImage).
@@ -285,6 +357,7 @@ struct Group {
 enum ThemeChoice { kAutomatic, kLight, kDark };
 enum TileStyle { kMetro, kFluent };
 enum Backdrop { kAcrylic, kMica, kFlat };
+enum FullScreen { kWindowed, kFullScreen };
 
 // An appearance value in effect, set by a tile area menu choice or by its
 // Windhawk setting, and the setting value last seen, -1 for never; see
@@ -298,9 +371,16 @@ struct Layout {
     int columns = 2;
     int columnsSetting = 0;  // columnCount last seen; see ReconcileColumns
     bool allApps = true;     // All apps list shown; see ShowAllApps
+    // Windows' ShowAllAppsSection last seen, -1 for never; see ReconcileAllApps.
+    int allAppsSeen = -1;
+    // Not saved: set when layout.json has allApps but no allAppsWindows, a
+    // hamburger choice made before the mod followed Windows' option.
+    bool allAppsChosen = false;
+    double height = 0;       // DIPs dragged to, 0 for kStartHeight; see FitHeight
     Choice theme;
     Choice tileStyle;
     Choice background;
+    Choice fullScreen;
     std::vector<Group> groups;
 };
 
@@ -312,16 +392,28 @@ struct Settings {
     std::atomic<int> pollSec;
     std::atomic<int> flipSec;
     std::atomic<int> toasts;
-    std::atomic<bool> entrance;
+    std::atomic<bool> recentNames;
     std::atomic<int> theme;
     std::atomic<int> tileStyle;
     std::atomic<int> background;
+    std::atomic<int> fullScreen;
+    std::atomic<int> fullScreenScale; // percent
+    std::atomic<int> fullAppColumns;
     std::atomic<int> groupCells;
     std::atomic<int> tileSize;
     std::atomic<int> tileGap;
     std::atomic<int> columnGap;
     std::atomic<int> groupGap;
+    std::atomic<int> position;    // a StartPosition
+    std::atomic<int> across;      // a FixedAcross
+    std::atomic<int> upDown;      // a FixedUpDown
+    std::atomic<int> edgePadding; // DIPs
 };
+
+// Values of the Start position settings (ApplyPlacement).
+enum StartPosition { kPosStartButton, kPosWindows, kPosFixed };
+enum FixedAcross { kAcrossLeft, kAcrossCenter, kAcrossRight };
+enum FixedUpDown { kUpDownBottom, kUpDownMiddle, kUpDownTop };
 
 // One appearance choice: its Windhawk setting, also its layout.json key; the
 // names of its values in both, default first; their menu labels; and where
@@ -342,7 +434,12 @@ const ChoiceSpec kChoices[] = {
     {L"background", L"Background", {L"acrylic", L"mica", L"flat"},
      {L"Acrylic", L"Mica", L"Flat color"}, &Layout::background,
      &Settings::background},
+    {L"fullScreen", L"Full screen", {L"off", L"on", nullptr},
+     {L"Off", L"On", nullptr}, &Layout::fullScreen, &Settings::fullScreen},
 };
+// The kChoices entry set only by its Windhawk setting, which the tile area
+// menu leaves out.
+constexpr int kFullScreenChoice = 3;
 
 // The tile grid's sizes in px, defaulting to Windows 10's: a 48px Small tile
 // on a 52px cell, 6 cells a group.
@@ -354,6 +451,7 @@ struct TileGrid {
     double groupWidth = 312;
     double columnGap = 32;  // right of each group column
     double groupGap = 24;   // the gap strip below each group
+    double zoom = 1;        // full screen's scale, not on icons or text
     bool operator==(TileGrid const&) const = default;
 };
 
@@ -396,6 +494,9 @@ Layout g_layout;
 // Set once g_layout holds a loaded or seeded layout, so saving cannot
 // overwrite layout.json with the empty one Inject starts from.
 bool g_layoutLoaded = false;
+// Windows' ShowAllAppsSection as ApplyPendingStart last applied it, -1 before
+// the first read (ReconcileAllApps).
+int g_allAppsWindows = -1;
 DragState g_drag;
 std::vector<AppEntry> g_apps;
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_icons;
@@ -418,6 +519,11 @@ bool g_dark = true;
 // Tint drawn over the composition backdrop (BuildBackdrop); null when the
 // composition backdrop failed and the root fell back to XAML acrylic.
 xc::Grid g_tintLayer{nullptr};
+// Fluent's 1px stroke around the frame, styled by RoundFrame.
+xc::Border g_frameStroke{nullptr};
+// An invisible tab stop that takes focus off a group name (ParkFocus), and is
+// the first one Start focuses when a click re-activates it.
+xc::ContentControl g_focusSink{nullptr};
 // The composition backdrop under g_tintLayer: its XAML host, its sprite, and
 // the Backdrop the sprite was last asked to show, -1 before the first, and
 // shows, which differs when Mica fell back to acrylic or Transparency effects,
@@ -437,12 +543,31 @@ winrt::event_token g_effectsToken{};
 winrt::event_token g_activatedToken{};
 winrt::event_token g_windowSizeToken{};
 xc::Grid g_root{nullptr};
+// Start's height on screen: the layout's, clamped to the monitor (FitHeight).
+double g_height = kStartHeight;
+// Full screen's width on screen, the work area's (FitHeight), 0 until read.
+double g_fullWidth = 0;
+// Full screen mode as the UI shows it (ApplyScreenMode), and whether it shows
+// its All apps view, the list in place of the tiles, rather than the tiles.
+bool g_fullShown = false;
+bool g_fullApps = false;
 // The search box and list together, collapsed when the list is hidden.
 FrameworkElement g_appColumn{nullptr};
 // Clip of the Canvas holding g_appColumn, trimmed to the list's grid column
 // as the list slides (SetListWidth).
 xm::RectangleGeometry g_appClip{nullptr};
 xc::Button g_hamburger{nullptr};
+// The rail, which RebuildRail swaps for a new one when the Start settings
+// change.
+UIElement g_rail{nullptr};
+// The Pinned tiles and All apps rail buttons under the hamburger button,
+// shown only in full screen mode.
+xc::StackPanel g_railViews{nullptr};
+// The tile area's ScrollViewer, hidden behind full screen's All apps view.
+xc::ScrollViewer g_tileScroll{nullptr};
+// The rail button that shows or hides the mobile device panel
+// (UpdateCompanionButton).
+xc::Button g_companionButton{nullptr};
 xc::StackPanel g_appList{nullptr};
 xc::ScrollViewer g_appScroll{nullptr};
 xc::Grid g_jumpOverlay{nullptr};
@@ -495,15 +620,35 @@ void RedrawTiles();
 void RefitColumns();
 void RenderAppList();
 void FitStart();
-void ShowAllApps(bool show);
+void ShowAllApps(bool show, bool slide = true);
+void WriteAllAppsSetting(bool show);
 void UpdateBadges();
 HWND FindStartWindow();
+void RunFromWindowThread(HWND hwnd, void (*proc)());
 std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
 void ChooseAppearance(int choice, int value);
 bool SyncGrid();
+double FullScreenPadding();
 void ShowDialog(std::shared_ptr<DialogSpec> const& spec);
 void DimReveal(bool animate);
+void ApplyPlacement();
+void RequestButtonRead();
+double SideRoom();
+void UpdateGrips();
+void ShowFullView(bool apps);
+wf::Size FullScreenSize();
+void PlaceCompanion();
+double CompanionRoom();
+void ToggleCompanion();
+void UpdateCompanionButton();
+
+
+// FULL SCREEN CHECKER
+// Checks whether the layout asks for full screen mode.
+bool IsFullScreen() {
+    return g_layout.fullScreen.value == kFullScreen;
+}
 
 
 
@@ -641,6 +786,24 @@ void AppendTile(std::vector<Tile>& tiles, Tile t) {
     t.row = EndRow(tiles);
     t.col = 0;
     tiles.push_back(std::move(t));
+}
+
+
+// FIRST GROUP FINDER
+// Finds the first group on screen, the top one of the leftmost group column,
+// adding an empty one there when there are none; returns its tiles.
+std::vector<Tile>& FirstGroupTiles() {
+    if (g_layout.groups.empty()) {
+        g_layout.groups.push_back({L"", 0, {}});
+    }
+    // Storage order is not screen order, as groups sit by their own column
+    // (StackColumns), so it decides only between groups in one column.
+    auto column = [](Group const& g) { return std::max(0, g.column); };
+    auto first = g_layout.groups.begin();
+    for (auto it = first; it != g_layout.groups.end(); ++it) {
+        if (column(*it) < column(*first)) first = it;
+    }
+    return first->tiles;
 }
 
 
@@ -790,6 +953,14 @@ void SaveLayout() {
                        wj::JsonValue::CreateNumberValue(g_layout.columnsSetting));
     root.SetNamedValue(L"allApps",
                        wj::JsonValue::CreateBooleanValue(g_layout.allApps));
+    if (g_layout.allAppsSeen >= 0) {
+        root.SetNamedValue(L"allAppsWindows",
+                           wj::JsonValue::CreateBooleanValue(g_layout.allAppsSeen));
+    }
+    // Written only once dragged, so an unresized Start saves as it always has.
+    if (g_layout.height > 0) {
+        root.SetNamedValue(L"height", wj::JsonValue::CreateNumberValue(g_layout.height));
+    }
     for (auto const& spec : kChoices) {
         Choice const& c = g_layout.*spec.field;
         root.SetNamedValue(spec.key,
@@ -893,9 +1064,9 @@ bool ReconcileColumns() {
 
 
 // APPEARANCE RECONCILER
-// Reconciles g_layout's theme, tile style and background with their Windhawk
-// settings, each of which wins only when it changed since last seen; returns
-// true when any value or last-seen setting changed.
+// Reconciles g_layout's theme, tile style, background and full screen mode
+// with their Windhawk settings, each of which wins only when it changed since
+// last seen; returns true when any value or last-seen setting changed.
 // Unlike ReconcileColumns, a never-seen setting wins, since layouts saved
 // before these settings existed hold no menu choice to keep.
 bool ReconcileAppearance() {
@@ -909,6 +1080,36 @@ bool ReconcileAppearance() {
         }
     }
     return changed;
+}
+
+
+// ALL APPS RECONCILER
+// Reconciles g_layout's All apps choice with Windows' ShowAllAppsSection,
+// which wins only when it changed since last seen, or on first sight when the
+// layout holds no hamburger choice; returns true when the layout changed.
+bool ReconcileAllApps() {
+    if (g_allAppsWindows < 0 || g_layout.allAppsSeen == g_allAppsWindows) {
+        return false;
+    }
+    bool windows = g_allAppsWindows;
+    // As in ReconcileColumns, an older layout's choice holds, and Windows is
+    // brought in line with it.
+    if (g_layout.allAppsSeen < 0 && g_layout.allAppsChosen) {
+        g_layout.allAppsSeen = g_allAppsWindows;
+        Log(L"[start] All apps list keeps the layout's choice (%s), Windows "
+            L"has it %s",
+            g_layout.allApps ? L"shown" : L"hidden", windows ? L"shown" : L"hidden");
+        if (g_layout.allApps != windows) {
+            WriteAllAppsSetting(g_layout.allApps);
+        }
+        return true;
+    }
+    Log(L"[start] All apps list follows Windows' setting: %s (was %s, seen %d)",
+        windows ? L"shown" : L"hidden", g_layout.allApps ? L"shown" : L"hidden",
+        g_layout.allAppsSeen);
+    g_layout.allAppsSeen = g_allAppsWindows;
+    g_layout.allApps = windows;
+    return true;
 }
 
 
@@ -926,8 +1127,8 @@ int ChoiceIndex(ChoiceSpec const& spec, std::wstring_view name, int fallback) {
 // LAYOUT LOADER
 // Loads the layout file into g_layout, first syncing the tile grid to the
 // settings (SyncGrid, which can reflow the layout kept on false), reconciling
-// its column count and appearance, and giving cells to tiles saved without
-// them; false when there is none or it does not parse.
+// its column count, appearance and All apps choice, and giving cells to tiles
+// saved without them; false when there is none or it does not parse.
 bool LoadLayout() {
     // First, so the groups below, or SeedLayout's on false, are arranged for
     // the group width the settings ask for.
@@ -952,6 +1153,12 @@ bool LoadLayout() {
         (int)root.GetNamedNumber(L"columns", 2), 1, kMaxColumns);
     layout.columnsSetting = (int)root.GetNamedNumber(L"columnsSetting", 0);
     layout.allApps = root.GetNamedBoolean(L"allApps", true);
+    if (root.HasKey(L"allAppsWindows")) {
+        layout.allAppsSeen = root.GetNamedBoolean(L"allAppsWindows", true);
+    } else {
+        layout.allAppsChosen = root.HasKey(L"allApps");
+    }
+    layout.height = std::clamp(root.GetNamedNumber(L"height", 0), 0.0, 10000.0);
     // Missing in layouts saved before these choices, so never seen, and
     // ReconcileAppearance gives them the settings, defaults unless changed.
     for (auto const& spec : kChoices) {
@@ -1010,6 +1217,7 @@ bool LoadLayout() {
     g_layoutLoaded = true;
     bool save = ReconcileColumns();
     save |= ReconcileAppearance();
+    save |= ReconcileAllApps();
     if (unplaced) {
         Log(L"[layout] gave cells to tiles saved without them");
         save = true;
@@ -1047,13 +1255,16 @@ void SeedLayout() {
     for (size_t i = 0; g.tiles.size() < 6 && i < g_apps.size(); i++) {
         g.tiles.push_back({g_apps[i].id, 1, true});
     }
-    // Keeps a hamburger click and the appearance on screen, which came from
-    // Inject or a menu choice before the first layout existed.
+    // Keeps a hamburger click, a resize and the appearance on screen, which
+    // came from Inject or a menu choice before the first layout existed.
     Layout seeded;
     seeded.allApps = g_layout.allApps;
+    seeded.allAppsSeen = g_layout.allAppsSeen;
+    seeded.height = g_layout.height;
     seeded.theme = g_layout.theme;
     seeded.tileStyle = g_layout.tileStyle;
     seeded.background = g_layout.background;
+    seeded.fullScreen = g_layout.fullScreen;
     g_layout = std::move(seeded);
     g_layout.columns = g_layout.columnsSetting = g_settings.columns;
     g_layout.groups.push_back(std::move(g));
@@ -1186,6 +1397,14 @@ wchar_t const* ReadCloak() {
 }
 
 
+// START SHOWN TESTER
+// Tests whether Start is on screen, its CoreWindow visible and not cloaked;
+// call on the UI thread.
+bool IsStartShown() {
+    return Window::Current().Visible() && wcscmp(ReadCloak(), L"clear") == 0;
+}
+
+
 // WINDOWS KEY PRESSER
 // Presses and releases the Windows key for the user, which toggles Start, and
 // starts DetectOpening's 1s window in which only a reopened Start is opening.
@@ -1309,7 +1528,8 @@ struct AppActions {
     bool runAs = false;
     bool openLocation = false;
     bool uninstall = false;
-    std::wstring familyName;   // packaged only
+    bool app = false;            // an app the taskbar could pin (AddTaskbarItem)
+    bool taskbarPinned = false;  // the shell offers to unpin it from the taskbar
 };
 
 // ReadAppActions' answers per AppsFolder id, kept because building an app's
@@ -1324,6 +1544,24 @@ winrt::com_ptr<IShellItem2> ParseAppItem(std::wstring const& id) {
     std::wstring path = L"shell:AppsFolder\\" + id;
     SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(item.put()));
     return item;
+}
+
+
+// APP ID CHECKER
+// Checks by its form alone whether an AppsFolder id names an app, not a
+// document or web link that a Start menu shortcut put there.
+bool LooksLikeApp(std::wstring const& id) {
+    if (id.find(L"://") != std::wstring::npos) {
+        return false;
+    }
+    if (id.find(L'!') != std::wstring::npos) {
+        return true;
+    }
+    // A path is the shortcut's target, so an app only when it is a program.
+    if (id.find(L'\\') != std::wstring::npos || id.find(L':') != std::wstring::npos) {
+        return id.size() > 4 && !_wcsicmp(id.c_str() + id.size() - 4, L".exe");
+    }
+    return true;
 }
 
 
@@ -1377,15 +1615,13 @@ AppActions ReadAppActions(std::wstring const& id) {
     }
     AppActions a;
     a.packaged = id.find(L'!') != std::wstring::npos;
-    if (a.packaged) {
-        a.familyName = id.substr(0, id.find(L'!'));
-    }
     // Not cached: a failed parse may be transient, and caching it would hide
     // the items for the rest of the session.
     auto item = ParseAppItem(id);
     if (!item) {
         return a;
     }
+    a.app = LooksLikeApp(id);
     WithShellMenu(item.get(), [&](IContextMenu* menu, HMENU hmenu) {
         for (int i = 0, n = GetMenuItemCount(hmenu); i < n; i++) {
             UINT cmd = GetMenuItemID(hmenu, i);
@@ -1399,6 +1635,8 @@ AppActions ReadAppActions(std::wstring const& id) {
             a.runAs |= !_wcsicmp(verb, L"RunAs");
             a.openLocation |= !_wcsicmp(verb, L"OpenFileLocation");
             a.uninstall |= !_wcsicmp(verb, L"Uninstall");
+            // Offered even in Start, where shell32 hides "taskbarpin".
+            a.taskbarPinned |= !_wcsicmp(verb, L"taskbarunpin");
         }
     });
     if (a.packaged) {
@@ -1447,6 +1685,388 @@ void InvokeAppVerb(std::wstring const& id, char const* verb) {
 wchar_t LetterOf(std::wstring const& name) {
     wchar_t c = name.empty() ? L'#' : (wchar_t)towupper(name[0]);
     return (c >= L'A' && c <= L'Z') ? c : L'#';
+}
+
+
+
+// =============================================================================
+// TASKBAR PINS
+// =============================================================================
+// Pins apps to the taskbar and unpins them for the app menus, on a thread of
+// its own, through the internal class Start's own Pin to taskbar uses, or for
+// desktop apps, which that class refuses, through the helper it calls.
+
+// TaskbarPinnableSurface's interface, undocumented, as the public symbols of
+// build 26100 give it after IInspectable's six slots; a null tile means the
+// app itself.
+struct IPinnableSurface : ::IInspectable {
+    virtual HRESULT __stdcall CanPinTile(HSTRING app, ::IInspectable* tile,
+                                         boolean* can) = 0;
+    virtual HRESULT __stdcall RequestPinTile(HSTRING, HSTRING, ::IInspectable*,
+                                             UINT64, boolean*) = 0;  // unused
+    virtual HRESULT __stdcall PinTile(HSTRING app, ::IInspectable* tile) = 0;
+    virtual HRESULT __stdcall IsTilePinned(HSTRING app, HSTRING tile,
+                                           boolean* pinned) = 0;
+    virtual HRESULT __stdcall CanUnpinTile(HSTRING, HSTRING, boolean*) = 0;  // unused
+    virtual HRESULT __stdcall UnpinTile(HSTRING app, HSTRING tile) = 0;
+};
+// IPinnableSurface's IID, as HKCR\Interface names it.
+constexpr GUID kIidPinnableSurface = {
+    0x1223AEA2, 0x547B, 0x4D03, {0x9E, 0x6C, 0x38, 0x8A, 0x43, 0x07, 0xA0, 0x7E}};
+// The class's activation factory, which hands out the one surface rather than
+// activating new ones (RoActivateInstance answers E_NOTIMPL).
+struct IPinnableSurfaceFactory : ::IInspectable {
+    virtual HRESULT __stdcall GetCurrent(IPinnableSurface** surface) = 0;
+};
+constexpr GUID kIidPinnableSurfaceFactory = {
+    0xF27684E4, 0xE634, 0x4807, {0xBE, 0x9A, 0x48, 0x38, 0x38, 0x1F, 0xCB, 0xFC}};
+// Where Explorer keeps the taskbar's pins, watched for changes made elsewhere.
+constexpr wchar_t kTaskbandKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband";
+
+// What the taskbar thread read for an app: 1 or 0, or -1 where the call
+// failed or has not answered yet.
+struct TaskbarState {
+    int canPin = -1;
+    int pinned = -1;
+};
+enum TaskbarOp { kTaskbarRead, kTaskbarPin, kTaskbarUnpin };
+struct TaskbarTask {
+    std::wstring id;
+    TaskbarOp op = kTaskbarRead;
+    bool verb = false;  // an unpin the shell's taskbarunpin verb can redo
+};
+
+// The queue and the states read, both under g_taskbarMutex; g_taskbarWake
+// tells the taskbar thread to look at the queue or to stop.
+std::mutex g_taskbarMutex;
+std::deque<TaskbarTask> g_taskbarQueue;
+std::map<std::wstring, TaskbarState> g_taskbarStates;
+HANDLE g_taskbarWake = nullptr;
+std::thread g_taskbarThread;
+// 1 once the taskbar thread holds the pin surface, 0 if it could not get it,
+// -1 before it tried; the menus offer the taskbar items only at 1.
+std::atomic<int> g_pinSurface{-1};
+// Set when the taskbar's pins changed, so the menus read them again
+// (ForgetTaskbarPins).
+std::atomic<bool> g_taskbarChanged{false};
+
+
+// PIN SURFACE ACTIVATOR
+// Activates TaskbarPinnableSurface and returns its IPinnableSurface, or null,
+// with the reason logged, when this Windows lacks the class or interface.
+winrt::com_ptr<IPinnableSurface> ActivatePinSurface() {
+    winrt::com_ptr<IPinnableSurface> surface;
+    winrt::com_ptr<IPinnableSurfaceFactory> factory;
+    winrt::hstring cls{L"Windows.Internal.ApplicationModel.TaskbarPinnableSurface"};
+    HRESULT hr = RoGetActivationFactory(static_cast<HSTRING>(winrt::get_abi(cls)),
+                                        kIidPinnableSurfaceFactory, factory.put_void());
+    if (SUCCEEDED(hr)) {
+        hr = factory->GetCurrent(surface.put());
+    }
+    if (SUCCEEDED(hr) && !surface) {
+        hr = E_POINTER;
+    }
+    Log(L"[taskbar] pin surface %s: 0x%08X",
+        surface ? L"ready" : L"unavailable, taskbar items hidden", (unsigned)hr);
+    return surface;
+}
+
+
+// TASKBAR CHANGE MARKER
+// Marks the taskbar's pins changed: forgets every state read, and has the
+// next menu read each app's actions again (ForgetTaskbarPins).
+void MarkTaskbarChanged() {
+    {
+        std::lock_guard lock(g_taskbarMutex);
+        g_taskbarStates.clear();
+    }
+    g_taskbarChanged = true;
+}
+
+
+// TaskbarPinHelper's functions in the pin surface's DLL, which take the app's
+// shell item; null until ResolvePinHelper finds them.
+using PinHelperSet = HRESULT (*)(IShellItem* item, bool pin, int caller, bool);
+using PinHelperRead = HRESULT (*)(IShellItem* item, bool* result);
+PinHelperSet g_setTaskbarPin = nullptr;
+PinHelperRead g_canPinToTaskbar = nullptr;
+PinHelperRead g_isPinnedToTaskbar = nullptr;
+// The PINNEDLISTMODIFYCALLER the pin surface passes for itself.
+constexpr int kPinCallerSurface = 0x1C;
+
+
+// PIN HELPER RESOLVER
+// Resolves TaskbarPinHelper's functions in windows.internal.shell.broker.dll
+// from its public symbols, once; returns whether all three were found.
+bool ResolvePinHelper() {
+    static int resolved = -1;
+    if (resolved >= 0) {
+        return resolved == 1;
+    }
+    HMODULE broker = GetModuleHandleW(L"windows.internal.shell.broker.dll");
+    WindhawkUtils::SYMBOL_HOOK hooks[] = {
+        {{L"?SetTaskbarPin@TaskbarPinHelper@@YAJPEAUIShellItem@@_N"
+          L"W4PINNEDLISTMODIFYCALLER@@1@Z"},
+         &g_setTaskbarPin},
+        {{L"?CanPinToTaskbar@TaskbarPinHelper@@YAJPEAUIShellItem@@PEA_N@Z"},
+         &g_canPinToTaskbar},
+        {{L"?IsPinnedToTaskbar@TaskbarPinHelper@@YAJPEAUIShellItem@@PEA_N@Z"},
+         &g_isPinnedToTaskbar},
+    };
+    WH_HOOK_SYMBOLS_OPTIONS options{sizeof(options)};
+    options.noUndecoratedSymbols = TRUE;
+    bool found = broker &&
+                 WindhawkUtils::HookSymbols(broker, hooks, ARRAYSIZE(hooks),
+                                            &options) &&
+                 g_setTaskbarPin && g_canPinToTaskbar && g_isPinnedToTaskbar;
+    resolved = found ? 1 : 0;
+    Log(L"[taskbar] pin helper %s",
+        found ? L"found" : L"not found, so desktop apps cannot be pinned");
+    return found;
+}
+
+
+// STA RUNNER
+// Runs `fn` on a short-lived single-threaded apartment and waits for it, for
+// shell calls that fail on the taskbar thread's multithreaded one.
+void RunOnSta(std::function<void()> const& fn) {
+    std::thread sta([&fn] {
+        HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+        // An exception escaping a std::thread would end Start.
+        try {
+            fn();
+        } catch (...) {
+            Log(L"[taskbar] STA call failed: unknown exception");
+        }
+        if (SUCCEEDED(init)) {
+            CoUninitialize();
+        }
+    });
+    sta.join();
+}
+
+
+// TASKBAR TASK RUNNER
+// Runs one task on the taskbar thread: reads whether an app can be pinned and
+// is, or pins or unpins it, falling back on the shell's verb for an unpin
+// the surface refuses.
+void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
+    winrt::hstring app{task.id};
+    auto h = static_cast<HSTRING>(winrt::get_abi(app));
+    // The surface takes only a packaged app's Family!App id, so a desktop app
+    // goes to the helper the surface calls, on the same AppsFolder item.
+    bool desktop = task.id.find(L'!') == std::wstring::npos;
+    bool pin = task.op == kTaskbarPin;
+    bool can = false, pinned = false;
+    HRESULT canHr = S_OK, pinnedHr = S_OK, hr = S_OK;
+    if (desktop) {
+        if (!ResolvePinHelper()) {
+            canHr = pinnedHr = hr = E_NOTIMPL;
+        } else {
+            // Inside Start, AppsFolder answers E_NOINTERFACE to an MTA caller.
+            RunOnSta([&] {
+                winrt::com_ptr<IShellItem> item;
+                HRESULT itemHr = SHCreateItemInKnownFolder(
+                    FOLDERID_AppsFolder, KF_FLAG_DONT_VERIFY, task.id.c_str(),
+                    IID_PPV_ARGS(item.put()));
+                if (FAILED(itemHr)) {
+                    Log(L"[taskbar] %s: no shell item: 0x%08X", task.id.c_str(),
+                        (unsigned)itemHr);
+                    canHr = pinnedHr = hr = itemHr;
+                } else if (task.op == kTaskbarRead) {
+                    canHr = g_canPinToTaskbar(item.get(), &can);
+                    pinnedHr = g_isPinnedToTaskbar(item.get(), &pinned);
+                } else {
+                    hr = g_setTaskbarPin(item.get(), pin, kPinCallerSurface, false);
+                }
+            });
+        }
+    }
+    if (task.op == kTaskbarRead) {
+        if (!desktop) {
+            boolean c = 0, p = 0;
+            canHr = surface->CanPinTile(h, nullptr, &c);
+            pinnedHr = surface->IsTilePinned(h, nullptr, &p);
+            can = c, pinned = p;
+        }
+        TaskbarState state{SUCCEEDED(canHr) ? (int)can : -1,
+                           SUCCEEDED(pinnedHr) ? (int)pinned : -1};
+        Log(L"[taskbar] %s: can pin %d (0x%08X), pinned %d (0x%08X)",
+            task.id.c_str(), state.canPin, (unsigned)canHr, state.pinned,
+            (unsigned)pinnedHr);
+        std::lock_guard lock(g_taskbarMutex);
+        g_taskbarStates[task.id] = state;
+        return;
+    }
+    if (!desktop) {
+        hr = pin ? surface->PinTile(h, nullptr) : surface->UnpinTile(h, nullptr);
+    }
+    Log(L"[taskbar] %s %s by the pin %s: 0x%08X", pin ? L"pin" : L"unpin",
+        task.id.c_str(), desktop ? L"helper" : L"surface", (unsigned)hr);
+    if (SUCCEEDED(hr)) {
+        MarkTaskbarChanged();
+    } else if (!pin && task.verb && !g_unloading) {
+        // The shell menu is built on the UI thread, as InvokeAppVerb's other
+        // callers do.
+        if (auto d = g_dispatcher) {
+            d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [id = task.id] {
+                if (g_unloading) {
+                    return;
+                }
+                Log(L"[taskbar] unpin %s by the shell's taskbarunpin verb",
+                    id.c_str());
+                InvokeAppVerb(id, "taskbarunpin");
+            });
+        }
+    }
+}
+
+
+// THE TASKBAR THREAD
+// Runs the taskbar thread until the mod unloads: gets the pin surface, runs
+// queued tasks, and marks the pins changed whenever Explorer rewrites them,
+// so a pin made on the taskbar itself shows in the menus too.
+void RunTaskbarThread() {
+    // The surface's calls reach into Explorer and wait on the shell's task
+    // pool, so they stay off Start's STA UI thread.
+    HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+        winrt::com_ptr<IPinnableSurface> surface;
+        // An exception escaping a std::thread would end Start.
+        try {
+            surface = ActivatePinSurface();
+        } catch (...) {
+            Log(L"[taskbar] pin surface failed: unknown exception");
+        }
+        g_pinSurface = surface ? 1 : 0;
+        HKEY key = nullptr;
+        HANDLE changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        RegOpenKeyExW(HKEY_CURRENT_USER, kTaskbandKey, 0, KEY_NOTIFY, &key);
+        // Armed again after each change, since a notification fires once.
+        auto watch = [&] {
+            return key && changed &&
+                   RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_LAST_SET,
+                                           changed, TRUE) == ERROR_SUCCESS;
+        };
+        bool watching = surface && watch();
+        if (surface && !watching) {
+            Log(L"[taskbar] cannot watch the taskbar's pins");
+        }
+        while (!g_unloading) {
+            HANDLE waits[] = {g_taskbarWake, changed};
+            DWORD r = WaitForMultipleObjects(watching ? 2 : 1, waits, FALSE, INFINITE);
+            if (g_unloading || r == WAIT_FAILED) {
+                break;
+            }
+            if (r == WAIT_OBJECT_0 + 1) {
+                Log(L"[taskbar] pins changed");
+                MarkTaskbarChanged();
+                watching = watch();
+                continue;
+            }
+            for (;;) {
+                TaskbarTask task;
+                {
+                    std::lock_guard lock(g_taskbarMutex);
+                    if (g_taskbarQueue.empty() || g_unloading) break;
+                    task = std::move(g_taskbarQueue.front());
+                    g_taskbarQueue.pop_front();
+                }
+                if (!surface) {
+                    continue;
+                }
+                try {
+                    RunTaskbarTask(surface.get(), task);
+                } catch (...) {
+                    Log(L"[taskbar] %s failed: unknown exception", task.id.c_str());
+                }
+            }
+        }
+        if (key) {
+            RegCloseKey(key);
+        }
+        if (changed) {
+            CloseHandle(changed);
+        }
+    }
+    if (SUCCEEDED(init)) {
+        CoUninitialize();
+    }
+}
+
+
+// TASKBAR TASK QUEUER
+// Queues a task for the taskbar thread: a read behind the rest, a pin or
+// unpin ahead of them.
+void QueueTaskbarTask(TaskbarTask task) {
+    {
+        std::lock_guard lock(g_taskbarMutex);
+        if (task.op == kTaskbarRead) {
+            g_taskbarQueue.push_back(std::move(task));
+        } else {
+            g_taskbarQueue.push_front(std::move(task));
+        }
+    }
+    if (g_taskbarWake) {
+        SetEvent(g_taskbarWake);
+    }
+}
+
+
+// TASKBAR STATE GETTER
+// Gets what the taskbar thread has read for an app without waiting, asking
+// for a read when it has none, so a later menu knows.
+TaskbarState GetTaskbarState(std::wstring const& id) {
+    if (g_pinSurface != 1) {
+        return {};
+    }
+    {
+        std::lock_guard lock(g_taskbarMutex);
+        if (auto it = g_taskbarStates.find(id); it != g_taskbarStates.end()) {
+            return it->second;
+        }
+        // Stands for the read until it answers, so it is asked for once.
+        g_taskbarStates[id] = {};
+    }
+    QueueTaskbarTask({id, kTaskbarRead});
+    return {};
+}
+
+
+// TASKBAR STATE PREFETCHER
+// Asks for every app tile's taskbar state, so tile menus open knowing it.
+void PrefetchTaskbarStates() {
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            if (!t.id.starts_with(L"rss:") && LooksLikeApp(t.id)) {
+                GetTaskbarState(t.id);
+            }
+        }
+    }
+}
+
+
+// TASKBAR PIN FORGETTER
+// Forgets the app actions read before the taskbar's pins last changed, so
+// the next menu reads again whether each app is pinned; UI thread only.
+void ForgetTaskbarPins() {
+    if (g_taskbarChanged.exchange(false)) {
+        g_appActions.clear();
+    }
+}
+
+
+// TASKBAR PIN REQUESTER
+// Pins an app to the taskbar or unpins it on the taskbar thread, and closes
+// Start; `verb` says the shell offered taskbarunpin as the unpin's fallback.
+void RequestTaskbarPin(std::wstring const& id, bool pin, bool verb = false) {
+    if (g_pinSurface != 1 || g_unloading) {
+        return;
+    }
+    Log(L"[taskbar] %s %s asked", pin ? L"pin" : L"unpin", id.c_str());
+    QueueTaskbarTask({id, pin ? kTaskbarPin : kTaskbarUnpin, !pin && verb});
+    CloseStart();
 }
 
 
@@ -1806,6 +2426,8 @@ constexpr ULONGLONG kAppsMaxWaitMs = 10000;
 constexpr ULONGLONG kAppsRecheckMs = 5000;
 
 std::atomic<int> g_appsAsked{0};
+// Set when Start hides, for the worker to pick the sections (RunWorker).
+std::atomic<bool> g_sectionsAsked{false};
 // Wakes the worker's wait early (Wh_ModInit); auto-reset.
 HANDLE g_workerWake = nullptr;
 // Package families updated since the last refresh, whose icons it reads again.
@@ -1828,6 +2450,20 @@ void RequestAppsRefresh(int ask) {
         return;
     }
     g_appsAsked |= ask;
+    if (g_workerWake) {
+        SetEvent(g_workerWake);
+    }
+}
+
+
+// SECTIONS PICK REQUESTER
+// Requests a new Recently added and Most used pick from the worker, which
+// makes it kSectionsDelayMs later; safe on any thread.
+void RequestSectionsPick() {
+    if (g_unloading) {
+        return;
+    }
+    g_sectionsAsked = true;
     if (g_workerWake) {
         SetEvent(g_workerWake);
     }
@@ -1957,6 +2593,290 @@ bool RefreshApps(std::map<std::wstring, std::wstring>& known) {
     }
     g_pendingApps = std::make_shared<std::vector<AppEntry>>(std::move(apps));
     return true;
+}
+
+
+
+// =============================================================================
+// START SETTINGS
+// =============================================================================
+// Reads and watches Windows' own Start settings (Settings > Personalization >
+// Start) for the rail and All apps list to follow, ignoring Start policies.
+
+// Where the settings live; Start also writes unrelated values to the first,
+// such as SearchBoxOffsetX and Y whenever search opens, so the worker acts
+// only on a read that differs from the last (PublishStartSettings).
+constexpr wchar_t kStartKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Start";
+constexpr wchar_t kAdvancedKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
+constexpr wchar_t kPictureKey[] =
+    L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\";
+
+// A folder that Windows' Folders setting can show beside the power button:
+// its GUID in VisiblePlaces, its name, glyph, and what Launch opens.
+struct StartPlace {
+    GUID id;
+    wchar_t const* name;
+    wchar_t const* glyph;
+    wchar_t const* target;
+};
+const StartPlace kStartPlaces[] = {
+    {{0x148A24BC, 0xD60C, 0x4289, {0xA0, 0x80, 0x6E, 0xD9, 0xBB, 0xA2, 0x48, 0x82}},
+     L"File Explorer", L"\uEC50", L"Microsoft.Windows.Explorer"},
+    {{0x52730886, 0x51AA, 0x4243, {0x9F, 0x7B, 0x27, 0x76, 0x58, 0x46, 0x59, 0xD4}},
+     L"Settings", L"\uE713", L"ms-settings:"},
+    {{0x2D34D5CE, 0xFA5A, 0x4543, {0x82, 0xF2, 0x22, 0xE6, 0xEA, 0xF7, 0x77, 0x3C}},
+     L"Documents", L"\uE8A5", L"shell:Personal"},
+    {{0xE367B32F, 0x89DE, 0x4355, {0xBF, 0xCE, 0x61, 0xF3, 0x7B, 0x18, 0xA9, 0x37}},
+     L"Downloads", L"\uE896", L"shell:Downloads"},
+    {{0xB00B0620, 0x7F51, 0x4C32, {0xAA, 0x1E, 0x34, 0xCC, 0x54, 0x7F, 0x73, 0x15}},
+     L"Music", L"\uEC4F", L"shell:My Music"},
+    {{0x383F07A0, 0xE80A, 0x4C80, {0xB0, 0x5A, 0x86, 0xDB, 0x84, 0x5D, 0xBC, 0x4D}},
+     L"Pictures", L"\uEB9F", L"shell:My Pictures"},
+    {{0x42B3A5C5, 0x7D86, 0x42F4, {0x80, 0xA4, 0x93, 0xFA, 0xCA, 0x7A, 0x88, 0xB5}},
+     L"Videos", L"\uE714", L"shell:My Video"},
+    {{0xFE758144, 0x080D, 0x42AE, {0x8B, 0xDA, 0x34, 0xED, 0x97, 0xB6, 0x63, 0x94}},
+     L"Network", L"\uE968", L"shell:NetworkPlacesFolder"},
+    {{0x74BDB04A, 0xF94A, 0x4F68, {0x8B, 0xD6, 0x43, 0x98, 0x07, 0x1D, 0xA8, 0xBC}},
+     L"Personal folder", L"\uE77B", L"shell:UsersFilesFolder"},
+};
+
+// Windows' Start settings as the mod follows them, each missing value at
+// Windows' own default.
+struct StartSettings {
+    std::vector<int> places;    // kStartPlaces indexes, in Windows' order
+    bool recentlyAdded = true;  // ShowRecentList
+    bool mostUsed = true;       // ShowFrequentList, with Start_TrackProgs on
+    bool allApps = true;        // ShowAllAppsSection
+    bool showUser = true;       // HideUserInformation off
+    std::wstring picture;       // the account picture's file, "" for none
+    std::wstring userName;
+    bool operator==(StartSettings const&) const = default;
+};
+
+// The worker's latest read, waiting for ApplyPendingStart.
+std::mutex g_startMutex;
+std::optional<StartSettings> g_pendingStart;
+// UI thread only: the read ApplyPendingStart applied last, and whether one has.
+StartSettings g_start;
+bool g_startRead = false;
+
+// The keys WatchStartSettings watches, each with the auto-reset event its
+// notification sets; owned by the worker.
+struct StartWatch {
+    std::vector<HKEY> keys;
+    std::vector<HANDLE> events;
+};
+
+
+// REGISTRY NUMBER READER
+// Reads a DWORD registry value, returning `fallback` when it is missing.
+DWORD ReadDword(HKEY root, wchar_t const* key, wchar_t const* name,
+                DWORD fallback) {
+    DWORD v = 0, size = sizeof(v);
+    return SHRegGetValueW(root, key, name, SRRF_RT_REG_DWORD, nullptr, &v,
+                          &size) == ERROR_SUCCESS
+               ? v
+               : fallback;
+}
+
+
+// USER SID READER
+// Reads the current user's SID as a string, "" on failure.
+std::wstring ReadUserSid() {
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return L"";
+    }
+    alignas(TOKEN_USER) BYTE buf[256];
+    DWORD size = 0;
+    std::wstring sid;
+    PWSTR str = nullptr;
+    if (GetTokenInformation(token, TokenUser, buf, sizeof(buf), &size) &&
+        ConvertSidToStringSidW(((TOKEN_USER*)buf)->User.Sid, &str)) {
+        sid = str;
+        LocalFree(str);
+    }
+    CloseHandle(token);
+    return sid;
+}
+
+
+// ACCOUNT NAME READER
+// Reads the local account's full name, else the user name, without asking a
+// domain controller.
+std::wstring ReadUserName() {
+    wchar_t name[256];
+    DWORD m = ARRAYSIZE(name);
+    if (!GetUserNameW(name, &m)) {
+        return L"";
+    }
+    std::wstring user = name;
+    USER_INFO_10* info = nullptr;
+    if (NetUserGetInfo(nullptr, user.c_str(), 10, (BYTE**)&info) == NERR_Success &&
+        info) {
+        if (info->usri10_full_name && *info->usri10_full_name) {
+            user = info->usri10_full_name;
+        }
+        NetApiBufferFree(info);
+    }
+    return user;
+}
+
+
+// DISPLAY NAME READER
+// Reads a domain account's display name from the directory, "" for none; it
+// can block while no domain controller answers, so the worker reads it only
+// once the UI is in.
+std::wstring ReadDisplayName() {
+    wchar_t name[256];
+    ULONG n = ARRAYSIZE(name);
+    if (GetUserNameExW(NameDisplay, name, &n) && name[0]) {
+        return name;
+    }
+    return L"";
+}
+
+
+// ACCOUNT PICTURE FINDER
+// Finds the account picture file Windows keeps for user `sid`, at 96px or
+// the nearest size it has, "" when it has none.
+std::wstring FindAccountPicture(std::wstring const& sid) {
+    std::wstring key = kPictureKey + sid;
+    for (auto value : {L"Image96", L"Image192", L"Image64", L"Image48",
+                       L"Image208", L"Image240", L"Image424", L"Image448",
+                       L"Image1080", L"Image40", L"Image32"}) {
+        wchar_t path[MAX_PATH];
+        DWORD bytes = sizeof(path);
+        if (SHRegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), value,
+                           SRRF_RT_REG_SZ, nullptr, path, &bytes) == ERROR_SUCCESS &&
+            GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+            return path;
+        }
+    }
+    return L"";
+}
+
+
+// START SETTINGS READER
+// Reads Windows' Start settings, with `userName` as the account name and a
+// missing value at Windows' default: no folders, every switch on and the
+// account shown; runs on the worker.
+StartSettings ReadStartSettings(std::wstring const& userName) {
+    StartSettings s;
+    BYTE places[16 * 32];
+    DWORD size = sizeof(places);
+    if (RegGetValueW(HKEY_CURRENT_USER, kStartKey, L"VisiblePlaces",
+                     RRF_RT_REG_BINARY, nullptr, places, &size) != ERROR_SUCCESS) {
+        size = 0;
+    }
+    for (DWORD at = 0; at + sizeof(GUID) <= size; at += sizeof(GUID)) {
+        GUID id;
+        memcpy(&id, places + at, sizeof(id));
+        for (int i = 0; i < (int)std::size(kStartPlaces); i++) {
+            if (IsEqualGUID(id, kStartPlaces[i].id) &&
+                std::find(s.places.begin(), s.places.end(), i) == s.places.end()) {
+                s.places.push_back(i);
+            }
+        }
+    }
+    s.recentlyAdded = ReadDword(HKEY_CURRENT_USER, kStartKey, L"ShowRecentList", 1);
+    s.mostUsed = ReadDword(HKEY_CURRENT_USER, kStartKey, L"ShowFrequentList", 1) &&
+                 ReadDword(HKEY_CURRENT_USER, kAdvancedKey, L"Start_TrackProgs", 1);
+    s.allApps = ReadDword(HKEY_CURRENT_USER, kStartKey, L"ShowAllAppsSection", 1);
+    s.showUser = !ReadDword(HKEY_CURRENT_USER, kStartKey, L"HideUserInformation", 0);
+    static std::wstring const sid = ReadUserSid();
+    s.picture = sid.empty() ? L"" : FindAccountPicture(sid);
+    s.userName = userName;
+    return s;
+}
+
+
+// START WATCH ARMER
+// Arms key `i` of a StartWatch, whose notification fires once per arming.
+void ArmStartWatch(StartWatch const& w, size_t i) {
+    LSTATUS r = RegNotifyChangeKeyValue(w.keys[i], FALSE, REG_NOTIFY_CHANGE_LAST_SET,
+                                        w.events[i], TRUE);
+    if (r != ERROR_SUCCESS) {
+        Log(L"[start] cannot arm settings key %zu: %ld", i, r);
+    }
+}
+
+
+// START SETTINGS WATCHER
+// Watches the keys the Start settings live in, the account picture's
+// included, for changed values; a key that cannot be opened is left out.
+StartWatch WatchStartSettings() {
+    StartWatch w;
+    std::vector<std::pair<HKEY, std::wstring>> keys = {
+        {HKEY_CURRENT_USER, kStartKey}, {HKEY_CURRENT_USER, kAdvancedKey}};
+    if (std::wstring sid = ReadUserSid(); !sid.empty()) {
+        keys.push_back({HKEY_LOCAL_MACHINE, kPictureKey + sid});
+    }
+    for (auto const& [root, path] : keys) {
+        HKEY key;
+        LSTATUS r = RegOpenKeyExW(root, path.c_str(), 0, KEY_NOTIFY, &key);
+        if (r != ERROR_SUCCESS) {
+            Log(L"[start] cannot watch %s: %ld", path.c_str(), r);
+            continue;
+        }
+        w.keys.push_back(key);
+        w.events.push_back(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        ArmStartWatch(w, w.keys.size() - 1);
+    }
+    Log(L"[start] watching %zu of %zu settings keys", w.keys.size(), keys.size());
+    return w;
+}
+
+
+// START SETTINGS UNWATCHER
+// Unwatches the keys WatchStartSettings armed, freeing their handles.
+void UnwatchStartSettings(StartWatch& w) {
+    for (HKEY key : w.keys) RegCloseKey(key);
+    for (HANDLE event : w.events) CloseHandle(event);
+    w = {};
+}
+
+
+// START SETTINGS PUBLISHER
+// Reads the Start settings, with `userName` as the account name, and
+// publishes them for ApplyPendingStart when they differ from `last`, the read
+// published before; returns true when it did.
+bool PublishStartSettings(std::optional<StartSettings>& last,
+                          std::wstring const& userName) {
+    StartSettings now = ReadStartSettings(userName);
+    if (last && *last == now) {
+        return false;
+    }
+    std::wstring places;
+    for (int i : now.places) {
+        places += (places.empty() ? L"" : L", ") + std::wstring(kStartPlaces[i].name);
+    }
+    Log(L"[start] settings: folders [%s], recently added %s, most used %s, All "
+        L"apps %s, account %s, picture %s",
+        places.c_str(), now.recentlyAdded ? L"on" : L"off",
+        now.mostUsed ? L"on" : L"off", now.allApps ? L"on" : L"off",
+        now.showUser ? now.userName.c_str() : L"hidden",
+        now.picture.empty() ? L"none" : now.picture.c_str());
+    last = now;
+    std::lock_guard lock(g_startMutex);
+    g_pendingStart = std::move(now);
+    return true;
+}
+
+
+// ALL APPS SETTING WRITER
+// Writes Windows' ShowAllAppsSection after a hamburger click, so Windows'
+// Start settings keep in step; the watcher reads it back as any change.
+void WriteAllAppsSetting(bool show) {
+    if (g_unloading) {
+        return;
+    }
+    DWORD v = show;
+    LSTATUS r = RegSetKeyValueW(HKEY_CURRENT_USER, kStartKey, L"ShowAllAppsSection",
+                                REG_DWORD, &v, sizeof(v));
+    Log(L"[start] wrote ShowAllAppsSection %lu: %ld", v, r);
 }
 
 
@@ -2097,9 +3017,9 @@ struct JumpObjects {
 
 // The tallest a menu row can be; MenuFlyouts are clipped at Start's frame.
 constexpr double kMenuRowPx = 40;
-// Jump List rows in a menu, category headers included: what the frame holds
-// less the tile menu's own 5 items, the separator and the flyout's padding.
-constexpr size_t kJumpRows = (size_t)(kStartHeight / kMenuRowPx) - 7;
+// Jump List rows a read keeps, category headers included, for the tallest
+// Start; a menu shows only what Start's height holds (JumpRows).
+constexpr size_t kJumpRowsMax = 40;
 // Recent files faces per tile.
 constexpr size_t kThumbMax = 5;
 // How long a read serves the menus before they ask again, and how long a menu
@@ -2303,10 +3223,10 @@ winrt::com_ptr<IObjectArray> ReadPinnedList(std::wstring const& appId) {
     winrt::com_ptr<IAutoDestList10> v10;
     if (SUCCEEDED(unk->QueryInterface(kIidAutoDestList, v7.put_void())) &&
         SUCCEEDED(v7->Initialize(appId.c_str(), nullptr, nullptr))) {
-        v7->GetList(0, kJumpRows, IID_PPV_ARGS(pinned.put()));
+        v7->GetList(0, kJumpRowsMax, IID_PPV_ARGS(pinned.put()));
     } else if (SUCCEEDED(unk->QueryInterface(kIidAutoDestList10, v10.put_void())) &&
                SUCCEEDED(v10->Initialize(appId.c_str(), nullptr, nullptr))) {
-        v10->GetList(0, kJumpRows, 1, IID_PPV_ARGS(pinned.put()));
+        v10->GetList(0, kJumpRowsMax, 1, IID_PPV_ARGS(pinned.put()));
     }
     list.copy_from(pinned.get());
     return list;
@@ -2331,27 +3251,40 @@ winrt::com_ptr<IDestList> OpenCustomList(std::wstring const& appId) {
 }
 
 
-// JUMP LIST TRIMMER
-// Trims a Jump List to kJumpRows menu rows, headers included, from the ends of
-// Recent first, then Frequent, custom categories, Pinned and Tasks.
-void TrimJumpList(JumpData& data, JumpObjects& objs) {
+// JUMP ROW COUNTER
+// Counts the entries of each category that fit in `budget` menu rows, headers
+// included, cutting from the ends of Recent first, then Frequent, custom
+// categories, Pinned and Tasks; a category cut to 0 shows no header.
+std::vector<size_t> CountJumpRows(JumpData const& data, size_t budget) {
+    std::vector<size_t> counts;
     // Each category, never empty here, also takes a row for its header.
     size_t rows = 0;
-    for (auto const& c : data.categories) rows += 1 + c.entries.size();
+    for (auto const& c : data.categories) {
+        counts.push_back(c.entries.size());
+        rows += 1 + c.entries.size();
+    }
     for (int kind : {kJumpRecent, kJumpFrequent, kJumpCustom, kJumpPinned, kJumpTasks}) {
-        for (size_t c = data.categories.size(); c-- > 0 && rows > kJumpRows;) {
-            auto& entries = data.categories[c].entries;
-            while (data.categories[c].kind == kind && rows > kJumpRows &&
-                   !entries.empty()) {
-                entries.pop_back();
-                objs.lists[c].pop_back();
+        for (size_t c = counts.size(); c-- > 0 && rows > budget;) {
+            while (data.categories[c].kind == kind && rows > budget && counts[c]) {
+                counts[c]--;
                 // A category's last entry takes its header with it.
-                rows -= entries.empty() ? 2 : 1;
+                rows -= counts[c] ? 1 : 2;
             }
         }
     }
+    return counts;
+}
+
+
+// JUMP LIST TRIMMER
+// Trims a Jump List to kJumpRowsMax menu rows (CountJumpRows), dropping the
+// categories left empty.
+void TrimJumpList(JumpData& data, JumpObjects& objs) {
+    auto counts = CountJumpRows(data, kJumpRowsMax);
     for (size_t c = data.categories.size(); c-- > 0;) {
-        if (data.categories[c].entries.empty()) {
+        data.categories[c].entries.resize(counts[c]);
+        objs.lists[c].resize(counts[c]);
+        if (!counts[c]) {
             data.categories.erase(data.categories.begin() + c);
             objs.lists.erase(objs.lists.begin() + c);
         }
@@ -2717,6 +3650,261 @@ void RunJumpThread() {
     if (SUCCEEDED(init)) {
         CoUninitialize();
     }
+}
+
+
+
+// =============================================================================
+// RECENTLY ADDED AND MOST USED
+// =============================================================================
+// Picks the apps the All apps list's Recently added and Most used sections
+// show, on the worker, from install times and Windows' own launch counts.
+
+// How many apps each section shows, as in Windows 10, and how recent an
+// install or a launch must be to count there.
+constexpr size_t kRecentlyAddedMax = 3;
+constexpr size_t kMostUsedMax = 6;
+constexpr uint64_t kRecentlyAddedDays = 7;
+constexpr uint64_t kMostUsedDays = 30;
+constexpr uint64_t kTicksPerDay = 864000000000ULL;  // FILETIME's 100ns ticks
+// How long after Start hides the sections are picked, so the launch that hid
+// it has reached UserAssist.
+constexpr ULONGLONG kSectionsDelayMs = 2000;
+// Windows' UserAssist record of launched programs and apps, whose value
+// names are AppsFolder ids in ROT13 and whose data holds a launch count at
+// byte 4 and the last launch's FILETIME at byte 60.
+constexpr wchar_t kUserAssistKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist\\"
+    L"{CEBFF5CD-ACE2-4F4F-9178-9926F41749EA}\\Count";
+
+// The AppsFolder ids each section shows, in order.
+struct AppSections {
+    std::vector<std::wstring> recent;
+    std::vector<std::wstring> frequent;
+    bool operator==(AppSections const&) const = default;
+};
+
+// The worker's latest pick, waiting for ApplyPendingSections under
+// g_startMutex.
+std::optional<AppSections> g_pendingSections;
+// UI thread only: the sections RenderAppList shows.
+AppSections g_sections;
+
+
+// FILE TIME CONVERTER
+// Converts a FILETIME to its 100ns ticks.
+uint64_t Ticks(FILETIME const& ft) {
+    return ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+}
+
+
+// SHORTCUT TIME READER
+// Reads the creation times of the Start menu Programs folders' shortcuts into
+// `byId` and `byTarget`, keyed by lowercased AppUserModelID and target.
+void ReadShortcutTimes(std::map<std::wstring, uint64_t>& byId,
+                       std::map<std::wstring, uint64_t>& byTarget) {
+    for (GUID const& folder : {FOLDERID_Programs, FOLDERID_CommonPrograms}) {
+        PWSTR root = nullptr;
+        if (FAILED(SHGetKnownFolderPath(folder, 0, nullptr, &root))) {
+            CoTaskMemFree(root);
+            continue;
+        }
+        std::vector<std::wstring> dirs{root};
+        CoTaskMemFree(root);
+        while (!dirs.empty() && !g_unloading) {
+            std::wstring dir = std::move(dirs.back());
+            dirs.pop_back();
+            WIN32_FIND_DATAW fd;
+            HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+            if (find == INVALID_HANDLE_VALUE) {
+                continue;
+            }
+            do {
+                std::wstring name = fd.cFileName;
+                std::wstring file = dir + L"\\" + name;
+                if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+                    if (name != L"." && name != L"..") dirs.push_back(file);
+                    continue;
+                }
+                winrt::com_ptr<IShellItem2> item;
+                if (!PathMatchSpecW(name.c_str(), L"*.lnk") ||
+                    FAILED(SHCreateItemFromParsingName(file.c_str(), nullptr,
+                                                       IID_PPV_ARGS(item.put())))) {
+                    continue;
+                }
+                uint64_t created = Ticks(fd.ftCreationTime);
+                for (auto [key, map] : {std::pair{&kPkeyAppUserModelId, &byId},
+                                        std::pair{&kPkeyLinkTarget, &byTarget}}) {
+                    PWSTR value = nullptr;
+                    if (SUCCEEDED(item->GetString(*key, &value)) && value && *value) {
+                        auto [it, added] = map->emplace(Lower(value), created);
+                        // Of several shortcuts sharing a key, the earliest wins.
+                        if (!added) it->second = std::min(it->second, created);
+                    }
+                    CoTaskMemFree(value);
+                }
+            } while (FindNextFileW(find, &fd));
+            FindClose(find);
+        }
+    }
+}
+
+
+// INSTALL TIME READER
+// Reads when each app in `known` was first installed, in FILETIME ticks, from
+// its package data folder or Start menu shortcut, leaving out apps with neither.
+std::map<std::wstring, uint64_t> ReadInstallTimes(
+    std::map<std::wstring, std::wstring> const& known) {
+    std::map<std::wstring, uint64_t> times, byId, byTarget;
+    ReadShortcutTimes(byId, byTarget);
+    wchar_t base[MAX_PATH];
+    GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    for (auto const& [id, name] : known) {
+        if (g_unloading) {
+            break;
+        }
+        uint64_t created = 0;
+        auto bang = id.find(L'!');
+        WIN32_FILE_ATTRIBUTE_DATA data;
+        if (bang != std::wstring::npos) {
+            // Its creation survives updates, unlike Package.InstalledDate.
+            std::wstring folder =
+                std::wstring(base) + L"\\Packages\\" + id.substr(0, bang);
+            if (GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &data)) {
+                created = Ticks(data.ftCreationTime);
+            }
+        } else if (auto it = byId.find(Lower(id)); it != byId.end()) {
+            created = it->second;
+        } else if (auto item = ParseAppItem(id)) {
+            PWSTR target = nullptr;
+            if (SUCCEEDED(item->GetString(kPkeyLinkTarget, &target)) && target) {
+                auto hit = byTarget.find(Lower(target));
+                if (hit != byTarget.end()) created = hit->second;
+            }
+            CoTaskMemFree(target);
+        }
+        if (created) {
+            times[id] = created;
+        }
+    }
+    Log(L"[sections] install times for %zu of %zu apps, %zu shortcut targets",
+        times.size(), known.size(), byTarget.size());
+    return times;
+}
+
+
+// ROT13 DECODER
+// Decodes a UserAssist value name, which ROT13 encodes.
+std::wstring Rot13(std::wstring s) {
+    for (auto& c : s) {
+        if (c >= L'a' && c <= L'z') {
+            c = L'a' + (c - L'a' + 13) % 26;
+        } else if (c >= L'A' && c <= L'Z') {
+            c = L'A' + (c - L'A' + 13) % 26;
+        }
+    }
+    return s;
+}
+
+
+// LAUNCH COUNT READER
+// Reads the launch count and last launch time UserAssist keeps per app,
+// keyed by lowercased AppsFolder id.
+std::map<std::wstring, std::pair<DWORD, uint64_t>> ReadLaunchCounts() {
+    std::map<std::wstring, std::pair<DWORD, uint64_t>> counts;
+    HKEY key;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kUserAssistKey, 0, KEY_QUERY_VALUE,
+                      &key) != ERROR_SUCCESS) {
+        Log(L"[sections] cannot open UserAssist");
+        return counts;
+    }
+    for (DWORD i = 0;; i++) {
+        wchar_t name[1024];
+        DWORD nameLen = ARRAYSIZE(name), type = 0;
+        BYTE data[128];
+        DWORD dataLen = sizeof(data);
+        LSTATUS r = RegEnumValueW(key, i, name, &nameLen, nullptr, &type, data,
+                                  &dataLen);
+        if (r == ERROR_NO_MORE_ITEMS) {
+            break;
+        }
+        // The session entry is larger and holds no count, so it fails here.
+        if (r != ERROR_SUCCESS || type != REG_BINARY || dataLen < 68) {
+            continue;
+        }
+        DWORD count;
+        uint64_t last;
+        memcpy(&count, data + 4, sizeof(count));
+        memcpy(&last, data + 60, sizeof(last));
+        counts[Lower(Rot13(name))] = {count, last};
+    }
+    RegCloseKey(key);
+    return counts;
+}
+
+
+// APP SECTIONS PICKER
+// Picks what each section shows, as `start`'s switches allow: the apps of
+// `installed` first installed in the last kRecentlyAddedDays, newest first,
+// and the apps of `known` launched in the last kMostUsedDays, most launched
+// first.
+AppSections PickAppSections(StartSettings const& start,
+                            std::map<std::wstring, uint64_t> const& installed,
+                            std::map<std::wstring, std::wstring> const& known) {
+    AppSections s;
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t now = Ticks(ft);
+    if (start.recentlyAdded) {
+        std::vector<std::pair<uint64_t, std::wstring>> recent;
+        for (auto const& [id, created] : installed) {
+            if (created + kRecentlyAddedDays * kTicksPerDay >= now) {
+                recent.push_back({created, id});
+            }
+        }
+        std::sort(recent.rbegin(), recent.rend());
+        for (size_t i = 0; i < recent.size() && i < kRecentlyAddedMax; i++) {
+            s.recent.push_back(recent[i].second);
+        }
+    }
+    if (start.mostUsed) {
+        auto counts = ReadLaunchCounts();
+        std::vector<std::tuple<DWORD, uint64_t, std::wstring>> used;
+        for (auto const& [id, name] : known) {
+            auto it = counts.find(Lower(id));
+            if (it != counts.end() && it->second.first > 0 &&
+                it->second.second + kMostUsedDays * kTicksPerDay >= now) {
+                used.push_back({it->second.first, it->second.second, id});
+            }
+        }
+        std::sort(used.rbegin(), used.rend());
+        for (size_t i = 0; i < used.size() && i < kMostUsedMax; i++) {
+            s.frequent.push_back(std::get<2>(used[i]));
+        }
+    }
+    return s;
+}
+
+
+// APP SECTIONS PUBLISHER
+// Publishes a pick for ApplyPendingSections when it differs from `last`, the
+// pick published before; returns true when it did.
+bool PublishAppSections(AppSections now, std::optional<AppSections>& last) {
+    if (last && *last == now) {
+        return false;
+    }
+    // Joins a section's ids for the log.
+    auto join = [](std::vector<std::wstring> const& ids) {
+        std::wstring s;
+        for (auto const& id : ids) s += (s.empty() ? L"" : L", ") + id;
+        return s;
+    };
+    Log(L"[sections] recently added [%s], most used [%s]",
+        join(now.recent).c_str(), join(now.frequent).c_str());
+    last = now;
+    std::lock_guard lock(g_startMutex);
+    g_pendingSections = std::move(now);
+    return true;
 }
 
 
@@ -4217,7 +5405,24 @@ void ScheduleRender() {
 // a drag whose source is gone never ends.
 bool g_dragActive = false;
 bool g_renderPending = false;
+// When the drag began, or for a touch or pen drag its latest drag event
+// (TrackDragHover), as one may scroll slowly; OnFlipTick times it out.
 ULONGLONG g_dragStartTick = 0;
+// Whether the drag began from touch or a pen, which alone scrolls the tile
+// area near its edges (TrackEdgeScroll), so the mouse's drag is unchanged.
+bool g_dragTouch = false;
+// The edge scroll's timer, and its step in px per tick, negative upwards.
+DispatcherTimer g_edgeScrollTimer{nullptr};
+double g_edgeScrollStep = 0;
+// How far a press must move before it drags; a shorter move is a click.
+constexpr float kDragSlop = 12;
+// The band along the tile area's top and bottom edges that scrolls it during
+// a touch or pen drag, and the least and most it scrolls per 30ms tick.
+constexpr double kEdgeBand = 48;
+constexpr double kEdgeStepMin = 4;
+constexpr double kEdgeStepMax = 20;
+// How much an element held by touch or a pen grows as it lifts.
+constexpr float kLiftScale = 1.04f;
 // Apps uninstalled during a drag, which FinishDrag forgets once it ends.
 std::vector<std::wstring> g_pendingForget;
 // Where the pointer was on the element EnableDrag started the drag from.
@@ -4407,16 +5612,73 @@ void ToggleSpareArea(int area, bool open) {
 }
 
 
+// EDGE SCROLL TRACKER
+// Scrolls the tile area while a touch or pen drag is within kEdgeBand of its
+// top or bottom edge, faster nearer the edge, and stops once it leaves, as
+// touch has no wheel to reach a group scrolled out of view.
+void TrackEdgeScroll(DragEventArgs const& e) {
+    double step = 0;
+    if (g_tileScroll) {
+        auto p = e.GetPosition(g_tileScroll);
+        double h = g_tileScroll.ActualHeight();
+        // A finger run past the edge scrolls at full speed.
+        double depth = p.Y < kEdgeBand ? p.Y - kEdgeBand
+                       : p.Y > h - kEdgeBand ? p.Y - (h - kEdgeBand)
+                                             : 0;
+        if (p.X >= 0 && p.X < g_tileScroll.ActualWidth() && depth != 0) {
+            double share = std::min(1.0, std::abs(depth) / kEdgeBand);
+            step = (depth < 0 ? -1 : 1) *
+                   (kEdgeStepMin + (kEdgeStepMax - kEdgeStepMin) * share);
+        }
+    }
+    bool was = g_edgeScrollStep != 0;
+    g_edgeScrollStep = step;
+    if (!g_edgeScrollTimer || (step != 0) == was) {
+        return;
+    }
+    if (step != 0) {
+        Log(L"[drag] edge scroll %s", step < 0 ? L"up" : L"down");
+        g_edgeScrollTimer.Start();
+    } else {
+        Log(L"[drag] edge scroll stopped");
+        g_edgeScrollTimer.Stop();
+    }
+}
+
+
+// EDGE SCROLL TICKER
+// Scrolls the tile area one step of the edge scroll, without rebuilding
+// anything, so the drag goes on.
+void OnEdgeScrollTick() {
+    if (!g_dragActive || !g_tileScroll || g_edgeScrollStep == 0) {
+        g_edgeScrollTimer.Stop();
+        return;
+    }
+    double offset = g_tileScroll.VerticalOffset();
+    // A finger held still in the band may raise no drag events, so a scroll
+    // that still moves keeps OnFlipTick from timing the drag out under it.
+    if (g_edgeScrollStep > 0 ? offset < g_tileScroll.ScrollableHeight() : offset > 0) {
+        g_dragStartTick = GetTickCount64();
+    }
+    g_tileScroll.ChangeView(
+        nullptr, wf::IReference<double>(offset + g_edgeScrollStep), nullptr, true);
+}
+
+
 // DRAG HOVER TRACKER
 // Tracks which spare area a drag's pointer is near, from any drag event over
 // the tile area: starts the 1s dwell that opens it, and closes open areas the
-// pointer has left.
+// pointer has left; a touch or pen drag also scrolls near the edges.
 //
 // An open area stays open while the pointer is anywhere below it in the same
 // column, since closing it would pull what the pointer is over up and away.
 void TrackDragHover(DragEventArgs const& e) {
     if (!g_dragActive) {
         return;
+    }
+    if (g_dragTouch) {
+        g_dragStartTick = GetTickCount64();
+        TrackEdgeScroll(e);
     }
     bool tiles = g_drag.kind == DragState::App || g_drag.kind == DragState::TileItem;
     int groups = (int)g_groupViews.size();
@@ -4505,15 +5767,21 @@ void Commit() {
 
 // DRAG FINISHER
 // Finishes a drag, dropped, cancelled or timed out: clears its state and the
-// drop preview, undims the dragged tile, closes the new group zones and spare
-// rows, and runs any redraw or ForgetApp it held back.
+// drop preview, stops the edge scroll, undims the dragged tile, closes the
+// new group zones and spare rows, and runs any redraw or ForgetApp it held
+// back.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
     g_drag = {};
     g_dragActive = false;
+    g_dragTouch = false;
     g_hoverArea = -1;
     if (g_dwellTimer) {
         g_dwellTimer.Stop();
+    }
+    g_edgeScrollStep = 0;
+    if (g_edgeScrollTimer) {
+        g_edgeScrollTimer.Stop();
     }
     if (auto el = g_dragSource) {
         el.Opacity(1);
@@ -4543,61 +5811,243 @@ void FinishDrag(wchar_t const* how) {
 }
 
 
-// DRAG ENABLER
-// Enables dragging an element once the pointer has moved 12px while pressed;
-// XAML's own CanDrag threshold is so small an ordinary click started drags.
-void EnableDrag(UIElement const& el) {
-    struct State {
-        bool pressed = false;
-        wf::Point start{};
-    };
-    auto st = std::make_shared<State>();
-    el.PointerPressed([st](auto&&, xi::PointerRoutedEventArgs const& e) {
-        auto pt = e.GetCurrentPoint(nullptr);
-        st->pressed = pt.Properties().IsLeftButtonPressed() ||
-                      e.Pointer().PointerDeviceType() !=
-                          winrt::Windows::Devices::Input::PointerDeviceType::Mouse;
-        st->start = pt.Position();
-    });
-    el.PointerMoved([st](wf::IInspectable const& s,
-                         xi::PointerRoutedEventArgs const& e) {
-        if (!st->pressed || g_dragActive) {
-            return;
-        }
-        auto pt = e.GetCurrentPoint(nullptr);
-        if (!pt.IsInContact()) {
-            st->pressed = false;
-            return;
-        }
-        float dx = pt.Position().X - st->start.X;
-        float dy = pt.Position().Y - st->start.Y;
-        if (dx * dx + dy * dy < 12 * 12) {
-            return;
-        }
-        st->pressed = false;
-        g_dragActive = true;
-        // Before XAML takes the drag visual from the tile, and dark until the
-        // drag ends, so no light shows on the drag visual or the drop targets.
-        DimReveal(false);
-        g_dragStartTick = GetTickCount64();
-        // A tile's grab offset comes from here, since the one its DragStarting
-        // args report is suspect for a drag StartDragAsync began (#15).
-        g_dragPress = e.GetCurrentPoint(s.as<UIElement>()).Position();
-        Log(L"[drag] started, pointer at %.0f,%.0f on the source", g_dragPress.X,
-            g_dragPress.Y);
-        ToggleNewGroupZones(true);
-        auto op = s.as<UIElement>().StartDragAsync(pt);
+// ELEMENT LIFTER
+// Lifts an element held by touch or a pen, scaling its composition visual up
+// about its centre, or settles it back; shares AddTilt's TransformMatrix.
+void LiftElement(UIElement const& el, bool up) {
+    namespace wfn = winrt::Windows::Foundation::Numerics;
+    auto visual = Hosting::ElementCompositionPreview::GetElementVisual(el);
+    if (!up) {
+        visual.TransformMatrix(wfn::float4x4::identity());
+        return;
+    }
+    auto fe = el.as<FrameworkElement>();
+    wfn::float3 center{(float)fe.ActualWidth() / 2, (float)fe.ActualHeight() / 2, 0};
+    // Built by hand: the MinGW numerics headers declare the scale helper
+    // without defining it.
+    wfn::float4x4 scale{kLiftScale, 0, 0, 0, 0, kLiftScale, 0, 0,
+                        0, 0, 1, 0, 0, 0, 0, 1};
+    visual.TransformMatrix(wfn::make_float4x4_translation(-center) * scale *
+                           wfn::make_float4x4_translation(center));
+}
+
+
+// DRAG STARTER
+// Starts dragging `el` with the pointer of `e`: darkens Reveal, keeps where
+// on `el` the pointer is for the grab offset, shows the new group zones, and
+// hands the pointer to XAML, whose end of the drag runs FinishDrag.
+void StartDrag(UIElement const& el, xi::PointerRoutedEventArgs const& e,
+               bool touch) {
+    g_dragActive = true;
+    g_dragTouch = touch;
+    // Before XAML takes the drag visual from the tile, and dark until the
+    // drag ends, so no light shows on the drag visual or the drop targets.
+    DimReveal(false);
+    g_dragStartTick = GetTickCount64();
+    // A tile's grab offset comes from here, since the one its DragStarting
+    // args report is suspect for a drag StartDragAsync began (#15).
+    g_dragPress = e.GetCurrentPoint(el).Position();
+    Log(L"[drag] started%s, pointer at %.0f,%.0f on the source",
+        touch ? L" by touch or pen" : L"", g_dragPress.X, g_dragPress.Y);
+    ToggleNewGroupZones(true);
+    try {
+        auto op = el.StartDragAsync(e.GetCurrentPoint(nullptr));
         op.Completed([](auto&&, auto&&) {
             if (auto d = g_dispatcher) {
                 d.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
                            [] { FinishDrag(L"completed"); });
             }
         });
+    } catch (winrt::hresult_error const& err) {
+        Log(L"[drag] StartDragAsync failed: 0x%08X", (unsigned)err.code().value);
+        FinishDrag(L"never started");
+    }
+}
+
+
+// DRAG ENABLER
+// Enables dragging an element: with a mouse once the pointer has moved 12px
+// while pressed, and with touch or a pen once a press held until the element
+// lifts has moved 12px, so a quick swipe still scrolls; a hold released
+// without moving opens the element's menu, as in Windows 10.
+// XAML's own CanDrag threshold is so small an ordinary click started drags.
+void EnableDrag(UIElement const& el) {
+    struct State {
+        bool pressed = false;  // a mouse's left button, not yet dragged
+        bool touch = false;    // a touch or pen contact is down
+        bool armed = false;    // that contact was held, so moving now drags
+        bool captured = false; // the held contact's pointer is captured here
+        // From a contact's end until its last input is handled (endTouch).
+        bool settling = false;
+        wf::Point start{};     // where pressed or held, in window DIPs
+        wf::Point held{};      // where held, on the element
+        xi::Pointer pointer{nullptr};
+        // The element's menu, taken off it while a contact is down, since
+        // XAML would open it on the hold, under a finger about to drag.
+        xc::Primitives::FlyoutBase menu{nullptr};
+    };
+    auto st = std::make_shared<State>();
+    // Ends a touch or pen contact: settles the lift, and gives the menu back
+    // once the input that ended the contact is handled, so a right-tap that
+    // XAML raises after a hold cannot open it.
+    auto endTouch = [st](UIElement const& self) {
+        if (st->armed) {
+            LiftElement(self, false);
+        }
+        st->touch = st->armed = st->captured = false;
+        st->pointer = nullptr;
+        st->settling = true;
+        auto restore = [st, weak = winrt::make_weak(self)] {
+            st->settling = false;
+            auto self = weak.get();
+            if (self && st->menu && !st->touch) {
+                self.ContextFlyout(st->menu);
+                st->menu = nullptr;
+            }
+        };
+        if (auto d = g_dispatcher) {
+            d.RunAsync(wui::Core::CoreDispatcherPriority::Low, restore);
+        } else {
+            restore();
+        }
+    };
+    el.PointerPressed([st](wf::IInspectable const& s,
+                           xi::PointerRoutedEventArgs const& e) {
+        auto self = s.as<UIElement>();
+        auto pt = e.GetCurrentPoint(nullptr);
+        auto props = pt.Properties();
+        bool mouse = e.Pointer().PointerDeviceType() ==
+                     winrt::Windows::Devices::Input::PointerDeviceType::Mouse;
+        st->pressed = mouse && props.IsLeftButtonPressed();
+        st->start = pt.Position();
+        // A pen's barrel button or eraser is its right-click, which opens
+        // the menu as a mouse's does.
+        if (mouse || props.IsBarrelButtonPressed() || props.IsRightButtonPressed() ||
+            props.IsEraser()) {
+            // A contact still marked down here lost its end to another
+            // element, and is dropped at once, since endTouch's settling
+            // would swallow this click's menu request.
+            if (st->touch) {
+                Log(L"[drag] mouse or pen button press dropped a touch contact "
+                    L"that never ended here");
+                if (st->armed) {
+                    LiftElement(self, false);
+                }
+                st->touch = st->armed = st->captured = false;
+                st->pointer = nullptr;
+            }
+            st->settling = false;
+            if (st->menu) {
+                self.ContextFlyout(st->menu);
+                st->menu = nullptr;
+            }
+            return;
+        }
+        st->touch = true;
+        st->armed = false;
+        st->pointer = e.Pointer();
+        if (!st->menu && (st->menu = self.ContextFlyout())) {
+            self.ContextFlyout(nullptr);
+        }
     });
-    auto release = [st](auto&&, auto&&) { st->pressed = false; };
-    el.PointerReleased(release);
-    el.PointerCaptureLost(release);
-    el.PointerCanceled(release);
+    // Keeps the hold's request from bubbling to the tile area's menu, as the
+    // element's own is off it.
+    el.ContextRequested([st](auto&&, xi::ContextRequestedEventArgs const& e) {
+        if (st->touch || st->settling) {
+            e.Handled(true);
+        }
+    });
+    el.Holding([st](wf::IInspectable const& s, xi::HoldingRoutedEventArgs const& e) {
+        if (e.HoldingState() != wui::Input::HoldingState::Started || !st->touch ||
+            st->armed || g_dragActive) {
+            return;
+        }
+        auto self = s.as<UIElement>();
+        st->armed = true;
+        st->start = e.GetPosition(nullptr);
+        st->held = e.GetPosition(self);
+        // Takes the contact back from the ScrollViewer, which would pan with
+        // it and keep its moves from this element.
+        bool freed = self.CancelDirectManipulations();
+        // Captured, so moves past the element's edge still reach it.
+        st->captured = st->pointer && self.CapturePointer(st->pointer);
+        LiftElement(self, true);
+        Log(L"[drag] held by touch or pen: lifted, pan cancelled %d, captured %d",
+            freed, st->captured);
+    });
+    el.PointerMoved([st, endTouch](wf::IInspectable const& s,
+                                   xi::PointerRoutedEventArgs const& e) {
+        if (!(st->pressed || st->armed) || g_dragActive) {
+            return;
+        }
+        // A mouse moving while a finger holds the element is not that finger.
+        if (st->armed && st->pointer &&
+            e.Pointer().PointerId() != st->pointer.PointerId()) {
+            return;
+        }
+        auto self = s.as<UIElement>();
+        auto pt = e.GetCurrentPoint(nullptr);
+        if (!pt.IsInContact()) {
+            st->pressed = false;
+            if (st->armed) {
+                endTouch(self);
+            }
+            return;
+        }
+        float dx = pt.Position().X - st->start.X;
+        float dy = pt.Position().Y - st->start.Y;
+        if (dx * dx + dy * dy < kDragSlop * kDragSlop) {
+            return;
+        }
+        bool touch = st->armed;
+        st->pressed = false;
+        if (touch) {
+            endTouch(self);
+            // XAML's drag takes the contact from here on.
+            self.ReleasePointerCaptures();
+        }
+        StartDrag(self, e, touch);
+    });
+    el.PointerReleased([st, endTouch](wf::IInspectable const& s, auto&&) {
+        st->pressed = false;
+        if (!st->touch) {
+            return;
+        }
+        auto self = s.as<UIElement>();
+        bool open = st->armed && !g_dragActive;
+        auto menu = st->menu;
+        auto at = st->held;
+        endTouch(self);
+        if (open && menu) {
+            Log(L"[drag] touch hold released in place: opening the menu");
+            xc::Primitives::FlyoutShowOptions options;
+            options.Position(wf::IReference<wf::Point>(at));
+            menu.ShowAt(self, options);
+        }
+    });
+    auto cancel = [st, endTouch](wf::IInspectable const& s, auto&&) {
+        st->pressed = false;
+        if (st->touch) {
+            if (st->armed && !g_dragActive) {
+                Log(L"[drag] touch hold lost its pointer before moving");
+            }
+            endTouch(s.as<UIElement>());
+        }
+    };
+    el.PointerCaptureLost(cancel);
+    el.PointerCanceled(cancel);
+    // Touch is not captured unless held, so a contact that slides off without
+    // the ScrollViewer taking it ends on another element, unseen here.
+    el.PointerExited([st, endTouch](wf::IInspectable const& s,
+                                    xi::PointerRoutedEventArgs const& e) {
+        if (!st->touch || (st->armed && st->captured) || !st->pointer ||
+            e.Pointer().PointerId() != st->pointer.PointerId()) {
+            return;
+        }
+        Log(L"[drag] touch contact left the element %s: ended",
+            st->armed ? L"after a hold that was not captured" : L"before a hold");
+        endTouch(s.as<UIElement>());
+    });
 }
 
 
@@ -4914,7 +6364,7 @@ void AimReveal(RevealRegion& rg, wf::Point window) {
     }
     float reach = RevealReach(rg);
     // The pointer and size in each frame, asked once per aim and not cached,
-    // so scrolling, the All apps slide and the entrance animation count.
+    // so scrolling and the All apps slide count.
     struct At {
         bool asked = false;
         bool ok = false;
@@ -5131,7 +6581,7 @@ void RestyleReveal() {
 // LEFT RAIL
 // =============================================================================
 // The narrow column of buttons: the hamburger button at the top, and the
-// account, folder, settings and power buttons docked to the bottom.
+// account, folder and power buttons docked to the bottom.
 
 
 // RAIL BUTTON BUILDER
@@ -5177,24 +6627,203 @@ xc::MenuFlyoutItem MenuItem(wchar_t const* text, std::function<void()> onClick,
 }
 
 
+// Side of the account picture on the account button, as in Windows 10.
+constexpr double kAccountPicture = 24;
+
+
+// ACCOUNT BUTTON BUILDER
+// Builds the account button opening `menu`: the account picture, named in its
+// tooltip, or a glyph while the Start settings hide them or there is none.
+xc::Button BuildAccountButton(xc::MenuFlyout const& menu) {
+    bool show = g_start.showUser;
+    std::wstring tip = show && !g_start.userName.empty() ? g_start.userName
+                                                         : L"Account";
+    auto b = RailButton(L"\uE77B", tip.c_str(), nullptr, menu);
+    if (!show || g_start.picture.empty()) {
+        return b;
+    }
+    std::wstring uri = FileUri(g_start.picture);
+    try {
+        xm::Imaging::BitmapImage bmp;
+        bmp.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+        bmp.DecodePixelWidth((int)kAccountPicture);
+        // Weak, as the bitmap outlives a rail that RebuildRail replaced.
+        bmp.ImageFailed([weak = winrt::make_weak(b), uri](auto&&, auto&&) {
+            Log(L"[start] account picture %s failed, showing the glyph",
+                uri.c_str());
+            if (auto button = weak.get(); button && !g_unloading) {
+                button.Content(Glyph(L"\uE77B"));
+            }
+        });
+        bmp.UriSource(wf::Uri(uri));
+        xm::ImageBrush brush;
+        brush.ImageSource(bmp);
+        brush.Stretch(xm::Stretch::UniformToFill);
+        Shapes::Ellipse picture;
+        picture.Width(kAccountPicture);
+        picture.Height(kAccountPicture);
+        picture.Fill(brush);
+        b.Content(picture);
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[start] account picture %s: %08X", uri.c_str(), e.code().value);
+    }
+    return b;
+}
+
+
+// UI thread only: rail menus open now, mod's or Windows', so ApplyPendingStart
+// waits rather than rebuild the rail out from under one.
+int g_railMenusOpen = 0;
+
+
+// Time after a rail menu opens in which a close is refused, as the click
+// that opened it also re-activates Start, which light-dismisses it.
+constexpr ULONGLONG kRailMenuGrace = 500;
+
+
+// RAIL MENU TRACKER
+// Tracks a rail menu's opening and closing in g_railMenusOpen, and logs both,
+// refusing a close within kRailMenuGrace; `once` stops after one closing.
+void TrackRailMenu(xc::Primitives::FlyoutBase const& menu, wchar_t const* name,
+                   bool once) {
+    auto opening = std::make_shared<ULONGLONG>(0);
+    auto opened = std::make_shared<ULONGLONG>(0);
+    auto tokens = std::make_shared<std::array<winrt::event_token, 4>>();
+    (*tokens)[0] = menu.Opening([opening](auto&&, auto&&) {
+        *opening = GetTickCount64();
+    });
+    (*tokens)[1] = menu.Opened([opened, name](auto&&, auto&&) {
+        *opened = GetTickCount64();
+        g_railMenusOpen++;
+        Log(L"[rail] %s menu opened", name);
+    });
+    (*tokens)[2] = menu.Closing(
+        [opening, name](auto&&,
+                        xc::Primitives::FlyoutBaseClosingEventArgs const& e) {
+            ULONGLONG age = GetTickCount64() - *opening;
+            if (*opening && age < kRailMenuGrace && !g_unloading &&
+                IsStartShown()) {
+                e.Cancel(true);
+                Log(L"[rail] %s menu kept open, asked to close after %llums",
+                    name, age);
+            }
+        });
+    (*tokens)[3] = menu.Closed([opened, opening, name, once, tokens](
+                                   wf::IInspectable const& sender, auto&&) {
+        g_railMenusOpen = std::max(0, g_railMenusOpen - 1);
+        Log(L"[rail] %s menu closed after %llums", name,
+            *opened ? GetTickCount64() - *opened : 0ULL);
+        *opening = 0;
+        if (once) {
+            auto flyout = sender.as<xc::Primitives::FlyoutBase>();
+            flyout.Opening((*tokens)[0]);
+            flyout.Opened((*tokens)[1]);
+            flyout.Closing((*tokens)[2]);
+            flyout.Closed((*tokens)[3]);
+        }
+    });
+}
+
+
+// START FLYOUT FINDER
+// Finds the flyout on a button inside Start's own view of runtime class `cls`,
+// such as StartDocked.PowerOptionsView, in Start's hidden tree beside g_root;
+// returns null when this Windows has no such view or button.
+xc::Primitives::FlyoutBase FindStartFlyout(wchar_t const* cls) {
+    if (!g_frameRoot) {
+        return nullptr;
+    }
+    // Breadth first, skipping the mod's own tree.
+    auto search = [](DependencyObject const& from, auto&& match) -> DependencyObject {
+        std::vector<DependencyObject> queue{from};
+        for (size_t i = 0; i < queue.size() && i < 20000; i++) {
+            if (match(queue[i])) return queue[i];
+            if (g_root && queue[i] == g_root) continue;
+            int n = xm::VisualTreeHelper::GetChildrenCount(queue[i]);
+            for (int c = 0; c < n; c++) {
+                queue.push_back(xm::VisualTreeHelper::GetChild(queue[i], c));
+            }
+        }
+        return nullptr;
+    };
+    auto view = search(g_frameRoot, [cls](DependencyObject const& d) {
+        return winrt::get_class_name(d) == cls;
+    });
+    if (!view) {
+        Log(L"[rail] no %s in Start's tree", cls);
+        return nullptr;
+    }
+    xc::Primitives::FlyoutBase flyout{nullptr};
+    search(view, [&flyout](DependencyObject const& d) {
+        if (auto b = d.try_as<xc::Button>(); b && b.Flyout()) {
+            flyout = b.Flyout();
+        } else if (auto fe = d.try_as<FrameworkElement>()) {
+            flyout = xc::Primitives::FlyoutBase::GetAttachedFlyout(fe);
+        }
+        return flyout != nullptr;
+    });
+    Log(L"[rail] %s flyout %s", cls,
+        flyout ? winrt::get_class_name(flyout).c_str() : L"not found");
+    return flyout;
+}
+
+
+// POWER MENU SHOWER
+// Shows Windows 11's own power menu at the rail's power button, with its
+// Update and shut down choices, or else `fallback`, the mod's own.
+void ShowPowerMenu(xc::Button const& button, xc::MenuFlyout const& fallback) {
+    if (auto flyout = FindStartFlyout(L"StartDocked.PowerOptionsView")) {
+        try {
+            TrackRailMenu(flyout, L"Windows' power", true);
+            flyout.ShowAt(button);
+            return;
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[rail] Windows' power menu failed: %08X", e.code().value);
+        }
+    }
+    fallback.ShowAt(button);
+}
+
+
 // THE RAIL BUILDER
-// Builds the rail: the hamburger button on top, the rest docked to the bottom
-// as in Windows 10, watched as one Reveal region.
+// Builds the rail and keeps it in g_rail: the hamburger button on top, with
+// full screen's Pinned tiles and All apps buttons under it, and docked to the
+// bottom as in Windows 10 the account button, the folders Windows' Start
+// settings choose, in their order, and the power button, watched as one
+// Reveal region.
 UIElement BuildRail() {
     ForgetReveal(g_railReveal);
     xc::Grid frame;
     WatchReveal(frame, g_railReveal);
+    xc::StackPanel top;
+    top.VerticalAlignment(VerticalAlignment::Top);
+    frame.Children().Append(top);
     // FitStart sets the tooltip, which names what a click will do.
-    g_hamburger = RailButton(L"\uE700", L"",
-                             [] { ShowAllApps(!g_layout.allApps); });
-    g_hamburger.VerticalAlignment(VerticalAlignment::Top);
-    frame.Children().Append(g_hamburger);
+    g_hamburger = RailButton(L"\uE700", L"", [] {
+        if (IsFullScreen()) {
+            ShowFullView(!g_fullApps);
+        } else {
+            ShowAllApps(!g_layout.allApps);
+            WriteAllAppsSetting(g_layout.allApps);
+        }
+    });
+    top.Children().Append(g_hamburger);
+    g_railViews = xc::StackPanel();
+    g_railViews.Visibility(IsFullScreen() ? Visibility::Visible : Visibility::Collapsed);
+    g_railViews.Children().Append(
+        RailButton(L"\uECA5", L"Pinned tiles", [] { ShowFullView(false); }));
+    g_railViews.Children().Append(
+        RailButton(L"\uE71D", L"All apps", [] { ShowFullView(true); }));
+    top.Children().Append(g_railViews);
 
     xc::StackPanel rail;
     rail.VerticalAlignment(VerticalAlignment::Bottom);
     frame.Children().Append(rail);
 
+    // Windows 10's account menu.
     xc::MenuFlyout user;
+    user.Items().Append(MenuItem(L"Change account settings",
+                                 [] { Launch(L"ms-settings:yourinfo"); }));
     user.Items().Append(MenuItem(L"Lock", [] { LockWorkStation(); }));
     user.Items().Append(
         MenuItem(L"Sign out", [] { RunCommand(L"shutdown.exe", L"/l"); }));
@@ -5206,14 +6835,26 @@ UIElement BuildRail() {
         L"Shut down", [] { RunCommand(L"shutdown.exe", L"/s /hybrid /t 0"); }));
     power.Items().Append(
         MenuItem(L"Restart", [] { RunCommand(L"shutdown.exe", L"/r /t 0"); }));
+    TrackRailMenu(user, L"account", false);
+    TrackRailMenu(power, L"power", false);
 
     auto add = [&](UIElement const& e) { rail.Children().Append(e); };
-    add(RailButton(L"", L"Account", nullptr, user));
-    add(RailButton(L"", L"Documents", [] { Launch(L"shell:Personal"); }));
-    add(RailButton(L"", L"Pictures",
-                   [] { Launch(L"shell:My Pictures"); }));
-    add(RailButton(L"", L"Settings", [] { Launch(L"ms-settings:"); }));
-    add(RailButton(L"", L"Power", nullptr, power));
+    // Windows' own toggle sits in the MainMenu the mod hides.
+    g_companionButton = RailButton(L"\uE8EA", L"", [] { ToggleCompanion(); });
+    add(g_companionButton);
+    UpdateCompanionButton();
+    add(BuildAccountButton(user));
+    for (int i : g_start.places) {
+        StartPlace const& place = kStartPlaces[i];
+        std::wstring target = place.target;
+        add(RailButton(place.glyph, place.name, [target] { Launch(target); }));
+    }
+    auto powerButton = RailButton(L"", L"Power", [] {});
+    powerButton.Click([power](wf::IInspectable const& sender, auto&&) {
+        ShowPowerMenu(sender.as<xc::Button>(), power);
+    });
+    add(powerButton);
+    g_rail = frame;
     return frame;
 }
 
@@ -5449,29 +7090,69 @@ void OpenJumpEntry(std::wstring const& id, int gen, size_t category, size_t entr
 }
 
 
+// JUMP ROW BUDGETER
+// Budgets the Jump List rows a menu shows, headers included: what Start's
+// height holds less the tile menu's own 5 items, the separator and the
+// flyout's padding, as menus are clipped at Start's frame.
+size_t JumpRows() {
+    return (size_t)std::max(3.0, std::floor(g_height / kMenuRowPx) - 7);
+}
+
+
 // JUMP ITEM ADDER
-// Adds an app's Jump List to `menu`: each category's name as a header that
-// takes no clicks, its entries, then a separator; nothing when it has none.
+// Adds an app's Jump List to `menu`, cut to JumpRows: each category's name as
+// a header that takes no clicks, its entries, then a separator; nothing when
+// it has none.
 void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id) {
     if (id.starts_with(L"rss:") || g_unloading) {
         return;
     }
     JumpData data = GetJumpList(id);
+    auto counts = CountJumpRows(data, JumpRows());
+    bool any = false;
     for (size_t c = 0; c < data.categories.size(); c++) {
         auto const& cat = data.categories[c];
+        if (!counts[c]) {
+            continue;
+        }
+        any = true;
         xc::MenuFlyoutItem header;
         header.Text(cat.name);
         header.IsEnabled(false);
         menu.Items().Append(header);
-        for (size_t e = 0; e < cat.entries.size(); e++) {
+        // Entries keep their indexes in the read, which OpenJumpEntry opens.
+        for (size_t e = 0; e < counts[c]; e++) {
             int gen = data.gen;
             menu.Items().Append(MenuItem(cat.entries[e].name.c_str(), [id, gen, c, e] {
                 OpenJumpEntry(id, gen, c, e);
             }, cat.entries[e].file ? L"\uE8A5" : nullptr));
         }
     }
-    if (!data.categories.empty()) {
+    if (any) {
         menu.Items().Append(xc::MenuFlyoutSeparator());
+    }
+}
+
+
+// TASKBAR ITEM ADDER
+// Adds Pin to taskbar or Unpin from taskbar to `more`, as the app is pinned
+// now, or neither for what the taskbar cannot pin or without the pin surface.
+void AddTaskbarItem(xc::MenuFlyoutSubItem const& more, std::wstring const& id,
+                    AppActions const& a) {
+    if (!a.app || g_pinSurface != 1) {
+        return;
+    }
+    TaskbarState state = GetTaskbarState(id);
+    // The shell's verb misses pins of a shortcut other than the app's own,
+    // such as File Explorer's, which IsTilePinned may catch.
+    if (a.taskbarPinned || state.pinned == 1) {
+        more.Items().Append(MenuItem(L"Unpin from taskbar", [id, verb = a.taskbarPinned] {
+            RequestTaskbarPin(id, false, verb);
+        }, L"\uE77A"));
+    } else if (state.canPin != 0) {
+        more.Items().Append(MenuItem(L"Pin to taskbar", [id] {
+            RequestTaskbarPin(id, true);
+        }, L"\uE718"));
     }
 }
 
@@ -5485,8 +7166,11 @@ void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
     more.Icon(Glyph(L"\uE712"));
     AppActions a;
     if (!id.starts_with(L"rss:")) {
+        ForgetTaskbarPins();
         a = ReadAppActions(id);
     }
+    // Ahead of Run as administrator, as in Windows 10.
+    AddTaskbarItem(more, id, a);
     if (a.runAs) {
         more.Items().Append(MenuItem(L"Run as administrator", [id] {
             InvokeAppVerb(id, "RunAs");
@@ -5496,13 +7180,6 @@ void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
         more.Items().Append(MenuItem(L"Open file location", [id] {
             InvokeAppVerb(id, "OpenFileLocation");
         }, L"\uE838"));
-    }
-    if (a.packaged) {
-        std::wstring uri = L"ms-settings:appsfeatures-app?" + a.familyName;
-        more.Items().Append(MenuItem(L"App settings", [uri] {
-            AllowSetForegroundWindow(ASFW_ANY);
-            Launch(uri);
-        }, L"\uE713"));
     }
     if (more.Items().Size() > 0) {
         menu.Items().Append(more);
@@ -5542,10 +7219,22 @@ void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
 // The alphabetical app list with letter headers, a jump grid and a filter.
 
 
+// g_letterHeaders keys for the Recently added and Most used sections, which
+// sort before every letter.
+constexpr wchar_t kSectionRecent = 1;
+constexpr wchar_t kSectionFrequent = 2;
+// The jump grid's cells, filled again on each opening (FillJumpGrid).
+xc::VariableSizedWrapGrid g_jumpLetters{nullptr};
+void FillJumpGrid();
+
+
 // JUMP OVERLAY TOGGLER
 // Shows or hides the letter grid that jumps to a section of the list, dimming
 // the Reveal of the list it covers, or its own as it hides.
 void ShowJumpOverlay(bool show) {
+    if (show && g_jumpLetters) {
+        FillJumpGrid();
+    }
     DimRevealIn(show ? g_listReveal : g_jumpReveal, false);
     if (g_jumpOverlay) {
         g_jumpOverlay.Visibility(show ? Visibility::Visible
@@ -5567,41 +7256,63 @@ void JumpToLetter(wchar_t letter) {
 }
 
 
-// JUMP OVERLAY BUILDER
-// Builds the letter grid, a Reveal region of its own, dimming letters with no
-// apps, which Reveal leaves unlit.
-xc::Grid BuildJumpOverlay() {
+// JUMP GRID FILLER
+// Fills the jump grid from the list as rendered now: a clock for Recently
+// added and a star for Most used, then # and the letters, each dimmed and
+// unlit while the list has no such section.
+void FillJumpGrid() {
     ForgetReveal(g_jumpReveal);
+    g_jumpLetters.Children().Clear();
+    // Adds a cell jumping to section `key`, showing `glyph` or else the letter.
+    auto add = [](wchar_t key, wchar_t const* glyph) {
+        xc::Grid cell;
+        FrameworkElement mark{nullptr};
+        if (glyph) {
+            mark = Glyph(glyph, 20);
+        } else {
+            xc::TextBlock t;
+            t.Text(std::wstring(1, key));
+            t.FontSize(20);
+            mark = t;
+        }
+        mark.HorizontalAlignment(HorizontalAlignment::Center);
+        mark.VerticalAlignment(VerticalAlignment::Center);
+        bool has = g_letterHeaders.count(key) > 0;
+        mark.Opacity(has ? 1.0 : 0.3);
+        cell.Children().Append(mark);
+        cell.Background(Brush(0, 0, 0, 0));
+        if (has) {
+            AddRevealItem(g_jumpReveal, cell);
+            cell.Tapped([key](auto&&, auto&&) { JumpToLetter(key); });
+        }
+        g_jumpLetters.Children().Append(cell);
+    };
+    add(kSectionRecent, L"\uE823");
+    add(kSectionFrequent, L"\uE734");
+    for (wchar_t c : std::wstring(L"#ABCDEFGHIJKLMNOPQRSTUVWXYZ")) {
+        add(c, nullptr);
+    }
+}
+
+
+// JUMP OVERLAY BUILDER
+// Builds the jump grid's overlay, a Reveal region of its own, which
+// FillJumpGrid fills on each opening.
+xc::Grid BuildJumpOverlay() {
     xc::Grid overlay;
     overlay.Background(g_dark ? Brush(0xF0, 0x1F, 0x1F, 0x1F)
                               : Brush(0xF0, 0xE6, 0xE6, 0xE6));
     overlay.Visibility(Visibility::Collapsed);
 
-    xc::VariableSizedWrapGrid letters;
-    letters.Orientation(xc::Orientation::Horizontal);
-    letters.ItemWidth(56);
-    letters.ItemHeight(56);
-    letters.MaximumRowsOrColumns(4);
-    letters.HorizontalAlignment(HorizontalAlignment::Center);
-    letters.VerticalAlignment(VerticalAlignment::Center);
-    for (wchar_t c : std::wstring(L"#ABCDEFGHIJKLMNOPQRSTUVWXYZ")) {
-        xc::Grid cell;
-        xc::TextBlock t;
-        t.Text(std::wstring(1, c));
-        t.FontSize(20);
-        t.HorizontalAlignment(HorizontalAlignment::Center);
-        t.VerticalAlignment(VerticalAlignment::Center);
-        bool has = g_letterHeaders.count(c) > 0;
-        t.Opacity(has ? 1.0 : 0.3);
-        cell.Children().Append(t);
-        cell.Background(Brush(0, 0, 0, 0));
-        if (has) {
-            AddRevealItem(g_jumpReveal, cell);
-            cell.Tapped([c](auto&&, auto&&) { JumpToLetter(c); });
-        }
-        letters.Children().Append(cell);
-    }
-    overlay.Children().Append(letters);
+    g_jumpLetters = xc::VariableSizedWrapGrid();
+    g_jumpLetters.Orientation(xc::Orientation::Horizontal);
+    g_jumpLetters.ItemWidth(56);
+    g_jumpLetters.ItemHeight(56);
+    g_jumpLetters.MaximumRowsOrColumns(4);
+    g_jumpLetters.HorizontalAlignment(HorizontalAlignment::Center);
+    g_jumpLetters.VerticalAlignment(VerticalAlignment::Center);
+    FillJumpGrid();
+    overlay.Children().Append(g_jumpLetters);
     overlay.Tapped([](auto&&, auto&&) { ShowJumpOverlay(false); });
     WatchReveal(overlay, g_jumpReveal);
     return overlay;
@@ -5653,10 +7364,7 @@ UIElement BuildAppRow(AppEntry const& app) {
             }, L"\uE77A"));
         } else {
             menu.Items().Append(MenuItem(L"Pin to Start", [id] {
-                if (g_layout.groups.empty()) {
-                    g_layout.groups.push_back({L"", 0, {}});
-                }
-                AppendTile(g_layout.groups[0].tiles, {id, 1, true});
+                AppendTile(FirstGroupTiles(), {id, 1, true});
                 Commit();
             }, L"\uE718"));
         }
@@ -5700,9 +7408,70 @@ FrameworkElement BuildLetterHeader(wchar_t letter) {
 }
 
 
+// SECTION HEADER BUILDER
+// Builds the title above the Recently added or Most used section, placed as
+// a letter header but smaller than the rows below it, that opens the jump
+// grid when tapped.
+FrameworkElement BuildSectionHeader(wchar_t const* title) {
+    xc::Grid header;
+    header.Height(40);
+    header.Padding(ThicknessHelper::FromLengths(12, 0, 0, 0));
+    xc::TextBlock t;
+    t.Text(title);
+    t.FontSize(12);
+    t.VerticalAlignment(VerticalAlignment::Center);
+    header.Children().Append(t);
+    header.Background(Brush(0, 0, 0, 0));
+    header.Tapped([](auto&&, auto&&) { ShowJumpOverlay(true); });
+    return header;
+}
+
+
+// The gap between full screen's All apps columns, and the column count the
+// list was last rendered with (RefitAppList).
+constexpr double kAppColumnGap = 32;
+int g_appColumnsRendered = 1;
+
+
+// APP LIST COLUMN COUNTER
+// Counts the columns of app rows: 1, or in full screen mode the
+// fullScreenAppColumns setting cut to as many as fit beside the rail.
+int AppListColumns() {
+    if (!IsFullScreen()) {
+        return 1;
+    }
+    double width = (g_fullWidth > 0 ? g_fullWidth : FullScreenSize().Width) -
+                   kRailWidth - 2 * FullScreenPadding();
+    int fit = (int)std::floor((width + kAppColumnGap) / (kListWidth + kAppColumnGap));
+    return std::clamp(std::min<int>(g_settings.fullAppColumns, fit), 1, 6);
+}
+
+
+// APP LIST WIDTH MEASURER
+// Measures the app list's content, the search box above it included: one
+// list's width per column, plus the gaps between them.
+double AppListWidth() {
+    int across = AppListColumns();
+    return across * kListWidth + (across - 1) * kAppColumnGap;
+}
+
+
+// LIST COLUMN WIDTH MEASURER
+// Measures the All apps list's grid column when shown: the list's own width,
+// or in full screen mode everything beside the rail, the list centered in it.
+double ListColumnWidth() {
+    if (!IsFullScreen()) {
+        return kListWidth;
+    }
+    double width = g_fullWidth > 0 ? g_fullWidth : FullScreenSize().Width;
+    return std::max(kListWidth, width - kRailWidth);
+}
+
+
 // THE APP LIST RENDERER
-// Renders the app list for the current filter, with letter headers only
-// when the list is not filtered, and its Reveal items.
+// Renders the app list for the current filter, with its Reveal items, and
+// while it is not filtered, the Recently added and Most used sections on top
+// (g_sections) and letter headers.
 void RenderAppList() {
     if (!g_appList) {
         return;
@@ -5714,13 +7483,80 @@ void RenderAppList() {
     // Each row's top in the list, summed from the fixed heights BuildAppRow and
     // BuildLetterHeader give, as the StackPanel adds no spacing.
     float top = 0;
-    // Appends an app row or letter header with its Reveal item, full width.
-    auto append = [&](FrameworkElement const& el) {
+    int across = AppListColumns();
+    g_appColumnsRendered = across;
+    // Rows waiting to be laid out `across`, as a grid placed before the next
+    // header and at the end, so each letter starts a new row.
+    std::vector<FrameworkElement> pending;
+    auto flush = [&] {
+        if (pending.empty()) return;
+        xc::Grid grid;
+        for (int c = 0; c < 2 * across - 1; c++) {
+            xc::ColumnDefinition cd;
+            cd.Width(GridLengthHelper::FromPixels(c % 2 ? kAppColumnGap : kListWidth));
+            grid.ColumnDefinitions().Append(cd);
+        }
+        int rows = ((int)pending.size() + across - 1) / across;
+        for (int r = 0; r < rows; r++) {
+            xc::RowDefinition rd;
+            rd.Height(GridLengthHelper::Auto());
+            grid.RowDefinitions().Append(rd);
+        }
+        float height = (float)pending[0].Height();
+        for (int i = 0; i < (int)pending.size(); i++) {
+            int r = i / across, c = i % across;
+            xc::Grid::SetRow(pending[i], r);
+            xc::Grid::SetColumn(pending[i], 2 * c);
+            AddRevealItem(g_listReveal, pending[i], frame,
+                          {(float)(c * (kListWidth + kAppColumnGap)), top + r * height,
+                           (float)kListWidth, height});
+            grid.Children().Append(pending[i]);
+        }
+        top += rows * height;
+        g_appList.Children().Append(grid);
+        pending.clear();
+    };
+    // Appends a row or header, with its Reveal item, full width, when `lit`.
+    auto append = [&](FrameworkElement const& el, bool lit = true) {
+        flush();
         float height = (float)el.Height();
-        AddRevealItem(g_listReveal, el, frame, {0, top, 0, height});
+        if (lit) {
+            AddRevealItem(g_listReveal, el, frame, {0, top, 0, height});
+        }
         top += height;
         g_appList.Children().Append(el);
     };
+    // Appends an app row, held for a grid while the list has columns.
+    auto appendRow = [&](FrameworkElement const& el) {
+        if (across > 1) {
+            pending.push_back(el);
+        } else {
+            append(el);
+        }
+    };
+    // Appends a section under its header, leaving out apps no longer listed.
+    auto section = [&](wchar_t const* title, std::vector<std::wstring> const& ids,
+                       wchar_t key) {
+        bool headed = false;
+        for (auto const& id : ids) {
+            auto app = std::find_if(g_apps.begin(), g_apps.end(),
+                                    [&](AppEntry const& a) { return a.id == id; });
+            if (app == g_apps.end()) {
+                continue;
+            }
+            if (!headed) {
+                auto header = BuildSectionHeader(title);
+                g_letterHeaders.emplace(key, header);
+                append(header);
+                headed = true;
+            }
+            appendRow(BuildAppRow(*app).as<FrameworkElement>());
+        }
+    };
+    if (g_filter.empty()) {
+        section(L"Recently added", g_sections.recent, kSectionRecent);
+        section(L"Most used", g_sections.frequent, kSectionFrequent);
+    }
     wchar_t current = 0;
     for (auto const& app : g_apps) {
         if (!g_filter.empty() &&
@@ -5734,9 +7570,21 @@ void RenderAppList() {
             g_letterHeaders.emplace(letter, header);
             append(header);
         }
-        append(BuildAppRow(app).as<FrameworkElement>());
+        appendRow(BuildAppRow(app).as<FrameworkElement>());
     }
+    flush();
     RelightReveal(g_listReveal, g_appList);
+}
+
+
+// APP LIST REFITTER
+// Renders the app list again when its column count changed, as full screen
+// mode, its setting or the screen's width changes; never mid-drag, which
+// rebuilding the list would end.
+void RefitAppList() {
+    if (g_appList && !g_dragActive && AppListColumns() != g_appColumnsRendered) {
+        RenderAppList();
+    }
 }
 
 
@@ -5785,9 +7633,9 @@ UIElement BuildAppColumn() {
 
     // A Canvas lays the list out at full width however narrow its grid
     // column gets, so a slide moves the list instead of squashing it.
-    col.Width(kListWidth);
+    col.Width(AppListWidth());
     // A Canvas measures without a height limit, which would lay out every row.
-    col.Height(kStartHeight);
+    col.Height(g_height);
     xc::Canvas host;
     host.Children().Append(col);
     g_appClip = xm::RectangleGeometry();
@@ -5814,27 +7662,56 @@ constexpr int kSlideMs = 280;
 constexpr int kMinSlideMs = 100;
 
 
+// LIST SHOWN CHECKER
+// Checks whether the All apps list shows: as g_layout.allApps says, or in
+// full screen mode while its All apps view shows.
+bool ListShown() {
+    return IsFullScreen() ? g_fullApps : g_layout.allApps;
+}
+
+
 // LIST WIDTH SETTER
 // Sets the All apps list column to `width` and Start's width to match, the
-// list's content moving left by what the column lacks; the root's SizeChanged
-// resizes the backdrop and frame clips in the same layout pass.
+// list's content moving left by what the column lacks, and places Start and
+// the mobile device panel again; the root's SizeChanged resizes the backdrop
+// and frame clips in the same layout pass.
 void SetListWidth(double width) {
     g_listWidth = width;
     // Pixels rather than Auto, so the column cannot grow back to fit anything.
     g_root.ColumnDefinitions().GetAt(1).Width(GridLengthHelper::FromPixels(width));
     if (g_appColumn && g_appClip) {
-        xc::Canvas::SetLeft(g_appColumn, width - kListWidth);
-        g_appClip.Rect({0, 0, (float)width, (float)kStartHeight});
+        // Centered in full screen, where the column spans the screen, and
+        // padded as the tiles are, the bottom only at the end of the scroll.
+        double content = AppListWidth();
+        double pad = IsFullScreen() ? FullScreenPadding() : 0;
+        g_appColumn.Width(content + 2 * pad);
+        g_appColumn.as<xc::Grid>().Padding(ThicknessHelper::FromLengths(pad, pad, pad, 0));
+        if (g_appList) g_appList.Margin(ThicknessHelper::FromLengths(0, 0, 0, pad));
+        xc::Canvas::SetLeft(g_appColumn, IsFullScreen() ? (width - content) / 2 - pad
+                                                        : width - kListWidth);
+        g_appClip.Rect({0, 0, (float)width, (float)g_height});
     }
-    g_root.Width(kRailWidth + width + kTileAreaInset +
-                 g_shownColumns * (g_grid.groupWidth + g_grid.columnGap));
+    if (IsFullScreen()) {
+        g_root.Width(g_fullWidth > 0 ? g_fullWidth
+                                     : std::numeric_limits<double>::quiet_NaN());
+    } else {
+        g_root.Width(kRailWidth + width + kTileAreaInset +
+                     g_shownColumns * (g_grid.groupWidth + g_grid.columnGap));
+    }
+    // In the same frame, so the mobile device panel keeps pace with a slide,
+    // as does a placement that moves Start's left edge as it widens.
+    if (g_settings.position != kPosWindows && !IsFullScreen() && g_injected) {
+        ApplyPlacement();
+    } else {
+        PlaceCompanion();
+    }
 }
 
 
 // SLIDE ENDER
-// Ends any running slide and puts the list where g_layout.allApps says,
-// collapsing it when hidden; opening Start calls it, so Start never opens
-// mid-slide.
+// Ends any running slide and puts the list where ListShown says, collapsing
+// it when hidden, and the tile area away behind full screen's All apps view;
+// opening Start calls it, so Start never opens mid-slide.
 void EndSlide() {
     if (g_slideToken) {
         xm::CompositionTarget::Rendering(g_slideToken);
@@ -5844,11 +7721,15 @@ void EndSlide() {
     if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
         return;
     }
-    bool shown = g_layout.allApps;
-    SetListWidth(shown ? kListWidth : 0);
+    bool shown = ListShown();
+    SetListWidth(shown ? ListColumnWidth() : 0);
     if (g_appColumn) {
         g_appColumn.Visibility(shown ? Visibility::Visible
                                      : Visibility::Collapsed);
+    }
+    if (g_tileScroll) {
+        g_tileScroll.Visibility(IsFullScreen() && g_fullApps ? Visibility::Collapsed
+                                                             : Visibility::Visible);
     }
 }
 
@@ -5870,7 +7751,7 @@ void StepSlide() {
         RefitColumns();
         return;
     }
-    // ExponentialEase EaseOut with exponent 6, as PlayEntrance uses.
+    // ExponentialEase EaseOut with exponent 6, Windows 10's slide curve.
     double eased = (1 - std::exp(-6 * t)) / (1 - std::exp(-6.0));
     try {
         SetListWidth(g_slideFrom + (g_slideTo - g_slideFrom) * eased);
@@ -5882,15 +7763,16 @@ void StepSlide() {
 
 
 // ALL APPS SLIDER
-// Slides the All apps list toward what g_layout.allApps says from wherever it
-// is now, so a toggle mid-slide reverses it smoothly.
+// Slides the All apps list toward what ListShown says from wherever it is
+// now, so a toggle mid-slide reverses it smoothly; full screen's views switch
+// without one.
 void SlideAllApps() {
     if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
         return;
     }
-    double target = g_layout.allApps ? kListWidth : 0;
+    double target = ListShown() ? kListWidth : 0;
     double distance = std::abs(target - g_listWidth);
-    if (distance < 0.5) {
+    if (distance < 0.5 || IsFullScreen()) {
         EndSlide();
         return;
     }
@@ -5913,14 +7795,14 @@ void SlideAllApps() {
 
 
 // START FITTER
-// Fits Start to the layout: sets the All apps list column as g_layout.allApps
-// says, or leaves it to a running slide, and Start's width to the rail, that
-// column and the group columns.
+// Fits Start to the layout: sets the All apps list column as ListShown says,
+// or leaves it to a running slide, and Start's width to the rail, that column
+// and the group columns, or in full screen mode to the work area.
 void FitStart() {
     if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
         return;
     }
-    bool shown = g_layout.allApps;
+    bool shown = ListShown();
     if (!g_slideToken) {
         EndSlide();
     } else if ((shown ? kListWidth : 0) != g_slideTo) {
@@ -5932,17 +7814,18 @@ void FitStart() {
     }
     if (g_hamburger) {
         xc::ToolTipService::SetToolTip(
-            g_hamburger,
-            winrt::box_value(shown ? L"Hide all apps" : L"Show all apps"));
+            g_hamburger, winrt::box_value(IsFullScreen() && shown ? L"Show pinned tiles"
+                                          : shown                ? L"Hide all apps"
+                                                                 : L"Show all apps"));
     }
 }
 
 
 // ALL APPS SHOWER
-// Shows or hides the All apps list as `show` says, sliding it, and saves the
-// choice in the layout; the hamburger button calls it, and so will Start
-// settings (#7).
-void ShowAllApps(bool show) {
+// Shows or hides the All apps list as `show` says, sliding it unless `slide`
+// is false, and saves the choice in the layout; the hamburger button and
+// Windows' Start settings (ApplyPendingStart) call it.
+void ShowAllApps(bool show, bool slide) {
     if (g_layout.allApps == show) {
         return;
     }
@@ -5952,10 +7835,30 @@ void ShowAllApps(bool show) {
     if (g_layoutLoaded) {
         SaveLayout();
     }
-    SlideAllApps();
+    if (slide) {
+        SlideAllApps();
+    } else {
+        EndSlide();
+    }
     FitStart();
     // After SlideAllApps, so the redraw's FitStart leaves the slide running.
     RefitColumns();
+}
+
+
+// FULL SCREEN VIEW SHOWER
+// Shows full screen's All apps view, the list in place of the tiles, when
+// `apps`, else its tiles, as Windows 10's Pinned tiles and All apps buttons
+// did; not saved, as Start opens on the tiles.
+void ShowFullView(bool apps) {
+    if (!IsFullScreen() || g_fullApps == apps) {
+        return;
+    }
+    g_fullApps = apps;
+    Log(L"[full] %s view", apps ? L"All apps" : L"tiles");
+    // So the list never shows again under a jump grid left open.
+    ShowJumpOverlay(false);
+    FitStart();
 }
 
 
@@ -6008,6 +7911,8 @@ NowPlayingMap g_nowPlaying;
 // The recentToasts setting the tiles last rendered with, so ApplySettings can
 // tell when a change needs a redraw.
 int g_toastsRendered = 0;
+// The recentFileNames setting the tiles last rendered with, likewise.
+bool g_recentNamesRendered = false;
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 // Tile elements that only an image-load handler reaches, held strongly (see
@@ -6520,8 +8425,9 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 
 
 // RECENT FILE FACE MAKER
-// Makes a Recent files face: the file's thumbnail filling it, shaded only
-// along the bottom under its name and the branding.
+// Makes a Recent files face as a feed tile draws a headline: the file's
+// thumbnail filling it under a 45% shade, its name at the top while the
+// recentFileNames setting is on, else the thumbnail unshaded.
 xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     xc::Grid face;
     xc::Image img{nullptr};
@@ -6538,28 +8444,26 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     if (img) {
         face.Children().Append(img);
     }
-    // A scrim rather than a full shade, so the picture above stays bright.
-    xm::LinearGradientBrush scrim;
-    scrim.StartPoint({0, 0});
-    scrim.EndPoint({0, 1});
-    for (auto [offset, alpha] : {std::pair{0.45, 0}, std::pair{1.0, 0x99}}) {
-        xm::GradientStop stop;
-        stop.Offset(offset);
-        stop.Color(wui::ColorHelper::FromArgb((uint8_t)alpha, 0, 0, 0));
-        scrim.GradientStops().Append(stop);
+    bool named = g_settings.recentNames;
+    // FaceFrame's shade at the 45% a feed headline uses, only under a name.
+    if (named) {
+        xc::Grid shade;
+        shade.Background(Brush(45 * 255 / 100, 0, 0, 0));
+        face.Children().Append(shade);
     }
-    xc::Grid shade;
-    shade.Background(scrim);
-    face.Children().Append(shade);
     face.RequestedTheme(ElementTheme::Dark);
     AddBranding(face, chrome, true, true);
+    if (!named) {
+        return face;
+    }
     auto stack = ContentStack(true);
-    stack.VerticalAlignment(VerticalAlignment::Bottom);
+    bool large = chrome.size == 3;
     xc::TextBlock name;
     name.Text(thumb.name);
-    StyleText(name, L"caption");
+    StyleText(name, large ? L"subtitle" : L"base");
+    name.TextWrapping(TextWrapping::WrapWholeWords);
     name.TextTrimming(TextTrimming::CharacterEllipsis);
-    name.MaxLines(1);
+    name.MaxLines(large ? 6 : 3);
     stack.Children().Append(name);
     face.Children().Append(stack);
     return face;
@@ -6726,7 +8630,7 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
 // BADGE MAKER
 // Makes the badge for a tile from a badge value: a count (capped at 99+) or a
 // glyph name, or nullptr when there is nothing to show.
-FrameworkElement MakeBadge(std::wstring const& value, int size) {
+FrameworkElement MakeBadge(std::wstring const& value) {
     if (value.empty() || value == L"0" || value == L"none") {
         return nullptr;
     }
@@ -6743,21 +8647,16 @@ FrameworkElement MakeBadge(std::wstring const& value, int size) {
         int n = _wtoi(value.c_str());
         xc::TextBlock t;
         t.Text(n > 99 ? L"99+" : std::to_wstring(n));
-        t.FontSize(size == 0 ? 10 : 12);
+        t.FontSize(12);
         t.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
         badge = t;
     } else {
         auto it = kGlyphs.find(value);
-        badge = Glyph(it == kGlyphs.end() ? L"" : it->second, size == 0 ? 10 : 12);
+        badge = Glyph(it == kGlyphs.end() ? L"" : it->second, 12);
     }
     badge.IsHitTestVisible(false);
-    if (size == 0) {
-        badge.HorizontalAlignment(HorizontalAlignment::Right);
-        badge.VerticalAlignment(VerticalAlignment::Top);
-        badge.Margin(ThicknessHelper::FromLengths(0, 2, 4, 0));
-        return badge;
-    }
-    // Centered in a strip placed like a branding row, to line up with the name.
+    // Centered in a strip placed like a branding row, to line up with the name,
+    // on a Small tile too, which shows no name.
     badge.VerticalAlignment(VerticalAlignment::Center);
     xc::Grid slot;
     slot.Height(kBrandRow);
@@ -6789,7 +8688,7 @@ void SetBadge(std::shared_ptr<TileChrome> const& chrome) {
         root.Children().RemoveAt(index);
     }
     chrome->badgeValue = value;
-    chrome->badge = MakeBadge(value, chrome->size);
+    chrome->badge = MakeBadge(value);
     if (!chrome->badge) {
         ReserveBadgeRoom(*chrome, 0);
         return;
@@ -7902,7 +9801,8 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
     // The plain icon face: the static face, and a live tile's last face after
     // any toast or added feed (BuildLiveFaces).
     xc::Grid iconFace;
-    double scale = g_grid.small / 48;
+    // Unzoomed, so full screen's larger tiles keep their icons' size.
+    double scale = g_grid.small / g_grid.zoom / 48;
     // The strip AddBranding keeps for the name, which a Small tile never shows.
     double nameRoom = tile.showName && tile.size != 0 ? kBrandRoom : 0;
     FrameworkElement icon{nullptr};
@@ -8110,6 +10010,15 @@ xc::Grid BuildGapStrip(int gi, xc::Canvas const& canvas) {
 }
 
 
+// FOCUS PARKER
+// Parks keyboard focus on g_focusSink, which ends a group name's editing.
+void ParkFocus() {
+    if (g_focusSink) {
+        g_focusSink.Focus(FocusState::Programmatic);
+    }
+}
+
+
 // GROUP BUILDER
 // Builds a group: a drag grip, an editable name, its canvas of tiles, each at
 // its own cell, and the gap strip below; registers the canvas in
@@ -8133,9 +10042,29 @@ UIElement BuildGroup(int gi) {
     name.Background(Brush(0, 0, 0, 0));
     name.BorderThickness(ThicknessHelper::FromUniformLength(0));
     name.FontSize(14);
+    // A tab stop only once clicked, as Start focuses its first tab stop
+    // whenever a click re-activates it, which showed the name as a box.
+    name.IsTabStop(false);
+    auto press = [](wf::IInspectable const& s, auto&&) {
+        auto box = s.as<xc::TextBox>();
+        if (!box.IsTabStop()) {
+            box.IsTabStop(true);
+            box.Focus(FocusState::Pointer);
+        }
+    };
+    name.AddHandler(UIElement::PointerPressedEvent(),
+                    winrt::box_value(xi::PointerEventHandler(press)), true);
+    name.KeyDown([](auto&&, xi::KeyRoutedEventArgs const& e) {
+        if (e.Key() == winrt::Windows::System::VirtualKey::Enter) {
+            e.Handled(true);
+            ParkFocus();
+        }
+    });
     name.LostFocus([gi](wf::IInspectable const& s, auto&&) {
+        auto box = s.as<xc::TextBox>();
+        box.IsTabStop(false);
         if (gi < (int)g_layout.groups.size()) {
-            g_layout.groups[gi].name = s.as<xc::TextBox>().Text();
+            g_layout.groups[gi].name = box.Text();
             SaveLayout();
         }
     });
@@ -8360,16 +10289,18 @@ UIElement BuildNewGroupZone(int column) {
 
 
 // GRID READER
-// Reads the tile grid the settings ask for, in px.
+// Reads the tile grid the settings ask for, in px, zoomed in full screen mode.
 TileGrid GridFromSettings() {
     TileGrid grid;
-    grid.small = g_settings.tileSize;
-    grid.gap = g_settings.tileGap;
+    // Windows 10 drew larger tiles in full screen, with icons and names as is.
+    grid.zoom = IsFullScreen() ? g_settings.fullScreenScale / 100.0 : 1;
+    grid.small = g_settings.tileSize * grid.zoom;
+    grid.gap = g_settings.tileGap * grid.zoom;
     grid.cell = grid.small + grid.gap;
     grid.cells = g_settings.groupCells;
     grid.groupWidth = grid.cell * grid.cells;
-    grid.columnGap = g_settings.columnGap;
-    grid.groupGap = g_settings.groupGap;
+    grid.columnGap = g_settings.columnGap * grid.zoom;
+    grid.groupGap = g_settings.groupGap * grid.zoom;
     return grid;
 }
 
@@ -8400,18 +10331,51 @@ bool SyncGrid() {
 }
 
 
-// SHOWN COLUMN COUNTER
-// Counts the group columns to show: g_layout.columns, cut to as many as fit
-// across the work area of the monitor Start is on, beside the rail and the All
-// apps list; logs each new cut.
-int CountShownColumns() {
-    int columns = std::clamp(g_layout.columns, 1, kMaxColumns);
+// FULL SCREEN PADDER
+// Pads the tile area in full screen mode by half a Medium tile, one cell.
+double FullScreenPadding() {
+    return g_grid.cell;
+}
+
+
+// TILE AREA PADDER
+// Pads the group columns as the screen mode asks: centered with
+// FullScreenPadding all around in full screen, else inset from the list.
+void PadTileArea() {
+    if (IsFullScreen()) {
+        double pad = FullScreenPadding();
+        // The last column's own gap counts toward the right padding, so the
+        // tiles themselves sit centered.
+        g_tileColumns.Margin(ThicknessHelper::FromLengths(pad, pad, pad - g_grid.columnGap, pad));
+        g_tileColumns.HorizontalAlignment(HorizontalAlignment::Center);
+    } else {
+        // A margin on the content rather than ScrollViewer.Padding, which
+        // insets the clip and left a band where scrolled tiles vanished.
+        g_tileColumns.Margin(ThicknessHelper::FromLengths(kTileAreaInset, 16, 0, 16));
+        g_tileColumns.HorizontalAlignment(HorizontalAlignment::Stretch);
+    }
+}
+
+
+// COLUMN FIT COUNTER
+// Counts the group columns that fit, 1 to kMaxColumns, across the work area of
+// the monitor Start is on, beside the rail, the All apps list, the mobile
+// device panel and what SideRoom keeps clear, or in full screen mode beside
+// the rail alone; fills `where` with that work area, for the log.
+int FitColumns(std::wstring* where = nullptr) {
+    double step = g_grid.groupWidth + g_grid.columnGap;
+    if (IsFullScreen()) {
+        double width = FullScreenSize().Width;
+        if (where) *where = L"full screen " + std::to_wstring((int)width) + L" DIPs";
+        double room = width - kRailWidth - 2 * FullScreenPadding() + g_grid.columnGap;
+        return std::clamp((int)std::floor(room / step), 1, kMaxColumns);
+    }
     HWND wnd = FindStartWindow();
     HMONITOR monitor = wnd ? MonitorFromWindow(wnd, MONITOR_DEFAULTTONEAREST)
                            : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
     MONITORINFO info{sizeof(info)};
     if (!GetMonitorInfoW(monitor, &info)) {
-        return columns;
+        return kMaxColumns;
     }
     UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
     if (!dpi) {
@@ -8425,19 +10389,31 @@ int CountShownColumns() {
     if (g_slideToken) {
         list = std::max({list, g_slideFrom, g_slideTo});
     }
-    double room = w * 96.0 / dpi - 2 * kScreenMargin - kRailWidth - list -
-                  kTileAreaInset;
-    int fit = std::clamp(
-        (int)std::floor(room / (g_grid.groupWidth + g_grid.columnGap)), 1,
-        kMaxColumns);
+    double room = w * 96.0 / dpi - SideRoom() - kRailWidth - list -
+                  kTileAreaInset - CompanionRoom();
+    if (where) {
+        wchar_t s[64];
+        swprintf_s(s, L"work area %dx%d @ %d%%", w, h, MulDiv(dpi, 100, 96));
+        *where = s;
+    }
+    return std::clamp((int)std::floor(room / step), 1, kMaxColumns);
+}
+
+
+// SHOWN COLUMN COUNTER
+// Counts the group columns to show: g_layout.columns, cut to as many as fit
+// (FitColumns); logs each new cut.
+int CountShownColumns() {
+    int columns = std::clamp(g_layout.columns, 1, kMaxColumns);
+    std::wstring where;
+    int fit = FitColumns(&where);
     static std::wstring logged;
     if (fit >= columns) {
         logged.clear();
         return columns;
     }
-    wchar_t line[96];
-    swprintf_s(line, L"[fit] columns %d -> %d (work area %dx%d @ %d%%)", columns,
-               fit, w, h, MulDiv(dpi, 100, 96));
+    wchar_t line[128];
+    swprintf_s(line, L"[fit] columns %d -> %d (%s)", columns, fit, where.c_str());
     if (logged != line) {
         logged = line;
         Log(L"%s", line);
@@ -8457,10 +10433,12 @@ void RenderTiles() {
     if (SyncGrid() && g_layoutLoaded) {
         SaveLayout();
     }
+    PadTileArea();
     g_tileColumns.Children().Clear();
     DetachTileCallbacks();
     g_chromes.clear();
     g_toastsRendered = g_settings.toasts;
+    g_recentNamesRendered = g_settings.recentNames;
     HWND wnd = FindStartWindow();
     UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
     g_iconScale = (dpi ? dpi : GetDpiForSystem()) / 96.0;
@@ -8567,15 +10545,14 @@ void RefitColumns() {
 
 // TILE AREA BUILDER
 // Builds the scrolling tile area, which tracks the pointer for Reveal and whose
-// right-click menu sets the number of group columns, the theme, tile style and
-// background, and adds feed tiles.
+// right-click menu sets the number of group columns, full screen mode, the
+// theme, tile style and background, and adds feed tiles.
 UIElement BuildTileArea() {
     xc::ScrollViewer scroll;
+    // Before RenderTiles, whose FitStart shows or hides it (EndSlide).
+    g_tileScroll = scroll;
     g_tileColumns = xc::StackPanel();
     g_tileColumns.Orientation(xc::Orientation::Horizontal);
-    // A margin on the content rather than ScrollViewer.Padding, which insets
-    // the clip and left a band where scrolled tiles vanished short of the frame.
-    g_tileColumns.Margin(ThicknessHelper::FromLengths(kTileAreaInset, 16, 0, 16));
     scroll.Content(g_tileColumns);
     // Stretched to the viewport, so a new group zone's host reaches the bottom
     // of the tile area even when every column is short.
@@ -8584,16 +10561,23 @@ UIElement BuildTileArea() {
     // Refilled on opening, so each submenu checks the choice now in effect.
     auto fillMenu = [](xc::MenuFlyout const& menu) {
         menu.Items().Clear();
+        xc::MenuFlyoutSubItem columns;
+        columns.Text(L"Group columns");
         for (int n = 1; n <= kMaxColumns; n++) {
-            menu.Items().Append(MenuItem(
-                (std::to_wstring(n) + (n == 1 ? L" column" : L" columns")).c_str(),
-                [n] {
-                    g_layout.columns = n;
-                    Commit();
-                }));
+            xc::ToggleMenuFlyoutItem item;
+            item.Text(std::to_wstring(n) + (n == 1 ? L" column" : L" columns"));
+            item.IsChecked(g_layout.columns == n);
+            item.Click([n](auto&&, auto&&) {
+                g_layout.columns = n;
+                Commit();
+            });
+            columns.Items().Append(item);
         }
-        menu.Items().Append(xc::MenuFlyoutSeparator());
+        menu.Items().Append(columns);
         for (int ci = 0; ci < (int)std::size(kChoices); ci++) {
+            if (ci == kFullScreenChoice) {
+                continue;
+            }
             auto const& spec = kChoices[ci];
             xc::MenuFlyoutSubItem sub;
             sub.Text(spec.menu);
@@ -8610,8 +10594,7 @@ UIElement BuildTileArea() {
         menu.Items().Append(MenuItem(L"Add RSS feed tile...", [] {
             ShowFeedDialog(L"Add RSS feed tile", L"", L"Add tile",
                            [](std::wstring const& url) {
-                if (g_layout.groups.empty()) g_layout.groups.push_back({L"", 0, {}});
-                AppendTile(g_layout.groups[0].tiles, {L"rss:" + url, 2, true});
+                AppendTile(FirstGroupTiles(), {L"rss:" + url, 2, true});
                 Commit();
             });
         }));
@@ -9451,8 +11434,8 @@ wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
 // =============================================================================
 // THEME AND MOTION
 // =============================================================================
-// Applies the theme, tile style and background, follows Windows' accent and,
-// in Automatic, its app mode, and plays the tile entrance when Start opens.
+// Applies the theme, tile style and background, and follows Windows' accent
+// and, in Automatic, its app mode.
 
 
 // DARK MODE DETECTOR
@@ -9626,14 +11609,28 @@ void BuildBackdrop() {
 
 // FRAME ROUNDER
 // Rounds the window frame's corners in Fluent style and squares them in
-// Metro: g_root's background, the tint, and clips on g_root's and the
-// backdrop sprite's visuals, which also clip content at the corners.
+// Metro and full screen: g_root's background, the tint, and clips on g_root's
+// and the backdrop sprite's visuals, which also clip content at the corners;
+// strokes the Fluent frame's edge as Windows 11 does the mobile device panel.
 void RoundFrame() {
-    float radius = g_layout.tileStyle.value == kFluent ? kFrameRadius : 0;
+    // Full screen meets the screen's edges, where rounding would show gaps.
+    float radius =
+        g_layout.tileStyle.value == kFluent && !IsFullScreen() ? kFrameRadius : 0;
     auto corners = CornerRadiusHelper::FromUniformRadius(radius);
     g_root.CornerRadius(corners);
     if (g_tintLayer) {
         g_tintLayer.CornerRadius(corners);
+    }
+    if (g_frameStroke) {
+        HWND wnd = FindStartWindow();
+        UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
+        // One physical pixel, as layout rounding widens 1 DIP at 150% to 2px.
+        g_frameStroke.BorderThickness(
+            ThicknessHelper::FromUniformLength(96.0 / (dpi ? dpi : GetDpiForSystem())));
+        g_frameStroke.CornerRadius(corners);
+        g_frameStroke.BorderBrush(g_dark ? Brush(0x33, 0xFF, 0xFF, 0xFF)
+                                         : Brush(0x33, 0, 0, 0));
+        g_frameStroke.Visibility(radius > 0 ? Visibility::Visible : Visibility::Collapsed);
     }
     wf::Size size{(float)g_root.ActualWidth(), (float)g_root.ActualHeight()};
     try {
@@ -9711,14 +11708,39 @@ void RedrawTiles() {
 }
 
 
+// SCREEN MODE APPLIER
+// Applies full screen mode turning on or off, opening on the tiles: shows
+// the rail's view buttons, then places, sizes and fits Start again.
+void ApplyScreenMode() {
+    bool full = IsFullScreen();
+    if (full == g_fullShown) {
+        return;
+    }
+    g_fullShown = full;
+    g_fullApps = false;
+    Log(L"[full] full screen %s", full ? L"on" : L"off");
+    if (g_railViews) {
+        g_railViews.Visibility(full ? Visibility::Visible : Visibility::Collapsed);
+    }
+    UpdateCompanionButton();
+    ShowJumpOverlay(false);
+    RefitAppList();
+    ApplyPlacement();
+    FitStart();
+}
+
+
 // APPEARANCE APPLIER
-// Applies a theme, tile style or background change at once, without
-// restarting Start: re-themes the root and redraws the tiles.
+// Applies a theme, tile style, background or full screen change at once,
+// without restarting Start: re-themes the root and redraws the tiles.
 void ApplyAppearance() {
-    Log(L"[theme] theme %s, tiles %s, background %s",
+    Log(L"[theme] theme %s, tiles %s, background %s, full screen %s",
         kChoices[0].names[g_layout.theme.value],
         kChoices[1].names[g_layout.tileStyle.value],
-        kChoices[2].names[g_layout.background.value]);
+        kChoices[2].names[g_layout.background.value],
+        kChoices[kFullScreenChoice].names[g_layout.fullScreen.value]);
+    // First, as the frame's corners follow it (RoundFrame).
+    ApplyScreenMode();
     ApplyTheme();
     RedrawTiles();
 }
@@ -9726,7 +11748,8 @@ void ApplyAppearance() {
 
 // APPEARANCE CHOOSER
 // Chooses value `value` of kChoices[`choice`] from the tile area menu, saves
-// it, and applies it; it holds until its Windhawk setting next changes.
+// it, and applies it (ApplyAppearance); it holds until its Windhawk setting
+// next changes.
 void ChooseAppearance(int choice, int value) {
     (g_layout.*kChoices[choice].field).value = value;
     if (g_layoutLoaded) {
@@ -9756,49 +11779,6 @@ void OnColorValuesChanged() {
 }
 
 
-// ENTRANCE PLAYER
-// Plays Windows 10's tile entrance: each group column rises and fades in,
-// staggered left to right.
-void PlayEntrance() {
-    if (!g_tileColumns) {
-        return;
-    }
-    xa::Storyboard sb;
-    auto children = g_tileColumns.Children();
-    for (uint32_t i = 0; i < children.Size(); i++) {
-        auto col = children.GetAt(i).as<FrameworkElement>();
-        if (!col.RenderTransform().try_as<xm::TranslateTransform>()) {
-            col.RenderTransform(xm::TranslateTransform());
-        }
-        auto begin = std::chrono::milliseconds(40 * i);
-        auto dur = DurationHelper::FromTimeSpan(std::chrono::milliseconds(450));
-        xa::ExponentialEase ease;
-        ease.Exponent(6);
-        ease.EasingMode(xa::EasingMode::EaseOut);
-
-        xa::DoubleAnimation rise;
-        rise.From(80.0);
-        rise.To(0.0);
-        rise.Duration(dur);
-        rise.BeginTime(wf::TimeSpan(begin));
-        rise.EasingFunction(ease);
-        xa::Storyboard::SetTarget(rise, col.RenderTransform());
-        xa::Storyboard::SetTargetProperty(rise, L"Y");
-        sb.Children().Append(rise);
-
-        xa::DoubleAnimation fade;
-        fade.From(0.0);
-        fade.To(1.0);
-        fade.Duration(dur);
-        fade.BeginTime(wf::TimeSpan(begin));
-        xa::Storyboard::SetTarget(fade, col);
-        xa::Storyboard::SetTargetProperty(fade, L"Opacity");
-        sb.Children().Append(fade);
-    }
-    sb.Begin();
-}
-
-
 
 // =============================================================================
 // OPEN DETECTION
@@ -9815,14 +11795,21 @@ winrt::event_token g_visibilityToken{};
 
 
 // HIDDEN MARKER
-// Marks Start as hidden by `signal`, so its next activation is an opening, and
-// dims the Reveal lights so it opens dark.
+// Marks Start as hidden by `signal`, so its next activation is an opening,
+// dims the Reveal lights so it opens dark, and asks for the Start buttons and
+// a new Recently added and Most used pick.
 void MarkHidden(wchar_t const* signal) {
     g_hiddenBy = signal;
     g_hiddenAt = GetTickCount64();
     g_sawHide = true;
     Log(L"[visibility] hidden, by %s", signal);
     DimReveal(false);
+    // Taskbar buttons come and go while Start is hidden, moving a centered
+    // taskbar's Start button.
+    RequestButtonRead();
+    // Picked while Start is out of sight, so the list never rebuilds under
+    // the pointer, and after the launch that closed it.
+    RequestSectionsPick();
 }
 
 
@@ -9844,7 +11831,8 @@ void CALLBACK WatchCloak(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG,
 
 // OPENING WATCHER
 // Watches for Start being hidden, through the shell's cloak and the
-// CoreWindow's visibility; call on the UI thread when injecting.
+// CoreWindow's visibility, and places Start as it shows; call on the UI
+// thread when injecting.
 void WatchOpenings() {
     // System-wide, since the shell may cloak Start from its own process.
     if (!g_cloakHook) {
@@ -9857,7 +11845,11 @@ void WatchOpenings() {
             [](auto&&, wui::Core::VisibilityChangedEventArgs const& e) {
                 if (!e.Visible()) {
                     MarkHidden(L"visibility");
+                    return;
                 }
+                // The shell has moved the window to the opening monitor by now.
+                ApplyPlacement();
+                RequestButtonRead();
             });
     }
     // Not a hide signal, so it leaves the focus timing fallback on.
@@ -9903,7 +11895,7 @@ wchar_t const* DetectOpening(ULONGLONG awayMs) {
     }
     wchar_t const* by = g_hiddenBy;
     g_hiddenBy = nullptr;
-    // A system that never sends a hide signal must not lose the entrance.
+    // A system that never sends a hide signal must not lose its openings.
     if (!by && !g_sawHide && awayMs > 1000) {
         by = L"focus timing";
     }
@@ -9925,6 +11917,1409 @@ std::wstring DescribeForeground() {
     swprintf_s(text, L"%s in %s %u", cls,
                pid == GetCurrentProcessId() ? L"Start, pid" : L"pid", pid);
     return text;
+}
+
+
+
+// =============================================================================
+// PLACEMENT
+// =============================================================================
+// Places Start in its CoreWindow, which the shell sizes to the work area of the
+// monitor Start opens on, through Windows' FrameRoot; Remove hands it back.
+
+// One property of one of Windows' own elements that the mod overrides: its
+// name for the log, Windows' latest local value, which RestoreOverrides puts
+// back, and the mod's value, null while Windows' value holds.
+struct Override {
+    DependencyObject el{nullptr};
+    DependencyProperty prop{nullptr};
+    wchar_t const* name = L"";
+    wf::IInspectable windows{nullptr};
+    wf::IInspectable ours{nullptr};
+    int64_t token = 0;
+};
+std::vector<Override> g_overrides;
+// Set while the mod writes an overridden property, so OnOverrideChanged takes
+// only Windows' writes.
+bool g_inPlacement = false;
+// Set while a placement waits on the dispatcher (QueuePlacement).
+bool g_placementQueued = false;
+// The sides of its window Start is anchored to, which its resize grips keep
+// still (UpdateGrips).
+HorizontalAlignment g_anchorH = HorizontalAlignment::Left;
+VerticalAlignment g_anchorV = VerticalAlignment::Bottom;
+// Set when Start, though anchored, can grow only toward its anchored side,
+// so UpdateGrips shows both grips across or up and down.
+bool g_bothGripsH = false;
+bool g_bothGripsV = false;
+// Set while Windows' own placement holds (ApplyPlacement).
+bool g_windowsPlacement = true;
+
+// Where FrameRoot puts Start in its window; `windows` leaves it to Windows,
+// and `bothH` and `bothV` ask for the grips on both sides (g_bothGripsH).
+struct Placement {
+    bool windows = true;
+    HorizontalAlignment h = HorizontalAlignment::Left;
+    VerticalAlignment v = VerticalAlignment::Bottom;
+    Thickness margin{};
+    bool bothH = false, bothV = false;
+};
+
+// The resize under way (BuildGrips): its grip and pointer, how far from the
+// grip's edge the pointer grabbed it, the column count it last asked for, the
+// limits read as it began, and whether the height changed.
+struct ResizeState {
+    bool active = false;
+    int grip = -1;
+    uint32_t pointer = 0;
+    wf::Point grab{};
+    int columns = 0;
+    int fit = kMaxColumns;
+    double maxHeight = kStartHeight;
+    bool resized = false;
+    // Start's bounds in window DIPs as it began, and the sides that stay
+    // still, from which ResizeTo measures.
+    wf::Rect bounds{};
+    HorizontalAlignment pinH = HorizontalAlignment::Left;
+    VerticalAlignment pinV = VerticalAlignment::Bottom;
+    // Set under Start button placement, which ChoosePlacement then holds at
+    // the still sides, as its clamps would move them under the pointer.
+    bool pinned = false;
+};
+ResizeState g_resize;
+
+// Start's CoreWindow and its monitor: rects in physical pixels, the window's
+// size in DIPs, and the work area's insets inside the window in DIPs.
+struct StartGeometry {
+    HWND wnd = nullptr;
+    HMONITOR monitor = nullptr;
+    RECT window{}, work{};
+    double scale = 1;  // DIPs per physical pixel
+    double width = 0, height = 0;
+    Thickness inset{};
+};
+
+// Start button rects by monitor in physical pixels, from UI Automation
+// (RunButtonThread), and the event that asks for a new read.
+std::mutex g_buttonMutex;
+std::map<HMONITOR, RECT> g_buttonRects;
+HANDLE g_buttonWake = nullptr;
+std::thread g_buttonThread;
+// CLSID_CUIAutomation, spelled out as MinGW's uuid library may not define it.
+constexpr GUID kClsidCuiAutomation = {
+    0xff48dba4, 0x60ef, 0x4201, {0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e}};
+
+
+// VALUE COMPARER
+// Compares two boxed values of the types placement writes; false for any
+// other type unless both are the same object.
+bool SameValue(wf::IInspectable const& a, wf::IInspectable const& b) {
+    if (a == b) return true;
+    if (!a || !b) return false;
+    if (auto x = a.try_as<wf::IReference<double>>()) {
+        auto y = b.try_as<wf::IReference<double>>();
+        return y && (x.Value() == y.Value() ||
+                     (std::isnan(x.Value()) && std::isnan(y.Value())));
+    }
+    if (auto x = a.try_as<wf::IReference<Thickness>>()) {
+        auto y = b.try_as<wf::IReference<Thickness>>();
+        return y && x.Value() == y.Value();
+    }
+    if (auto x = a.try_as<wf::IReference<HorizontalAlignment>>()) {
+        auto y = b.try_as<wf::IReference<HorizontalAlignment>>();
+        return y && x.Value() == y.Value();
+    }
+    if (auto x = a.try_as<wf::IReference<VerticalAlignment>>()) {
+        auto y = b.try_as<wf::IReference<VerticalAlignment>>();
+        return y && x.Value() == y.Value();
+    }
+    if (auto x = a.try_as<wf::IReference<Visibility>>()) {
+        auto y = b.try_as<wf::IReference<Visibility>>();
+        return y && x.Value() == y.Value();
+    }
+    if (auto x = a.try_as<wf::IReference<GridLength>>()) {
+        auto y = b.try_as<wf::IReference<GridLength>>();
+        return y && x.Value() == y.Value();
+    }
+    return false;
+}
+
+
+// OVERRIDE WRITER
+// Writes an override's value to its element: the mod's, else Windows' saved
+// one, cleared when Windows had none and bound again when it was a binding.
+void WriteOverride(Override const& o) {
+    bool was = g_inPlacement;
+    g_inPlacement = true;
+    try {
+        if (o.ours) {
+            o.el.SetValue(o.prop, o.ours);
+        } else if (!o.windows || o.windows == DependencyProperty::UnsetValue()) {
+            o.el.ClearValue(o.prop);
+        } else if (auto be = o.windows.try_as<Data::BindingExpression>()) {
+            if (auto fe = o.el.try_as<FrameworkElement>()) {
+                fe.SetBinding(o.prop, be.ParentBinding());
+            }
+        } else {
+            o.el.SetValue(o.prop, o.windows);
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[place] writing %s failed: %08X", o.name, e.code().value);
+    }
+    g_inPlacement = was;
+}
+
+
+// PLACEMENT QUEUER
+// Queues ApplyPlacement for after the current event, once however often it
+// is asked before then.
+void QueuePlacement() {
+    if (g_placementQueued || !g_dispatcher) {
+        return;
+    }
+    g_placementQueued = true;
+    g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
+        g_placementQueued = false;
+        if (!g_unloading && g_injected) {
+            ApplyPlacement();
+        }
+    });
+}
+
+
+// OVERRIDE CHANGE HANDLER
+// Handles Windows writing an overridden property, as it does when the taskbar
+// alignment, the monitor or the DPI changes: keeps the value to restore,
+// writes the mod's back, and queues a placement.
+void OnOverrideChanged(size_t index) {
+    if (g_inPlacement || g_unloading || index >= g_overrides.size()) {
+        return;
+    }
+    Override& o = g_overrides[index];
+    auto local = o.el.ReadLocalValue(o.prop);
+    // An animation changes the effective value under the mod's local one.
+    if (o.ours && SameValue(local, o.ours)) {
+        return;
+    }
+    o.windows = local;
+    Log(L"[place] Windows wrote %s", o.name);
+    if (o.ours) {
+        WriteOverride(o);
+    }
+    QueuePlacement();
+}
+
+
+// PROPERTY OVERRIDER
+// Overrides `prop` of Windows' element `el` with `value`, or hands it back to
+// Windows' value when null; the first override saves Windows' value and
+// watches for Windows writing it again (OnOverrideChanged).
+void OverrideProperty(DependencyObject const& el, DependencyProperty const& prop,
+                      wchar_t const* name, wf::IInspectable const& value) {
+    size_t i = 0;
+    while (i < g_overrides.size() &&
+           !(g_overrides[i].el == el && g_overrides[i].prop == prop)) {
+        i++;
+    }
+    if (i == g_overrides.size()) {
+        if (!value) {
+            return;
+        }
+        Override o;
+        o.el = el;
+        o.prop = prop;
+        o.name = name;
+        o.windows = el.ReadLocalValue(prop);
+        o.token = el.RegisterPropertyChangedCallback(
+            prop, [i](auto&&, auto&&) { OnOverrideChanged(i); });
+        g_overrides.push_back(std::move(o));
+    }
+    Override& o = g_overrides[i];
+    // Unchanged writes are skipped, as each one would lay Start out again.
+    if (value ? SameValue(o.ours, value) : !o.ours) {
+        return;
+    }
+    o.ours = value;
+    WriteOverride(o);
+}
+
+
+// OVERRIDE RESTORER
+// Restores Windows' latest value of every overridden property and stops
+// watching them, for Remove and for a Start that rebuilt its UI.
+void RestoreOverrides() {
+    for (auto& o : g_overrides) {
+        try {
+            o.el.UnregisterPropertyChangedCallback(o.prop, o.token);
+        } catch (...) {
+        }
+        o.ours = nullptr;
+        WriteOverride(o);
+    }
+    g_overrides.clear();
+}
+
+
+// START GEOMETRY READER
+// Reads where Start's window and its monitor's work area are into `geo`;
+// false while Start has no window.
+bool ReadStartGeometry(StartGeometry& geo) {
+    geo.wnd = FindStartWindow();
+    if (!geo.wnd || !GetWindowRect(geo.wnd, &geo.window)) {
+        return false;
+    }
+    geo.monitor = MonitorFromWindow(geo.wnd, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO info{sizeof(info)};
+    if (!GetMonitorInfoW(geo.monitor, &info)) {
+        return false;
+    }
+    geo.work = info.rcWork;
+    UINT dpi = GetDpiForWindow(geo.wnd);
+    geo.scale = 96.0 / (dpi ? dpi : GetDpiForSystem());
+    geo.width = (geo.window.right - geo.window.left) * geo.scale;
+    geo.height = (geo.window.bottom - geo.window.top) * geo.scale;
+    // Zero where the window stops at the work area, as the shell sizes it.
+    auto inset = [&](LONG d) { return std::max<LONG>(0, d) * geo.scale; };
+    geo.inset = {inset(geo.work.left - geo.window.left),
+                 inset(geo.work.top - geo.window.top),
+                 inset(geo.window.right - geo.work.right),
+                 inset(geo.window.bottom - geo.work.bottom)};
+    return true;
+}
+
+
+// START BUTTON LOCATOR
+// Locates the Start button on `monitor`'s taskbar in physical pixels: on the
+// primary taskbar from its hidden Start window, which follows the button as
+// taskbar buttons come and go, elsewhere from the last UI Automation read.
+std::optional<RECT> StartButtonRect(HMONITOR monitor) {
+    HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr);
+    if (tray && MonitorFromWindow(tray, MONITOR_DEFAULTTONEAREST) == monitor) {
+        HWND start = FindWindowExW(tray, nullptr, L"Start", nullptr);
+        RECT rc;
+        if (start && GetWindowRect(start, &rc) && !IsRectEmpty(&rc)) {
+            return rc;
+        }
+    }
+    std::lock_guard lock(g_buttonMutex);
+    auto it = g_buttonRects.find(monitor);
+    if (it != g_buttonRects.end()) {
+        return it->second;
+    }
+    return std::nullopt;
+}
+
+
+// FRAME WIDTH READER
+// Reads how wide Start is now in DIPs, with the mobile device panel beside it.
+double FrameWidth() {
+    double w = g_root.Width();
+    return (std::isnan(w) ? g_root.ActualWidth() : w) + CompanionRoom();
+}
+
+
+// EDGE PADDING READER
+// Reads the space kept between Start and the work area's edges in DIPs: the
+// edge padding setting, but at least Windows 11's gap with Fluent tiles.
+double EdgePadding() {
+    double pad = g_settings.edgePadding;
+    return g_layout.tileStyle.value == kFluent ? std::max(pad, kScreenMargin) : pad;
+}
+
+
+// SIDE ROOM MEASURER
+// Measures what the work area's width loses to keeping Start off its edges
+// in DIPs: the edge padding twice, or Windows' own margin with its placement.
+double SideRoom() {
+    return g_settings.position == kPosWindows ? 2 * kScreenMargin
+                                               : 2.0 * EdgePadding();
+}
+
+
+// HEIGHT LIMIT READER
+// Reads the tallest Start can be on the monitor it is on now, in DIPs: the
+// work area's height less what SideRoom keeps clear at its top and bottom.
+double MaxStartHeight() {
+    StartGeometry geo;
+    double height = ReadStartGeometry(geo)
+                        ? geo.height - geo.inset.Top - geo.inset.Bottom
+                        : (double)Window::Current().Bounds().Height;
+    return std::max(kMinStartHeight, height - SideRoom());
+}
+
+
+// FULL SCREEN SIZE READER
+// Reads the size full screen Start covers in DIPs: the work area of the
+// monitor its window is on.
+wf::Size FullScreenSize() {
+    StartGeometry geo;
+    if (ReadStartGeometry(geo)) {
+        return {(float)(geo.width - geo.inset.Left - geo.inset.Right),
+                (float)(geo.height - geo.inset.Top - geo.inset.Bottom)};
+    }
+    auto bounds = Window::Current().Bounds();
+    return {bounds.Width, bounds.Height};
+}
+
+
+// HEIGHT FITTER
+// Fits Start's height to the layout's, clamped to `max` or what the monitor
+// holds (MaxStartHeight), without saving the clamp, so one height serves
+// every monitor, or in full screen mode its size to FullScreenSize; sets
+// g_height, g_root, the All apps list's clip and the mobile device panel.
+void FitHeight(double max = 0) {
+    if (!g_root) {
+        return;
+    }
+    double height;
+    if (IsFullScreen()) {
+        auto size = FullScreenSize();
+        height = size.Height;
+        if (size.Width != g_fullWidth) {
+            g_fullWidth = size.Width;
+            RefitAppList();
+            SetListWidth(ListShown() ? ListColumnWidth() : 0);
+        }
+    } else {
+        double asked = g_layout.height > 0 ? g_layout.height : kStartHeight;
+        height = std::clamp(asked, kMinStartHeight, max > 0 ? max : MaxStartHeight());
+    }
+    if (height == g_height && g_root.Height() == height) {
+        return;
+    }
+    g_height = height;
+    g_root.Height(height);
+    if (g_appClip) {
+        g_appClip.Rect({0, 0, (float)g_listWidth, (float)height});
+    }
+    // The panel is as tall as Start, mid-resize too.
+    PlaceCompanion();
+}
+
+
+// PLACEMENT CHOOSER
+// Chooses where FrameRoot puts Start in its window, from full screen mode,
+// the Start position settings, the Start button's rect and a resize under way,
+// or Windows' own placement when asked for or the button cannot be found.
+Placement ChoosePlacement() {
+    Placement p;
+    int mode = g_settings.position;
+    StartGeometry geo;
+    bool known = ReadStartGeometry(geo);
+    if (IsFullScreen()) {
+        // At the work area's top left, whatever the Start position.
+        p.windows = false;
+        p.h = HorizontalAlignment::Left;
+        p.v = VerticalAlignment::Top;
+        if (known) p.margin = geo.inset;
+        return p;
+    }
+    if (g_resize.active && g_resize.pinned && known) {
+        // The still sides stay where they were as the resize began.
+        auto const& b = g_resize.bounds;
+        p.windows = false;
+        p.h = g_resize.pinH;
+        p.v = g_resize.pinV;
+        if (p.h == HorizontalAlignment::Right) {
+            p.margin.Right = geo.width - (b.X + b.Width) - CompanionRoom();
+        } else {
+            p.margin.Left = b.X;
+        }
+        if (p.v == VerticalAlignment::Top) {
+            p.margin.Top = b.Y;
+        } else {
+            p.margin.Bottom = geo.height - (b.Y + b.Height);
+        }
+        return p;
+    }
+    if (mode == kPosWindows || !known) {
+        return p;
+    }
+    double pad = EdgePadding();
+    Thickness m{geo.inset.Left + pad, geo.inset.Top + pad, geo.inset.Right + pad,
+                geo.inset.Bottom + pad};
+    if (mode == kPosFixed) {
+        p.windows = false;
+        int across = g_settings.across, upDown = g_settings.upDown;
+        p.h = across == kAcrossCenter  ? HorizontalAlignment::Center
+              : across == kAcrossRight ? HorizontalAlignment::Right
+                                       : HorizontalAlignment::Left;
+        p.v = upDown == kUpDownMiddle ? VerticalAlignment::Center
+              : upDown == kUpDownTop  ? VerticalAlignment::Top
+                                      : VerticalAlignment::Bottom;
+        p.margin = m;
+        return p;
+    }
+    auto button = StartButtonRect(geo.monitor);
+    if (!button) {
+        static HMONITOR logged = nullptr;
+        if (logged != geo.monitor) {
+            logged = geo.monitor;
+            Log(L"[place] no Start button found on this monitor, using Windows' "
+                L"placement");
+        }
+        return p;
+    }
+    p.windows = false;
+    p.margin = m;
+    LONG cx = (button->left + button->right) / 2;
+    LONG cy = (button->top + button->bottom) / 2;
+    if (cx < geo.work.left || cx >= geo.work.right) {
+        // A taskbar on a side edge: Start beside it, its top at the button's,
+        // or its bottom at the screen's when that would leave the screen.
+        bool left = cx < geo.work.left;
+        p.h = left ? HorizontalAlignment::Left : HorizontalAlignment::Right;
+        double y = std::max(m.Top, (button->top - geo.window.top) * geo.scale);
+        double hi = geo.height - m.Bottom - g_height;
+        if (y <= hi || hi < m.Top) {
+            p.v = VerticalAlignment::Top;
+            p.margin.Top = hi < m.Top ? m.Top : y;
+            p.margin.Bottom = 0;
+            // Touching the bottom, Start can grow only upward.
+            p.bothV = hi - y < 1;
+        } else {
+            p.v = VerticalAlignment::Bottom;
+        }
+    } else {
+        // An auto-hidden taskbar overlaps the work area, so the button's
+        // half of the monitor tells which edge it is on.
+        bool top = cy < geo.work.top ||
+                   (cy < geo.work.bottom && cy < (geo.work.top + geo.work.bottom) / 2);
+        p.v = top ? VerticalAlignment::Top : VerticalAlignment::Bottom;
+        // Start's left edge meets the button's, as in Windows 10, or its
+        // right edge the screen's when that would leave the screen.
+        double x = std::max(m.Left, (button->left - geo.window.left) * geo.scale);
+        double hi = geo.width - m.Right - FrameWidth();
+        if (x <= hi || hi < m.Left) {
+            p.h = HorizontalAlignment::Left;
+            p.margin.Left = hi < m.Left ? m.Left : x;
+            p.margin.Right = 0;
+            // With no room for one more group column, Start can grow only left.
+            p.bothH = hi - x < g_grid.groupWidth + g_grid.columnGap;
+        } else {
+            p.h = HorizontalAlignment::Right;
+        }
+    }
+    return p;
+}
+
+
+// PLACEMENT APPLIER
+// Applies where Start sits in its window (ChoosePlacement) to Windows'
+// FrameRoot, and in every mode lifts FrameRoot's own size limits, so that
+// Start's size is the mod's; call on the UI thread.
+void ApplyPlacement() {
+    if (!g_injected || !g_frameRoot || !g_root || g_unloading) {
+        return;
+    }
+    auto frame = g_frameRoot;
+    double nan = std::numeric_limits<double>::quiet_NaN();
+    double inf = std::numeric_limits<double>::infinity();
+    auto set = [&](DependencyProperty const& prop, wchar_t const* name,
+                   wf::IInspectable const& value) {
+        OverrideProperty(frame, prop, name, value);
+    };
+    using FE = FrameworkElement;
+    set(FE::WidthProperty(), L"FrameRoot.Width", winrt::box_value(nan));
+    set(FE::HeightProperty(), L"FrameRoot.Height", winrt::box_value(nan));
+    set(FE::MinWidthProperty(), L"FrameRoot.MinWidth", winrt::box_value(0.0));
+    set(FE::MinHeightProperty(), L"FrameRoot.MinHeight", winrt::box_value(0.0));
+    set(FE::MaxWidthProperty(), L"FrameRoot.MaxWidth", winrt::box_value(inf));
+    set(FE::MaxHeightProperty(), L"FrameRoot.MaxHeight", winrt::box_value(inf));
+    // First, as a side taskbar's placement reads the height.
+    FitHeight();
+    Placement p = ChoosePlacement();
+    // Windows' frame can span the whole window, which no alignment across
+    // moves, so a center or right anchor becomes an offset from the left.
+    auto across = p.h;
+    Thickness margin = p.margin;
+    StartGeometry geo;
+    if (!p.windows && p.h != HorizontalAlignment::Left && ReadStartGeometry(geo)) {
+        double fw = FrameWidth();
+        double x = p.h == HorizontalAlignment::Right
+                       ? geo.width - p.margin.Right - fw
+                       : (p.margin.Left + geo.width - p.margin.Right - fw) / 2;
+        across = HorizontalAlignment::Left;
+        margin.Left = std::max(0.0, x);
+        margin.Right = 0;
+    }
+    wf::IInspectable none{nullptr};
+    set(FE::HorizontalAlignmentProperty(), L"FrameRoot.HorizontalAlignment",
+        p.windows ? none : winrt::box_value(across));
+    set(FE::VerticalAlignmentProperty(), L"FrameRoot.VerticalAlignment",
+        p.windows ? none : winrt::box_value(p.v));
+    set(FE::MarginProperty(), L"FrameRoot.Margin",
+        p.windows ? none : winrt::box_value(margin));
+    set(xc::Grid::PaddingProperty(), L"FrameRoot.Padding",
+        p.windows ? none : winrt::box_value(Thickness{}));
+    // Start hangs from the side FrameRoot is anchored to, so a shorter Start
+    // than FrameRoot's other content stays at the anchor.
+    g_root.VerticalAlignment(p.windows || p.v == VerticalAlignment::Bottom
+                                 ? VerticalAlignment::Bottom
+                             : p.v == VerticalAlignment::Top ? VerticalAlignment::Top
+                                                             : VerticalAlignment::Center);
+    // Inside a stretched FrameRoot, Start keeps to its own left and bottom.
+    auto h = p.windows ? frame.HorizontalAlignment() : p.h;
+    auto v = p.windows ? frame.VerticalAlignment() : p.v;
+    g_anchorH = h == HorizontalAlignment::Stretch ? HorizontalAlignment::Left : h;
+    g_anchorV = v == VerticalAlignment::Stretch ? VerticalAlignment::Bottom : v;
+    g_bothGripsH = p.bothH;
+    g_bothGripsV = p.bothV;
+    g_windowsPlacement = p.windows;
+    UpdateGrips();
+    PlaceCompanion();
+    static std::wstring logged;
+    wchar_t line[160];
+    if (p.windows) {
+        swprintf_s(line, L"[place] Windows' placement");
+    } else {
+        swprintf_s(line, L"[place] align %d/%d, margin %.0f,%.0f,%.0f,%.0f", (int)p.h,
+                   (int)p.v, margin.Left, margin.Top, margin.Right, margin.Bottom);
+    }
+    // A slide moves Start every frame, so only where it settles is logged.
+    if (logged != line && !g_slideToken) {
+        logged = line;
+        Log(L"%s", line);
+    }
+}
+
+
+// FRAME LOGGER
+// Logs FrameRoot's and AnimationRoot's children and the sizes, margins and
+// alignments Windows gave them, with Start's window and work area, which
+// shows how Windows places its frame.
+void LogFrame(xc::Panel const& frame) {
+    // Describes one element: class#name, visibility, sizes and placement.
+    auto describe = [](FrameworkElement const& fe) {
+        auto m = fe.Margin();
+        Thickness pad{};
+        if (auto grid = fe.try_as<xc::Grid>()) pad = grid.Padding();
+        wchar_t s[480];
+        swprintf_s(s,
+                   L"%s#%s %s, size %.0fx%.0f, min %.0fx%.0f, max %.0fx%.0f, "
+                   L"actual %.0fx%.0f, align %d/%d, margin %.0f,%.0f,%.0f,%.0f, "
+                   L"padding %.0f,%.0f,%.0f,%.0f",
+                   winrt::get_class_name(fe).c_str(), fe.Name().c_str(),
+                   fe.Visibility() == Visibility::Visible ? L"visible" : L"collapsed",
+                   fe.Width(), fe.Height(), fe.MinWidth(), fe.MinHeight(),
+                   fe.MaxWidth(), fe.MaxHeight(), fe.ActualWidth(),
+                   fe.ActualHeight(), (int)fe.HorizontalAlignment(),
+                   (int)fe.VerticalAlignment(), m.Left, m.Top, m.Right, m.Bottom,
+                   pad.Left, pad.Top, pad.Right, pad.Bottom);
+        return std::wstring(s);
+    };
+    try {
+        Log(L"[frame] %s", describe(frame).c_str());
+        for (auto const& child : frame.Children()) {
+            auto fe = child.try_as<FrameworkElement>();
+            if (!fe) continue;
+            Log(L"[frame]   %s", describe(fe).c_str());
+            auto panel = fe.try_as<xc::Panel>();
+            if (!panel || fe.Name() != L"AnimationRoot") continue;
+            for (auto const& inner : panel.Children()) {
+                if (auto ife = inner.try_as<FrameworkElement>()) {
+                    Log(L"[frame]     %s", describe(ife).c_str());
+                }
+            }
+        }
+        StartGeometry geo;
+        auto content = Window::Current().Content().try_as<FrameworkElement>();
+        if (ReadStartGeometry(geo) && content) {
+            Log(L"[frame] window %ld,%ld %ldx%ld, work area %ld,%ld %ldx%ld, "
+                L"%.0f%%, content %.0fx%.0f DIPs",
+                geo.window.left, geo.window.top, geo.window.right - geo.window.left,
+                geo.window.bottom - geo.window.top, geo.work.left, geo.work.top,
+                geo.work.right - geo.work.left, geo.work.bottom - geo.work.top,
+                100 / geo.scale, content.ActualWidth(), content.ActualHeight());
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[frame] logging failed: %08X", e.code().value);
+    }
+}
+
+
+
+// =============================================================================
+// RESIZE GRIPS
+// =============================================================================
+// Thin strips along Start's free edges that resize it as Windows 10's did:
+// the height freely, the width in whole group columns (g_layout.columns).
+
+// One grip: the edge it sits on, -1, 0 or 1 across (left, none, right) and up
+// and down (top, none, bottom), and its element.
+struct Grip {
+    int dx = 0, dy = 0;
+    xc::Border el{nullptr};
+};
+std::vector<Grip> g_grips;
+// The grip under the pointer, -1 for none, whose cursor the window shows.
+int g_gripHover = -1;
+
+// The cursor the window showed before a grip's, put back as the pointer
+// leaves the grips, and whether one is saved, as it may be null.
+wui::Core::CoreCursor g_cursorBefore{nullptr};
+bool g_cursorSaved = false;
+
+
+// GRIP CURSOR SETTER
+// Sets the window's cursor to the resize arrows for grip `index`, or, for -1,
+// back to the cursor it showed before.
+void SetGripCursor(int index) {
+    try {
+        auto core = Window::Current().CoreWindow();
+        if (index < 0 || index >= (int)g_grips.size()) {
+            if (g_cursorSaved) {
+                core.PointerCursor(g_cursorBefore ? g_cursorBefore
+                                                  : wui::Core::CoreCursor(
+                                                        wui::Core::CoreCursorType::Arrow, 0));
+            }
+            g_cursorBefore = nullptr;
+            g_cursorSaved = false;
+            return;
+        }
+        if (!g_cursorSaved) {
+            g_cursorBefore = core.PointerCursor();
+            g_cursorSaved = true;
+        }
+        using T = wui::Core::CoreCursorType;
+        int dx = g_grips[index].dx, dy = g_grips[index].dy;
+        T type = !dx   ? T::SizeNorthSouth
+                 : !dy ? T::SizeWestEast
+                 : dx == dy ? T::SizeNorthwestSoutheast
+                            : T::SizeNortheastSouthwest;
+        core.PointerCursor(wui::Core::CoreCursor(type, 0));
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[resize] setting the cursor failed: %08X", e.code().value);
+    }
+}
+
+
+// ROOT BOUNDS READER
+// Reads where Start is in its window, in DIPs.
+wf::Rect RootBounds() {
+    return g_root.TransformToVisual(nullptr).TransformBounds(
+        {0, 0, (float)g_root.ActualWidth(), (float)g_root.ActualHeight()});
+}
+
+
+// RESIZE PINNER
+// Pins the sides `st` keeps still to those across from its grip, from the
+// anchors otherwise, and under Start button placement caps its column count
+// and height to what fits on the screen from them.
+void PinResize(ResizeState& st) {
+    auto const& grip = g_grips[st.grip];
+    st.pinH = g_anchorH;
+    st.pinV = g_anchorV;
+    StartGeometry geo;
+    if (g_settings.position != kPosStartButton || g_windowsPlacement ||
+        g_anchorH == HorizontalAlignment::Center ||
+        g_anchorV == VerticalAlignment::Center || !ReadStartGeometry(geo)) {
+        return;
+    }
+    st.pinned = true;
+    if (grip.dx) {
+        st.pinH = grip.dx > 0 ? HorizontalAlignment::Left : HorizontalAlignment::Right;
+    }
+    if (grip.dy) {
+        st.pinV = grip.dy > 0 ? VerticalAlignment::Top : VerticalAlignment::Bottom;
+    }
+    auto const& b = st.bounds;
+    double pad = EdgePadding();
+    double width = st.pinH == HorizontalAlignment::Left
+                       ? geo.width - geo.inset.Right - pad - CompanionRoom() - b.X
+                       : b.X + b.Width - geo.inset.Left - pad;
+    double height = st.pinV == VerticalAlignment::Top
+                        ? geo.height - geo.inset.Bottom - pad - b.Y
+                        : b.Y + b.Height - geo.inset.Top - pad;
+    double step = g_grid.groupWidth + g_grid.columnGap;
+    double fixed = kRailWidth + g_listWidth + kTileAreaInset;
+    st.fit = std::clamp((int)std::floor((width - fixed) / step), 1, st.fit);
+    st.maxHeight = std::clamp(height, kMinStartHeight, st.maxHeight);
+}
+
+
+// THE RESIZER
+// Resizes Start for the pointer at `pos` in window DIPs: the height freely,
+// the width to the nearest whole group column count that fits, committed as
+// the tile area menu's column items do.
+void ResizeTo(wf::Point pos) {
+    auto const& grip = g_grips[g_resize.grip];
+    // As the resize began, since placement keeps the still sides there.
+    auto const& b = g_resize.bounds;
+    double x = pos.X - g_resize.grab.X, y = pos.Y - g_resize.grab.Y;
+    if (grip.dy) {
+        // Measured from the still side, or from the middle when centered,
+        // where Start grows both ways at once.
+        bool mid = g_resize.pinV == VerticalAlignment::Center;
+        double center = b.Y + b.Height / 2;
+        double h = grip.dy < 0 ? (mid ? 2 * (center - y) : b.Y + b.Height - y)
+                               : (mid ? 2 * (y - center) : y - b.Y);
+        h = std::clamp(std::round(h), kMinStartHeight, g_resize.maxHeight);
+        if (std::abs(h - g_height) >= 1) {
+            g_layout.height = h;
+            g_resize.resized = true;
+            FitHeight(g_resize.maxHeight);
+        }
+    }
+    if (grip.dx) {
+        bool mid = g_resize.pinH == HorizontalAlignment::Center;
+        double center = b.X + b.Width / 2;
+        double w = grip.dx > 0 ? (mid ? 2 * (x - center) : x - b.X)
+                               : (mid ? 2 * (center - x) : b.X + b.Width - x);
+        double step = g_grid.groupWidth + g_grid.columnGap;
+        double fixed = kRailWidth + g_listWidth + kTileAreaInset;
+        int n = std::clamp((int)std::lround((w - fixed) / step), 1, g_resize.fit);
+        if (n != g_resize.columns) {
+            g_resize.columns = n;
+            g_layout.columns = n;
+            Log(L"[resize] %d columns", n);
+            Commit();
+        }
+    }
+}
+
+
+// RESIZE ENDER
+// Ends a resize: saves a changed height, places Start by its Start position
+// again, and puts the cursor back unless the pointer, at `pos` in window
+// DIPs, is still on a grip.
+void EndResize(wf::Point pos) {
+    if (!g_resize.active) {
+        return;
+    }
+    bool resized = g_resize.resized;
+    g_resize = {};
+    if (resized && g_layoutLoaded) {
+        SaveLayout();
+    }
+    ApplyPlacement();
+    Log(L"[resize] ended at %.0fpx high, %d columns", g_height, g_layout.columns);
+    g_gripHover = -1;
+    for (int i = 0; i < (int)g_grips.size(); i++) {
+        auto const& el = g_grips[i].el;
+        if (el.Visibility() == Visibility::Visible &&
+            RectHelper::Contains(el.TransformToVisual(nullptr).TransformBounds(
+                                     {0, 0, (float)el.ActualWidth(),
+                                      (float)el.ActualHeight()}),
+                                 pos)) {
+            g_gripHover = i;
+        }
+    }
+    SetGripCursor(g_gripHover);
+}
+
+
+// THE GRIP BUILDER
+// Builds the resize grips into g_root, four edges and four corners over
+// everything appended before them; UpdateGrips shows those on free edges.
+void BuildGrips() {
+    g_grips.clear();
+    g_gripHover = -1;
+    g_resize = {};
+    int span = (int)g_root.ColumnDefinitions().Size();
+    // Corners come last, so they sit over the edges they join.
+    constexpr int kEdges[][2] = {{0, -1}, {0, 1},  {-1, 0}, {1, 0},
+                                 {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+    for (auto const& [dx, dy] : kEdges) {
+        xc::Border b;
+        // Transparent rather than null, so the grip takes the pointer.
+        b.Background(Brush(0, 0, 0, 0));
+        xc::Grid::SetColumnSpan(b, span);
+        b.HorizontalAlignment(dx < 0   ? HorizontalAlignment::Left
+                              : dx > 0 ? HorizontalAlignment::Right
+                                       : HorizontalAlignment::Stretch);
+        b.VerticalAlignment(dy < 0   ? VerticalAlignment::Top
+                            : dy > 0 ? VerticalAlignment::Bottom
+                                     : VerticalAlignment::Stretch);
+        if (dx) b.Width(dy ? 2 * kGripSize : kGripSize);
+        if (dy) b.Height(dx ? 2 * kGripSize : kGripSize);
+        b.Visibility(Visibility::Collapsed);
+        int index = (int)g_grips.size();
+        b.PointerEntered([index](auto&&, auto&&) {
+            if (!g_resize.active) {
+                g_gripHover = index;
+                SetGripCursor(index);
+            }
+        });
+        b.PointerExited([index](auto&&, auto&&) {
+            if (!g_resize.active && g_gripHover == index) {
+                g_gripHover = -1;
+                SetGripCursor(-1);
+            }
+        });
+        b.PointerPressed([index](wf::IInspectable const& sender,
+                                 xi::PointerRoutedEventArgs const& e) {
+            auto pt = e.GetCurrentPoint(nullptr);
+            bool press = pt.Properties().IsLeftButtonPressed() ||
+                         e.Pointer().PointerDeviceType() !=
+                             winrt::Windows::Devices::Input::PointerDeviceType::Mouse;
+            if (g_resize.active || g_dragActive || !press || !g_root) {
+                return;
+            }
+            // The width snaps against the list's settled width, and the
+            // bounds below need the layout that settles it.
+            bool sliding = (bool)g_slideToken;
+            EndSlide();
+            if (sliding) g_root.UpdateLayout();
+            auto const& grip = g_grips[index];
+            auto r = RootBounds();
+            ResizeState st;
+            st.active = true;
+            st.grip = index;
+            st.pointer = e.Pointer().PointerId();
+            st.grab = {grip.dx < 0 ? pt.Position().X - r.X
+                       : grip.dx > 0 ? pt.Position().X - (r.X + r.Width)
+                                     : 0,
+                       grip.dy < 0 ? pt.Position().Y - r.Y
+                       : grip.dy > 0 ? pt.Position().Y - (r.Y + r.Height)
+                                     : 0};
+            st.bounds = r;
+            st.columns = g_shownColumns;
+            st.fit = FitColumns();
+            st.maxHeight = MaxStartHeight();
+            PinResize(st);
+            if (!sender.as<UIElement>().CapturePointer(e.Pointer())) {
+                return;
+            }
+            g_resize = st;
+            // Anchors Start to the still sides before the first move.
+            if (st.pinned) ApplyPlacement();
+            Log(L"[resize] started on edge %d,%d, still sides %d/%d%s, up to "
+                L"%.0fpx high and %d columns",
+                grip.dx, grip.dy, (int)st.pinH, (int)st.pinV,
+                st.pinned ? L" pinned" : L"", st.maxHeight, st.fit);
+            e.Handled(true);
+        });
+        b.PointerMoved([](auto&&, xi::PointerRoutedEventArgs const& e) {
+            if (g_resize.active && e.Pointer().PointerId() == g_resize.pointer) {
+                ResizeTo(e.GetCurrentPoint(nullptr).Position());
+                e.Handled(true);
+            }
+        });
+        b.PointerReleased([](wf::IInspectable const& sender,
+                             xi::PointerRoutedEventArgs const& e) {
+            if (g_resize.active && e.Pointer().PointerId() == g_resize.pointer) {
+                auto pos = e.GetCurrentPoint(nullptr).Position();
+                EndResize(pos);
+                sender.as<UIElement>().ReleasePointerCapture(e.Pointer());
+                e.Handled(true);
+            }
+        });
+        b.PointerCaptureLost([](auto&&, xi::PointerRoutedEventArgs const& e) {
+            EndResize(e.GetCurrentPoint(nullptr).Position());
+        });
+        g_root.Children().Append(b);
+        g_grips.push_back({dx, dy, b});
+    }
+    UpdateGrips();
+}
+
+
+// GRIP UPDATER
+// Shows the grips on the edges Start is free to move, those away from the
+// sides it is anchored to (g_anchorH, g_anchorV) or both (g_bothGripsH), and
+// hides the rest, and all of them in full screen mode.
+void UpdateGrips() {
+    bool full = IsFullScreen();
+    bool left = g_bothGripsH || g_anchorH == HorizontalAlignment::Right ||
+                g_anchorH == HorizontalAlignment::Center;
+    bool right = g_bothGripsH || g_anchorH == HorizontalAlignment::Left ||
+                 g_anchorH == HorizontalAlignment::Center;
+    bool top = g_bothGripsV || g_anchorV == VerticalAlignment::Bottom ||
+               g_anchorV == VerticalAlignment::Center;
+    bool bottom = g_bothGripsV || g_anchorV == VerticalAlignment::Top ||
+                  g_anchorV == VerticalAlignment::Center;
+    for (auto const& g : g_grips) {
+        bool free = (!g.dx || (g.dx < 0 ? left : right)) &&
+                    (!g.dy || (g.dy < 0 ? top : bottom));
+        g.el.Visibility(free && !full ? Visibility::Visible : Visibility::Collapsed);
+    }
+}
+
+
+
+// =============================================================================
+// MOBILE DEVICE PANEL
+// =============================================================================
+// Keeps Windows' own mobile device panel visible to the right of Start by
+// leaving it alone in Windows' AnimationRoot, placed beside g_root.
+
+// The gap between Start and the panel, Windows 11's, and the panel's width
+// before its first layout, as Windows sets it.
+constexpr double kCompanionGap = 12;
+constexpr double kCompanionWidth = 356;
+// Windows' AnimationRoot, kept visible with only the panel in it; the panel,
+// Grid#RightCompanionContainerGrid, whose visibility Windows drives; and the
+// ShowHideCompanion toggle in the hidden MainMenu. Null when Start has none.
+xc::Grid g_animationRoot{nullptr};
+FrameworkElement g_companion{nullptr};
+xc::Primitives::ToggleButton g_companionToggle{nullptr};
+// The panel's drop shadow, whose visibility follows the panel's
+// (SyncCompanionShadow); null when Start has none.
+FrameworkElement g_companionShadow{nullptr};
+// The Visibility callbacks on the panel and the toggle, and the panel's
+// SizeChanged handler.
+int64_t g_companionToken = 0;
+int64_t g_toggleToken = 0;
+winrt::event_token g_companionSizeToken{};
+// Set while a refit for the panel waits on the dispatcher.
+bool g_companionQueued = false;
+
+
+// COMPANION ROOM MEASURER
+// Measures the room the panel takes beside Start in DIPs, gap included, or 0
+// while it is hidden or in full screen mode.
+double CompanionRoom() {
+    if (!g_companion || IsFullScreen() ||
+        g_companion.Visibility() != Visibility::Visible) {
+        return 0;
+    }
+    double w = g_companion.ActualWidth();
+    if (w <= 0) {
+        w = std::isnan(g_companion.Width()) ? kCompanionWidth : g_companion.Width();
+    }
+    return kCompanionGap + w;
+}
+
+
+// COMPANION PLACER
+// Places AnimationRoot so the panel stands beside Start, as tall as it and
+// hanging from the same side, or collapses it in full screen mode; call on
+// the UI thread whenever Start's width, height or anchor changes.
+void PlaceCompanion() {
+    if (!g_animationRoot || !g_root || g_unloading) {
+        return;
+    }
+    auto el = g_animationRoot;
+    // Overrides one of AnimationRoot's properties (OverrideProperty).
+    auto set = [&](DependencyProperty const& prop, wchar_t const* name,
+                   wf::IInspectable const& value) {
+        OverrideProperty(el, prop, name, value);
+    };
+    using FE = FrameworkElement;
+    bool full = IsFullScreen();
+    set(UIElement::VisibilityProperty(), L"AnimationRoot.Visibility",
+        full ? winrt::box_value(Visibility::Collapsed) : nullptr);
+    if (full) {
+        return;
+    }
+    double inf = std::numeric_limits<double>::infinity();
+    double width = g_root.Width();
+    if (std::isnan(width)) width = g_root.ActualWidth();
+    set(FE::WidthProperty(), L"AnimationRoot.Width",
+        winrt::box_value(std::numeric_limits<double>::quiet_NaN()));
+    set(FE::MinWidthProperty(), L"AnimationRoot.MinWidth", winrt::box_value(0.0));
+    set(FE::MaxWidthProperty(), L"AnimationRoot.MaxWidth", winrt::box_value(inf));
+    set(FE::HeightProperty(), L"AnimationRoot.Height", winrt::box_value(g_height));
+    set(FE::MinHeightProperty(), L"AnimationRoot.MinHeight", winrt::box_value(0.0));
+    set(FE::MaxHeightProperty(), L"AnimationRoot.MaxHeight", winrt::box_value(inf));
+    set(FE::HorizontalAlignmentProperty(), L"AnimationRoot.HorizontalAlignment",
+        winrt::box_value(HorizontalAlignment::Left));
+    set(FE::VerticalAlignmentProperty(), L"AnimationRoot.VerticalAlignment",
+        winrt::box_value(g_root.VerticalAlignment()));
+    set(xc::Grid::PaddingProperty(), L"AnimationRoot.Padding",
+        winrt::box_value(Thickness{}));
+    set(FE::MarginProperty(), L"AnimationRoot.Margin",
+        winrt::box_value(Thickness{width + kCompanionGap, 0, 0, 0}));
+}
+
+
+// COMPANION REFIT QUEUER
+// Queues a refit for the panel showing, hiding or resizing: places Start
+// again, as its frame got wider or narrower, and refits the group columns.
+void QueueCompanionRefit() {
+    if (g_companionQueued || !g_dispatcher) {
+        return;
+    }
+    g_companionQueued = true;
+    g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
+        g_companionQueued = false;
+        if (g_unloading || !g_injected) {
+            return;
+        }
+        ApplyPlacement();
+        RefitColumns();
+    });
+}
+
+
+// COMPANION BUTTON UPDATER
+// Shows the rail's mobile device button while Windows shows its own toggle
+// and Start is not full screen, with a tooltip naming what a click does.
+void UpdateCompanionButton() {
+    if (!g_companionButton) {
+        return;
+    }
+    bool shown = g_companionToggle && !IsFullScreen() &&
+                 g_companionToggle.Visibility() == Visibility::Visible;
+    g_companionButton.Visibility(shown ? Visibility::Visible : Visibility::Collapsed);
+    if (shown) {
+        auto checked = g_companionToggle.IsChecked();
+        bool open = checked && checked.Value();
+        xc::ToolTipService::SetToolTip(
+            g_companionButton,
+            winrt::box_value(open ? L"Hide mobile device" : L"Show mobile device"));
+    }
+}
+
+
+// COMPANION TOGGLER
+// Shows or hides the panel by toggling Windows' own ShowHideCompanion, as
+// Narrator would, so Start keeps and saves the choice itself.
+void ToggleCompanion() {
+    if (!g_companionToggle) {
+        return;
+    }
+    auto checked = g_companionToggle.IsChecked();
+    bool was = checked && checked.Value();
+    try {
+        Automation::Peers::ToggleButtonAutomationPeer(g_companionToggle).Toggle();
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[companion] toggling through automation failed, %08X; setting it",
+            e.code().value);
+        g_companionToggle.IsChecked(!was);
+    }
+    checked = g_companionToggle.IsChecked();
+    Log(L"[companion] toggle %d -> %d, panel %s", was, checked && checked.Value(),
+        g_companion && g_companion.Visibility() == Visibility::Visible ? L"visible"
+                                                                        : L"collapsed");
+    UpdateCompanionButton();
+}
+
+
+// NAMED CHILD FINDER
+// Finds the child of `panel` named `name`, or null.
+FrameworkElement FindNamedChild(xc::Panel const& panel, wchar_t const* name) {
+    for (auto const& child : panel.Children()) {
+        auto fe = child.try_as<FrameworkElement>();
+        if (fe && fe.Name() == name) return fe;
+    }
+    return nullptr;
+}
+
+
+// COMPANION TOGGLE FINDER
+// Finds the ShowHideCompanion toggle under `root` breadth first, bounded as
+// Start's tree is big, or null while its template is not applied.
+xc::Primitives::ToggleButton FindCompanionToggle(DependencyObject const& root) {
+    std::vector<DependencyObject> queue{root};
+    for (size_t i = 0; i < queue.size() && i < 4000; i++) {
+        auto fe = queue[i].try_as<FrameworkElement>();
+        if (fe && fe.Name() == L"ShowHideCompanion") {
+            if (auto toggle = fe.try_as<xc::Primitives::ToggleButton>()) return toggle;
+        }
+        int n = xm::VisualTreeHelper::GetChildrenCount(queue[i]);
+        for (int c = 0; c < n; c++) {
+            queue.push_back(xm::VisualTreeHelper::GetChild(queue[i], c));
+        }
+    }
+    return nullptr;
+}
+
+
+// COMPANION SIBLING HIDER
+// Hides into g_hidden every child of AnimationRoot but the panel and its
+// shadow that it does not hold yet, so a child Windows adds later stays hidden.
+void HideCompanionSiblings() {
+    for (auto const& child : g_animationRoot.Children()) {
+        auto fe = child.try_as<FrameworkElement>();
+        std::wstring name = fe ? std::wstring(fe.Name()) : L"";
+        if (name == L"RightCompanionContainerGrid" ||
+            name == L"RightCompanionDropShadow" ||
+            std::any_of(g_hidden.begin(), g_hidden.end(),
+                        [&](auto const& h) { return h.first == child; })) {
+            continue;
+        }
+        // Only a child added after FindCompanion, as LogFrame lists the rest.
+        if (g_companion) {
+            Log(L"[companion] hiding %s#%s", winrt::get_class_name(child).c_str(),
+                name.c_str());
+        }
+        g_hidden.emplace_back(child, child.Visibility());
+        child.Visibility(Visibility::Collapsed);
+    }
+}
+
+
+// COMPANION TOGGLE WATCHER
+// Watches g_companionToggle's visibility, which the mobile device button
+// follows (UpdateCompanionButton).
+void WatchCompanionToggle() {
+    if (!g_companionToggle || g_toggleToken) {
+        return;
+    }
+    g_toggleToken = g_companionToggle.RegisterPropertyChangedCallback(
+        UIElement::VisibilityProperty(), [](auto&&, auto&&) {
+            if (!g_unloading) UpdateCompanionButton();
+        });
+}
+
+
+// COMPANION SHADOW SYNCER
+// Syncs the panel's drop shadow with the panel: collapsed while the panel is
+// hidden, else left to Windows, so it never shows alone.
+void SyncCompanionShadow() {
+    if (!g_companionShadow || !g_companion) {
+        return;
+    }
+    bool shown = g_companion.Visibility() == Visibility::Visible;
+    OverrideProperty(g_companionShadow, UIElement::VisibilityProperty(),
+                     L"RightCompanionDropShadow.Visibility",
+                     shown ? nullptr : winrt::box_value(Visibility::Collapsed));
+}
+
+
+// COMPANION FINDER
+// Finds the panel and its toggle in AnimationRoot `root` and hides every
+// other child of it into g_hidden, so only the panel and its shadow show;
+// false, hiding nothing, when the panel is missing.
+bool FindCompanion(xc::Grid const& root) {
+    auto panel = FindNamedChild(root, L"RightCompanionContainerGrid");
+    if (!panel) {
+        Log(L"[companion] no RightCompanionContainerGrid, hiding AnimationRoot");
+        return false;
+    }
+    // Before MainMenu collapses with the other children.
+    g_companionToggle = FindCompanionToggle(root);
+    g_animationRoot = root;
+    HideCompanionSiblings();
+    g_companion = panel;
+    g_companionShadow = FindNamedChild(root, L"RightCompanionDropShadow");
+    int column = xc::Grid::GetColumn(panel);
+    auto columns = root.ColumnDefinitions();
+    // A collapsed MainMenu still leaves a fixed column's width before the panel.
+    for (int c = 0; c < column && c < (int)columns.Size(); c++) {
+        OverrideProperty(columns.GetAt(c), xc::ColumnDefinition::WidthProperty(),
+                         L"AnimationRoot column width",
+                         winrt::box_value(GridLengthHelper::FromPixels(0)));
+        OverrideProperty(columns.GetAt(c), xc::ColumnDefinition::MinWidthProperty(),
+                         L"AnimationRoot column min width", winrt::box_value(0.0));
+    }
+    g_companionToken = panel.RegisterPropertyChangedCallback(
+        UIElement::VisibilityProperty(), [](auto&&, auto&&) {
+            if (g_unloading || !g_companion) return;
+            Log(L"[companion] panel %s", g_companion.Visibility() == Visibility::Visible
+                                             ? L"shown"
+                                             : L"hidden");
+            SyncCompanionShadow();
+            UpdateCompanionButton();
+            QueueCompanionRefit();
+        });
+    g_companionSizeToken = panel.SizeChanged([](auto&&, auto&&) {
+        if (!g_unloading) QueueCompanionRefit();
+    });
+    WatchCompanionToggle();
+    SyncCompanionShadow();
+    auto toggle = g_companionToggle;
+    Log(L"[companion] panel %s in column %d of %u, %.0fx%.0f; shadow %s; toggle %s",
+        panel.Visibility() == Visibility::Visible ? L"visible" : L"collapsed", column,
+        columns.Size(), panel.ActualWidth(), panel.ActualHeight(),
+        g_companionShadow ? L"found" : L"not found",
+        toggle ? (toggle.Visibility() == Visibility::Visible ? L"visible" : L"collapsed")
+               : L"not found");
+    return true;
+}
+
+
+// COMPANION REFRESHER
+// Finishes on each opening what FindCompanion could not at Inject: takes up a
+// panel or toggle that has appeared since, and hides AnimationRoot children
+// that Windows added.
+void RefreshCompanion() {
+    if (!g_frameRoot || g_unloading) {
+        return;
+    }
+    try {
+        if (g_companion) {
+            if (!g_companionToggle) {
+                g_companionToggle = FindCompanionToggle(g_animationRoot);
+                if (g_companionToggle) {
+                    Log(L"[companion] toggle found on a later opening");
+                    WatchCompanionToggle();
+                    UpdateCompanionButton();
+                }
+            }
+            HideCompanionSiblings();
+            return;
+        }
+        for (auto const& child : g_frameRoot.Children()) {
+            auto grid = child.try_as<xc::Grid>();
+            if (!grid || grid.Name() != L"AnimationRoot" ||
+                !FindNamedChild(grid, L"RightCompanionContainerGrid")) {
+                continue;
+            }
+            // Inject hid AnimationRoot whole for want of the panel.
+            for (auto it = g_hidden.begin(); it != g_hidden.end(); ++it) {
+                if (it->first == child) {
+                    child.Visibility(it->second);
+                    g_hidden.erase(it);
+                    break;
+                }
+            }
+            Log(L"[companion] panel found on a later opening");
+            FindCompanion(grid);
+            UpdateCompanionButton();
+            ApplyPlacement();
+            break;
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[companion] refreshing failed: %08X", e.code().value);
+    }
+}
+
+
+// COMPANION FORGETTER
+// Stops watching the panel and its toggle and forgets them, for Remove and a
+// Start that rebuilt its UI; RestoreOverrides puts AnimationRoot back.
+void ForgetCompanion() {
+    try {
+        if (g_companion && g_companionToken) {
+            g_companion.UnregisterPropertyChangedCallback(UIElement::VisibilityProperty(),
+                                                          g_companionToken);
+        }
+        if (g_companion && g_companionSizeToken) {
+            g_companion.SizeChanged(g_companionSizeToken);
+        }
+        if (g_companionToggle && g_toggleToken) {
+            g_companionToggle.UnregisterPropertyChangedCallback(
+                UIElement::VisibilityProperty(), g_toggleToken);
+        }
+    } catch (...) {
+    }
+    g_companionToken = g_toggleToken = 0;
+    g_companionSizeToken = {};
+    g_animationRoot = nullptr;
+    g_companion = nullptr;
+    g_companionToggle = nullptr;
+    g_companionShadow = nullptr;
+}
+
+
+
+// =============================================================================
+// START BUTTON
+// =============================================================================
+// Reads where each taskbar's Start button is through UI Automation, on a
+// thread of its own, for ChoosePlacement.
+
+
+// BUTTON READ REQUESTER
+// Requests a new read of the Start buttons (RunButtonThread).
+void RequestButtonRead() {
+    if (g_buttonWake) {
+        SetEvent(g_buttonWake);
+    }
+}
+
+
+// START BUTTON READER
+// Reads the Start button's rect on `taskbar` through UI Automation, nothing
+// when the button is missing or out of view, as on a hidden taskbar.
+std::optional<RECT> ReadStartButton(IUIAutomation* uia, HWND taskbar) {
+    winrt::com_ptr<IUIAutomationElement> bar, button;
+    if (FAILED(uia->ElementFromHandle(taskbar, bar.put())) || !bar) {
+        return std::nullopt;
+    }
+    VARIANT id{};
+    id.vt = VT_BSTR;
+    id.bstrVal = SysAllocString(L"StartButton");
+    winrt::com_ptr<IUIAutomationCondition> condition;
+    HRESULT hr = uia->CreatePropertyCondition(UIA_AutomationIdPropertyId, id,
+                                              condition.put());
+    VariantClear(&id);
+    RECT rc;
+    if (FAILED(hr) ||
+        FAILED(bar->FindFirst(TreeScope_Descendants, condition.get(), button.put())) ||
+        !button || FAILED(button->get_CurrentBoundingRectangle(&rc)) ||
+        IsRectEmpty(&rc)) {
+        return std::nullopt;
+    }
+    return rc;
+}
+
+
+// TASKBAR FINDER
+// Finds every taskbar window, the primary one and one per other monitor.
+std::vector<HWND> FindTaskbars() {
+    std::vector<HWND> bars;
+    EnumWindows(
+        [](HWND hwnd, LPARAM lp) -> BOOL {
+            WCHAR cls[32];
+            if (GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
+                (wcscmp(cls, L"Shell_TrayWnd") == 0 ||
+                 wcscmp(cls, L"Shell_SecondaryTrayWnd") == 0)) {
+                ((std::vector<HWND>*)lp)->push_back(hwnd);
+            }
+            return TRUE;
+        },
+        (LPARAM)&bars);
+    return bars;
+}
+
+
+// THE BUTTON THREAD
+// Reads every taskbar's Start button on each request, and again a second
+// later for a taskbar still settling, placing Start again when one moved.
+void RunButtonThread() {
+    CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    winrt::com_ptr<IUIAutomation> uia;
+    HRESULT hr = CoCreateInstance(kClsidCuiAutomation, nullptr, CLSCTX_INPROC_SERVER,
+                                  __uuidof(IUIAutomation), uia.put_void());
+    if (FAILED(hr)) {
+        Log(L"[button] UI Automation unavailable: %08X", hr);
+    }
+    bool again = false;
+    // A thread of its own, as UI Automation calls into explorer and can take
+    // hundreds of ms, too long for Start's UI thread as Start opens.
+    while (!g_unloading) {
+        DWORD r = WaitForSingleObject(g_buttonWake, again ? 1000 : INFINITE);
+        if (g_unloading) {
+            break;
+        }
+        again = r == WAIT_OBJECT_0;
+        std::map<HMONITOR, RECT> rects;
+        for (HWND bar : FindTaskbars()) {
+            std::optional<RECT> rc;
+            try {
+                if (uia) rc = ReadStartButton(uia.get(), bar);
+            } catch (...) {
+            }
+            if (rc) rects[MonitorFromWindow(bar, MONITOR_DEFAULTTONEAREST)] = *rc;
+        }
+        bool changed = false;
+        {
+            std::lock_guard lock(g_buttonMutex);
+            changed = rects.size() != g_buttonRects.size() ||
+                      !std::equal(rects.begin(), rects.end(), g_buttonRects.begin(),
+                                  [](auto const& a, auto const& b) {
+                                      return a.first == b.first &&
+                                             EqualRect(&a.second, &b.second);
+                                  });
+            g_buttonRects = rects;
+        }
+        if (!changed) {
+            continue;
+        }
+        for (auto const& [monitor, rc] : rects) {
+            Log(L"[button] monitor %p: Start button at %ld,%ld %ldx%ld", monitor,
+                rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+        }
+        // Compared once per change, to show whether the hidden window that
+        // StartButtonRect prefers on the primary taskbar keeps up.
+        if (HWND tray = FindWindowW(L"Shell_TrayWnd", nullptr)) {
+            HWND start = FindWindowExW(tray, nullptr, L"Start", nullptr);
+            RECT rc{};
+            if (start && GetWindowRect(start, &rc)) {
+                Log(L"[button] primary taskbar's Start window at %ld,%ld %ldx%ld",
+                    rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+            }
+        }
+        if (HWND wnd = FindStartWindow(); wnd && !g_unloading) {
+            RunFromWindowThread(wnd, ApplyPlacement);
+        }
+    }
+    uia = nullptr;
+    CoUninitialize();
 }
 
 
@@ -10026,12 +13421,105 @@ void ApplyPendingJump() {
 }
 
 
+// RAIL REBUILDER
+// Rebuilds the rail in place, for Start settings that changed its folders or
+// account button.
+void RebuildRail() {
+    uint32_t index;
+    if (!g_root || !g_rail || !g_root.Children().IndexOf(g_rail, index)) {
+        return;
+    }
+    g_root.Children().SetAt(index, BuildRail());
+    // Retitles the new hamburger button.
+    FitStart();
+    RelightReveal(g_railReveal, g_rail.as<FrameworkElement>());
+    Log(L"[start] rail rebuilt with %zu folders", g_start.places.size());
+}
+
+
+// START SETTINGS APPLIER
+// Applies the Start settings the worker read last, reconciling the All apps
+// list with them (ReconcileAllApps) and rebuilding the rail for new folders
+// or account details.
+void ApplyPendingStart() {
+    // Left pending, as a rebuilt rail or list would end the drag, or close a
+    // rail menu.
+    if (g_dragActive || g_railMenusOpen > 0) {
+        return;
+    }
+    std::optional<StartSettings> next;
+    {
+        std::lock_guard lock(g_startMutex);
+        next.swap(g_pendingStart);
+    }
+    if (!next) {
+        return;
+    }
+    bool rail = !g_startRead || next->places != g_start.places ||
+                next->showUser != g_start.showUser ||
+                next->picture != g_start.picture ||
+                next->userName != g_start.userName;
+    g_start = std::move(*next);
+    g_startRead = true;
+    g_allAppsWindows = g_start.allApps;
+    bool shown = g_layout.allApps;
+    if (ReconcileAllApps()) {
+        bool show = g_layout.allApps;
+        // Back to what shows, as ShowAllApps acts only on a change from it.
+        g_layout.allApps = shown;
+        if (show != shown) {
+            // No slide, as Start is likely hidden while Settings is in front.
+            ShowAllApps(show, false);
+        } else if (g_layoutLoaded) {
+            SaveLayout();
+        }
+    }
+    if (rail) {
+        RebuildRail();
+    }
+}
+
+
+// SECTIONS APPLIER
+// Applies the Recently added and Most used pick the worker made last,
+// redrawing the app list, once Start is hidden and no drag is running.
+void ApplyPendingSections() {
+    // Left pending, as the redraw would end a drag from the list, or replace
+    // every row, the one under the pointer too, while Start shows.
+    bool shown = g_injected && IsStartShown();
+    if (g_dragActive || shown) {
+        static bool logged = false;
+        std::lock_guard lock(g_startMutex);
+        if (g_pendingSections && !logged) {
+            Log(L"[sections] pick waits for Start to hide or a drag to end");
+        }
+        logged = g_pendingSections.has_value();
+        return;
+    }
+    std::optional<AppSections> next;
+    {
+        std::lock_guard lock(g_startMutex);
+        next.swap(g_pendingSections);
+    }
+    if (!next || *next == g_sections) {
+        return;
+    }
+    g_sections = std::move(*next);
+    Log(L"[sections] list redrawn with %zu recently added, %zu most used",
+        g_sections.recent.size(), g_sections.frequent.size());
+    RenderAppList();
+}
+
+
 // THE INJECTOR
 // Injects the mod's UI into Start once FrameRoot exists, hiding Start's own
 // children; safe to call repeatedly.
 void Inject() {
     try {
+        // Before ApplyPendingApps, whose first LoadLayout follows All apps.
+        ApplyPendingStart();
         ApplyPendingApps();
+        ApplyPendingSections();
         ApplyPendingLive();
         ApplyPendingJump();
         auto frame = FindFrameRoot();
@@ -10046,8 +13534,16 @@ void Inject() {
         }
 
         g_dispatcher = Window::Current().Dispatcher();
+        // Left on the tree of a Start that rebuilt its UI.
+        RestoreOverrides();
+        ForgetCompanion();
         g_hidden.clear();
         for (auto const& child : frame.Children()) {
+            // AnimationRoot stays, showing only the mobile device panel.
+            auto grid = child.try_as<xc::Grid>();
+            if (grid && grid.Name() == L"AnimationRoot" && FindCompanion(grid)) {
+                continue;
+            }
             g_hidden.emplace_back(child, child.Visibility());
             child.Visibility(Visibility::Collapsed);
         }
@@ -10057,10 +13553,14 @@ void Inject() {
         if (!g_layoutLoaded) {
             ReconcileAppearance();
         }
+        // A new UI opens on full screen's tiles, if full screen is on.
+        g_fullShown = IsFullScreen();
+        g_fullApps = false;
 
         g_root = xc::Grid();
         g_root.Name(kRootName);
-        g_root.Height(kStartHeight);
+        // ApplyPlacement fits it to the monitor (FitHeight).
+        g_root.Height(g_height);
         g_root.HorizontalAlignment(HorizontalAlignment::Left);
         g_root.VerticalAlignment(VerticalAlignment::Bottom);
         // The width follows the column count, so Fluent's frame clips follow.
@@ -10068,6 +13568,11 @@ void Inject() {
             wf::Size size = e.NewSize();
             if (g_frameClip) g_frameClip.Size({size.Width, size.Height});
             if (g_backdropClip) g_backdropClip.Size({size.Width, size.Height});
+            // Start button placement keeps a resized Start on the screen;
+            // SetListWidth already placed it for each step of a slide.
+            if (!g_slideToken && g_settings.position == kPosStartButton) {
+                QueuePlacement();
+            }
         });
 
         for (double w : {kRailWidth, kListWidth}) {
@@ -10086,7 +13591,20 @@ void Inject() {
         xc::Grid::SetColumnSpan(g_dialog, 3);
 
         BuildBackdrop();
+        // Before ApplyTheme, whose RoundFrame styles it.
+        g_frameStroke = xc::Border();
+        g_frameStroke.IsHitTestVisible(false);
+        xc::Grid::SetColumnSpan(g_frameStroke, 3);
         ApplyTheme();
+        g_focusSink = xc::ContentControl();
+        g_focusSink.Width(1);
+        g_focusSink.Height(1);
+        g_focusSink.Opacity(0);
+        g_focusSink.IsHitTestVisible(false);
+        g_focusSink.UseSystemFocusVisuals(false);
+        g_focusSink.HorizontalAlignment(HorizontalAlignment::Left);
+        g_focusSink.VerticalAlignment(VerticalAlignment::Top);
+        g_root.Children().Append(g_focusSink);
         g_root.Children().Append(BuildRail());
         auto apps = BuildAppColumn();
         xc::Grid::SetColumn(apps.as<FrameworkElement>(), 1);
@@ -10094,6 +13612,8 @@ void Inject() {
         auto tiles = BuildTileArea();
         xc::Grid::SetColumn(tiles.as<FrameworkElement>(), 2);
         g_root.Children().Append(tiles);
+        g_root.Children().Append(g_frameStroke);
+        BuildGrips();
         g_root.Children().Append(g_dialog);
         // A dialog outlives Start rebuilding its UI, as it outlives a hide.
         if (g_dialogSpec) {
@@ -10107,6 +13627,9 @@ void Inject() {
         g_frameRoot = frame;
         g_injected = true;
         g_uiThread = GetCurrentThreadId();
+        LogFrame(frame);
+        ApplyPlacement();
+        RequestButtonRead();
 
         g_flipTimer = DispatcherTimer();
         g_flipTimer.Interval(std::chrono::seconds(1));
@@ -10115,6 +13638,9 @@ void Inject() {
         g_dwellTimer = DispatcherTimer();
         g_dwellTimer.Interval(std::chrono::seconds(1));
         g_dwellTimer.Tick([](auto&&, auto&&) { OnDwellTick(); });
+        g_edgeScrollTimer = DispatcherTimer();
+        g_edgeScrollTimer.Interval(std::chrono::milliseconds(30));
+        g_edgeScrollTimer.Tick([](auto&&, auto&&) { OnEdgeScrollTick(); });
 
         g_uiSettings = wui::ViewManagement::UISettings();
         g_colorToken = g_uiSettings.ColorValuesChanged(
@@ -10139,14 +13665,12 @@ void Inject() {
                 ULONGLONG away = deactivatedAt ? now - deactivatedAt : 0;
                 wchar_t const* openedBy = DetectOpening(away);
                 bool opened = openedBy != nullptr;
-                bool entrance = opened && g_settings.entrance;
                 // Times since the last close request and hide signal tell a
                 // re-activation during a close from Start reopening after it.
                 Log(L"[activate] state %d, %llums after deactivation, opened "
-                    L"by %s%s; cloak %s, close asked %lldms ago, hidden "
+                    L"by %s; cloak %s, close asked %lldms ago, hidden "
                     L"%lldms ago",
-                    (int)state, away, opened ? openedBy : L"nothing",
-                    entrance ? L", playing entrance" : L"", ReadCloak(),
+                    (int)state, away, opened ? openedBy : L"nothing", ReadCloak(),
                     g_closeAskedAt ? (long long)(now - g_closeAskedAt) : -1LL,
                     g_hiddenAt ? (long long)(now - g_hiddenAt) : -1LL);
                 deactivatedAt = 0;
@@ -10154,24 +13678,28 @@ void Inject() {
                     // The fallback for app changes no watcher reported.
                     RequestAppsRefresh(kAskOpen);
                     PrefetchJumpLists();
+                    PrefetchTaskbarStates();
                     SettleFlips();
+                    // Before the refit, which fits columns beside a new panel.
+                    RefreshCompanion();
+                    // Full screen opens on its tiles, as in Windows 10.
+                    g_fullApps = false;
                     EndSlide();
-                    // Before the entrance, which animates the columns it finds.
+                    // Retitles the hamburger button for the view.
+                    FitStart();
                     RefitColumns();
-                }
-                if (entrance) {
-                    PlayEntrance();
                 }
             });
 
         // Start's window resizes when it moves to a monitor of another size or
-        // DPI, which can change how many group columns fit.
+        // DPI, which moves Start and can change how many group columns fit.
         g_windowSizeToken = Window::Current().SizeChanged([](auto&&, auto&&) {
             if (g_unloading || !g_dispatcher) {
                 return;
             }
             g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
                 if (!g_unloading && g_injected) {
+                    ApplyPlacement();
                     RefitColumns();
                 }
             });
@@ -10191,7 +13719,8 @@ void Inject() {
 
 
 // THE REMOVER
-// Removes the mod's UI and restores Start's own children.
+// Removes the mod's UI and restores Start's own children and the properties
+// placement overrode.
 void Remove() {
     Log(L"[remove] on thread %u, UI %s", GetCurrentThreadId(),
         g_injected ? L"injected" : L"not injected");
@@ -10214,6 +13743,13 @@ void Remove() {
         }
     } catch (...) {
     }
+    RestoreOverrides();
+    ForgetCompanion();
+    // The cursor is the CoreWindow's, which outlives the mod's UI.
+    g_resize = {};
+    SetGripCursor(-1);
+    g_grips.clear();
+    g_gripHover = -1;
     if (g_flipTimer) {
         g_flipTimer.Stop();
         g_flipTimer = nullptr;
@@ -10222,6 +13758,11 @@ void Remove() {
         g_dwellTimer.Stop();
         g_dwellTimer = nullptr;
     }
+    if (g_edgeScrollTimer) {
+        g_edgeScrollTimer.Stop();
+        g_edgeScrollTimer = nullptr;
+    }
+    g_edgeScrollStep = 0;
     if (g_closeTimer) {
         g_closeTimer.Stop();
         g_closeTimer = nullptr;
@@ -10273,9 +13814,15 @@ void Remove() {
     g_root = nullptr;
     g_dragSource = nullptr;
     g_tintLayer = nullptr;
+    g_frameStroke = nullptr;
+    g_focusSink = nullptr;
     g_appColumn = nullptr;
     g_appClip = nullptr;
     g_hamburger = nullptr;
+    g_rail = nullptr;
+    g_railViews = nullptr;
+    g_tileScroll = nullptr;
+    g_companionButton = nullptr;
     g_blurHost = nullptr;
     g_backdropSprite = nullptr;
     g_backdropAsked = -1;
@@ -10284,6 +13831,7 @@ void Remove() {
     g_appList = nullptr;
     g_appScroll = nullptr;
     g_jumpOverlay = nullptr;
+    g_jumpLetters = nullptr;
     g_tileColumns = nullptr;
     g_dispatcher = nullptr;
     g_injected = false;
@@ -10386,11 +13934,11 @@ void LoadSettings() {
     g_settings.tileGap = number(L"tileGap", 4, 1, 24);
     g_settings.columnGap = number(L"groupColumnGap", 32, 1, 160);
     g_settings.groupGap = number(L"groupGap", 24, 8, 96);
-    // A string, as a missing boolean reads like a stored false, and not named
-    // entranceAnimation, where 0.6.0 may have left a number.
-    PCWSTR entrance = Wh_GetStringSetting(L"entrance");
-    g_settings.entrance = wcscmp(entrance, L"off") != 0;
-    Wh_FreeStringSetting(entrance);
+    g_settings.fullScreenScale = number(L"fullScreenTileScale", 125, 100, 200);
+    g_settings.fullAppColumns = number(L"fullScreenAppColumns", 3, 1, 6);
+    PCWSTR recentNames = Wh_GetStringSetting(L"recentFileNames");
+    g_settings.recentNames = wcscmp(recentNames, L"on") == 0;
+    Wh_FreeStringSetting(recentNames);
     // A missing or unknown value reads as its first, default, name.
     for (auto const& spec : kChoices) {
         PCWSTR value = Wh_GetStringSetting(spec.key);
@@ -10401,28 +13949,49 @@ void LoadSettings() {
     PCWSTR across = Wh_GetStringSetting(L"mediumTilesAcross");
     g_settings.groupCells = wcscmp(across, L"4") == 0 ? 8 : 6;
     Wh_FreeStringSetting(across);
+    // Indexes a string setting's value among `names`, the default first, so a
+    // missing or unknown value reads 0.
+    auto option = [](wchar_t const* name, std::initializer_list<wchar_t const*> names) {
+        PCWSTR value = Wh_GetStringSetting(name);
+        int index = 0;
+        for (int i = 0; i < (int)names.size(); i++) {
+            if (wcscmp(value, names.begin()[i]) == 0) index = i;
+        }
+        Wh_FreeStringSetting(value);
+        return index;
+    };
+    g_settings.position = option(L"startPosition", {L"startButton", L"windows", L"fixed"});
+    g_settings.across = option(L"horizontalPosition", {L"left", L"center", L"right"});
+    g_settings.upDown = option(L"verticalPosition", {L"bottom", L"middle", L"top"});
+    // 0 is both the default and what a missing value reads.
+    g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
     Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
-        L"%ds, %d toasts, entrance %s, theme %s, tiles %s, background %s, %d "
+        L"%ds, %d toasts, theme %s, tiles %s, background %s, %d "
         L"cells a group, %dpx tiles %dpx apart, columns %dpx apart, groups "
         L"%dpx apart",
         g_settings.columns.load(), g_settings.feedRefreshMin.load(),
         g_settings.pollSec.load(), g_settings.flipSec.load(),
         g_settings.toasts.load(),
-        g_settings.entrance ? L"on" : L"off",
         kChoices[0].names[g_settings.theme.load()],
         kChoices[1].names[g_settings.tileStyle.load()],
         kChoices[2].names[g_settings.background.load()],
         g_settings.groupCells.load(), g_settings.tileSize.load(),
         g_settings.tileGap.load(), g_settings.columnGap.load(),
         g_settings.groupGap.load());
+    Log(L"[settings] position %d (across %d, up and down %d), edge padding %dpx, "
+        L"full screen %s at %d%%",
+        g_settings.position.load(), g_settings.across.load(),
+        g_settings.upDown.load(), g_settings.edgePadding.load(),
+        kChoices[kFullScreenChoice].names[g_settings.fullScreen.load()],
+        g_settings.fullScreenScale.load());
 }
 
 
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: re-themes for a new theme,
-// tile style or background, redraws the tiles for those, a new column count,
-// tile grid or toast count, and pulls each live tile's next flip within the
-// new interval.
+// tile style, background or full screen mode, redraws the tiles for those, a
+// new column count, tile grid or toast count, pulls each live tile's next flip
+// within the new interval, and places Start again (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
@@ -10437,14 +14006,20 @@ void ApplySettings() {
     if (look) {
         ApplyAppearance();
     } else if (columns || g_settings.toasts != g_toastsRendered ||
+               g_settings.recentNames != g_recentNamesRendered ||
                GridFromSettings() != g_grid) {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();
     }
+    RefitAppList();
     ULONGLONG now = GetTickCount64();
     for (auto const& flip : g_flips) {
         flip->next = (std::min)(flip->next, now + FlipDelay());
     }
+    // Cheap and idempotent, so applied whatever changed.
+    RequestButtonRead();
+    ApplyPlacement();
+    RefitColumns();
 }
 
 
@@ -10458,8 +14033,11 @@ void ApplySettings() {
 // THE WORKER
 // Runs the worker until the mod unloads: enumerates apps, then every 2s
 // fetches due feeds, reads notifications when notificationPollSeconds has
-// passed and re-injects in case Start rebuilt, and refreshes the app list
-// once a burst of changes WatchApps or RequestAppsRefresh reported is over.
+// passed and re-injects in case Start rebuilt, refreshes the app list once a
+// burst of changes WatchApps or RequestAppsRefresh reported is over, and
+// reads the Start settings when WatchStartSettings' keys change or Start
+// opens, and picks the app list's sections when those or the list change or
+// Start hides.
 void RunWorker() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
@@ -10472,8 +14050,28 @@ void RunWorker() {
     }
     apps = nullptr;
     AppWatch watch = WatchApps();
+    StartWatch startWatch = WatchStartSettings();
+    // The wake event, then the folders' change handles, then the Start
+    // settings keys' events, which the wait's index tells apart.
     std::vector<HANDLE> waits{g_workerWake};
     waits.insert(waits.end(), watch.folders.begin(), watch.folders.end());
+    size_t firstStart = waits.size();
+    waits.insert(waits.end(), startWatch.events.begin(), startWatch.events.end());
+    // The Start settings read published last, and whether to read them again.
+    std::optional<StartSettings> lastStart;
+    bool startDue = true;
+    // The account name, first the local one, then once a pass has reached
+    // Start's window, the directory's (ReadDisplayName).
+    std::wstring userName = ReadUserName();
+    bool displayNameDue = true, reachedStart = false;
+    // When each listed app was first installed, read again after the list
+    // changes; the sections picked last; and whether to pick them again.
+    std::map<std::wstring, uint64_t> installed;
+    bool installedDue = true;
+    std::optional<AppSections> lastSections;
+    bool sectionsDue = true;
+    // When to pick the sections once Start has hidden, 0 for never.
+    ULONGLONG sectionsAt = 0;
     LiveSnapshot lastLive;
     std::string lastSignature;
     ULONGLONG lastPoll = 0, lastPass = 0;
@@ -10487,6 +14085,32 @@ void RunWorker() {
             if (!asked) askedFirst = now;
             asked |= ask;
             askedLast = now;
+            // Start opening reads the Start settings too, in case a watch failed.
+            startDue |= (ask & kAskOpen) != 0;
+        }
+        // Launches from the last opening change Most used.
+        if (g_sectionsAsked.exchange(false)) {
+            sectionsAt = now + kSectionsDelayMs;
+        }
+        if (sectionsAt && now >= sectionsAt) {
+            sectionsAt = 0;
+            sectionsDue = true;
+        }
+        if (displayNameDue && reachedStart) {
+            displayNameDue = false;
+            std::wstring display = ReadDisplayName();
+            Log(L"[start] directory display name: %s",
+                display.empty() ? L"none" : display.c_str());
+            if (!display.empty() && display != userName) {
+                userName = std::move(display);
+                startDue = true;
+            }
+        }
+        bool startPublished = false;
+        if (startDue) {
+            startDue = false;
+            startPublished = PublishStartSettings(lastStart, userName);
+            sectionsDue |= startPublished;
         }
         if (recheckAt && now >= recheckAt) {
             recheckAt = 0;
@@ -10502,14 +14126,16 @@ void RunWorker() {
             // An exception escaping a std::thread would end Start.
             try {
                 published = RefreshApps(known);
+                installedDue |= published;
             } catch (winrt::hresult_error const& e) {
                 Log(L"[apps] refresh failed: %08X", e.code().value);
             } catch (...) {
                 Log(L"[apps] refresh failed: unknown exception");
             }
         }
-        // A new app list is injected at once, not at the next 2s pass.
-        if (published || !lastPass || now - lastPass >= 2000) {
+        // A new app list or Start settings read is injected at once, not at
+        // the next 2s pass.
+        if (published || startPublished || !lastPass || now - lastPass >= 2000) {
             lastPass = now;
             // Timed rather than counted, so a changed interval applies at once.
             bool pollDue =
@@ -10530,17 +14156,44 @@ void RunWorker() {
             }
             if (HWND wnd = FindStartWindow()) {
                 RunFromWindowThread(wnd, Inject);
+                reachedStart = true;
+            }
+        }
+        // After the pass, so a new list shows before its install times are read.
+        if ((installedDue || sectionsDue) && lastStart) {
+            try {
+                if (installedDue) {
+                    installedDue = false;
+                    installed = ReadInstallTimes(known);
+                }
+                sectionsDue = false;
+                // A new pick is injected at once, by a pass at the next turn.
+                if (PublishAppSections(PickAppSections(*lastStart, installed, known),
+                                       lastSections)) {
+                    lastPass = 0;
+                }
+            } catch (winrt::hresult_error const& e) {
+                Log(L"[sections] failed: %08X", e.code().value);
+            } catch (...) {
+                Log(L"[sections] failed: unknown exception");
             }
         }
         ULONGLONG t = GetTickCount64();
         ULONGLONG timeout = 2000 - std::min<ULONGLONG>(2000, t - lastPass);
         if (asked) timeout = std::min<ULONGLONG>(timeout, 250);
         if (recheckAt) timeout = std::min<ULONGLONG>(timeout, recheckAt > t ? recheckAt - t : 0);
+        if (sectionsAt) timeout = std::min<ULONGLONG>(timeout, sectionsAt > t ? sectionsAt - t : 0);
+        if (displayNameDue && reachedStart) timeout = 0;
         // Pumps messages too, so COM can call into this apartment while it waits.
         DWORD r = MsgWaitForMultipleObjects((DWORD)waits.size(), waits.data(), FALSE,
                                             (DWORD)timeout, QS_ALLINPUT);
-        if (r > WAIT_OBJECT_0 && r < WAIT_OBJECT_0 + waits.size()) {
-            FindNextChangeNotification(waits[r - WAIT_OBJECT_0]);
+        size_t index = r - WAIT_OBJECT_0;
+        if (index >= firstStart && index < waits.size()) {
+            // Armed again before the read, so no change in between is missed.
+            ArmStartWatch(startWatch, index - firstStart);
+            startDue = true;
+        } else if (r > WAIT_OBJECT_0 && index < waits.size()) {
+            FindNextChangeNotification(waits[index]);
             RequestAppsRefresh(kAskChange);
         } else if (r == WAIT_OBJECT_0 + waits.size()) {
             MSG msg;
@@ -10554,14 +14207,16 @@ void RunWorker() {
         }
     }
     UnwatchApps(watch);
+    UnwatchStartSettings(startWatch);
     CoUninitialize();
 }
 
 
 // THE MOD INITIALIZER
 // Initializes the mod: pins its DLL, loads the settings, then starts the
-// worker (RunWorker), the jump thread (RunJumpThread) and the media session
-// watcher (WatchMedia).
+// worker (RunWorker), the button thread (RunButtonThread), the jump thread
+// (RunJumpThread), the media session watcher (WatchMedia) and the taskbar
+// thread (RunTaskbarThread).
 BOOL Wh_ModInit() {
     // A pinned DLL that Windhawk loads again keeps its globals from the unload.
     g_unloading = false;
@@ -10586,35 +14241,61 @@ BOOL Wh_ModInit() {
         g_jumpCache.clear();
         g_thumbIds.clear();
     }
+    if (!g_buttonWake) {
+        g_buttonWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
+    {
+        // A reloaded DLL's old states came from the old thread's surface.
+        std::lock_guard lock(g_taskbarMutex);
+        g_taskbarQueue.clear();
+        g_taskbarStates.clear();
+    }
+    g_pinSurface = -1;
+    if (!g_taskbarWake) {
+        g_taskbarWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
     g_worker = std::thread(RunWorker);
+    g_buttonThread = std::thread(RunButtonThread);
     g_jumpThread = std::thread(RunJumpThread);
     g_mediaThread = std::thread(WatchMedia);
+    g_taskbarThread = std::thread(RunTaskbarThread);
     return TRUE;
 }
 
 
 // THE MOD UNINITIALIZER
-// Uninitializes the mod: stops the worker and the media session watcher,
-// and restores Start.
+// Uninitializes the mod: stops the worker, the button, jump and taskbar
+// threads and the media session watcher, and restores Start.
 void Wh_ModUninit() {
     Log(L"[uninit] %s", WH_MOD_VERSION);
     g_unloading = true;
     if (g_workerWake) {
         SetEvent(g_workerWake);
     }
+    RequestButtonRead();
     {
         // Under the lock, so the jump thread cannot miss the wake-up.
         std::lock_guard lock(g_jumpMutex);
     }
     g_jumpCv.notify_all();
+    if (g_taskbarWake) {
+        SetEvent(g_taskbarWake);
+    }
     if (g_worker.joinable()) {
         g_worker.join();
+    }
+    if (g_buttonThread.joinable()) {
+        g_buttonThread.join();
     }
     if (g_mediaThread.joinable()) {
         g_mediaThread.join();
     }
     if (g_jumpThread.joinable()) {
         g_jumpThread.join();
+    }
+    // Waits out a pin or unpin already in Explorer's hands.
+    if (g_taskbarThread.joinable()) {
+        g_taskbarThread.join();
     }
     HWND wnd = FindStartWindow();
     DWORD tid = wnd ? GetWindowThreadProcessId(wnd, nullptr) : 0;
