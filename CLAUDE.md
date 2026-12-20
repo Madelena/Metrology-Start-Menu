@@ -39,6 +39,29 @@ Tail mod log.
     its own log because Wh_Log output is lost unless Windhawk's log viewer is
     open.
 - The user's layout is `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.
+- Mod settings are in the `==WindhawkModSettings==` block and stored under
+  the mod's registry key in `Settings`, which `install.ps1` never touches, so
+  they survive a redeploy. A deploy writes no defaults either, and Windhawk
+  stores only values changed on the settings page, so `LoadSettings` must
+  give every missing value its default. A missing value reads 0 or "", so
+  an on-by-default switch is a string with `$options`, not a boolean, which
+  could not tell missing from off (`entrance`). Windhawk here is
+  1.7.3, so 2.0-only annotations such as `$min` go behind `#! ` markers.
+
+## Settings that also have a menu
+
+A mod cannot write its own Windhawk settings, so a setting that a right-click
+menu also changes can disagree with the menu. The menu choice is saved in
+layout.json with the setting value last seen, and wins until the setting
+next changes. `ReconcileColumns` applies this to the group column count, and
+`ReconcileAppearance` to the theme, tile style and background, which, having
+no older menu choice to keep, take the setting the first time they see it;
+give any new one the same rule.
+
+## Design rules
+
+- **Tile arrangement:** follows Windows 10. The rules live in `ArrangeTiles`'
+  header; change them there, not in its callers.
 
 ## Facts about Start that the code depends on
 
@@ -67,21 +90,36 @@ update breaks something.
 
 - **AcrylicBrush:** a `HostBackdrop` AcrylicBrush turns solid whenever Start
   loses focus, which happens on every launch and every drag. The backdrop is
-  therefore a composition `CreateHostBackdropBrush` visual with a tint layer
-  over it (`BuildBackdrop`).
+  therefore a composition visual with a tint layer over it (`BuildBackdrop`).
+  A `CreateHostBackdropBrush` there showed nothing of the desktop behind
+  Start, only the tint. Acrylic is now a `CreateBackdropBrush` blurred and
+  saturated by composition effects (`BackdropEffectBrush`), but that recipe
+  is unverified in Start. If it shows black or only the tint, try the host
+  backdrop brush again after `DwmSetWindowAttribute` sets
+  `DWMWA_USE_HOSTBACKDROPBRUSH` (17) on the CoreWindow, logging its HRESULT.
 - **PlaneProjection:** XAML hit-tests through a PlaneProjection, so tilting a
   pressed tile with one starts phantom drags. The tilt sets the composition
   visual's `TransformMatrix` instead (`AddTilt`).
 - **Matrix helpers:** the MinGW `Foundation.Numerics` headers declare
   `make_float4x4_rotation_x/y` and `make_float4x4_scale` but do not define
   them, so linking fails. Build those matrices by hand.
-- **Window::Activated:** it also fires on clicks inside Start. The entrance
-  animation plays only after more than 1s out of focus.
+- **Window::Activated:** it also fires on clicks inside Start, so
+  `DetectOpening` counts an activation as an opening only when it is the first
+  since Start's CoreWindow was cloaked or its Window reported
+  `VisibilityChanged(false)`. Until either hide signal has fired once, more
+  than 1s out of focus counts instead. Within 1s of `CloseStart` or its late
+  check asking for a close, only an activation after a newer hide signal, with
+  Start uncloaked and visible again, counts (#31).
 - **Popups:** Flyouts and other popups are clipped at Start's frame edge, so
-  inline UI is used instead, like the RSS URL bar.
+  UI is drawn in the mod's own tree instead, like the dialog (`ShowDialog`).
 - **Rebuilding during a drag:** rebuilding tiles mid-drag destroys the drag
   source, and the drag never ends. `Commit` defers `RenderTiles` until
   `FinishDrag`.
+- **Unloading:** XAML releases a removed tree's event handlers on a later
+  tick, as late as Start's next opening, and each release calls into the DLL
+  that made them. Unmapping the DLL first crashed Start on every deploy, so
+  `Wh_ModInit` pins it, and code that can still run after `Wh_ModUninit` must
+  check `g_unloading`.
 - **Compile errors that were missing headers or libraries:**
 
   | Error | Fix |
@@ -92,8 +130,11 @@ update breaks something.
 
 ## Known gaps
 
-- Tile images with `ms-appx:` or `ms-appdata:` sources are not resolved.
-  Only `http(s)` and `file` images render.
+- Package images are matched against files on disk only. Names that exist
+  only in `resources.pri` are not resolved, and `lang-` qualified variants are
+  not matched to the display language.
 - There is no touch dragging.
-- Settings live only in the right-click menus. There are no Windhawk mod
-  settings.
+- The Windhawk settings page can show a column count, theme, tile style or
+  background that a menu choice has since overridden (see "Settings that also
+  have a menu"). Setting it back to the value it shows changes nothing; pick a
+  different value, or use the menu.

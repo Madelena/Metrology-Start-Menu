@@ -10,13 +10,18 @@ Terms marked *(planned, #n)* describe something that does not exist yet; the iss
 | Term | Meaning |
 | --- | --- |
 | **Start** | The whole Start menu window the mod draws, inside Windows' `StartMenuExperienceHost.exe`. |
-| **Window frame** | Start's outer edge. Its corners are square in Metro style and rounded in Fluent style *(planned, #6)*. |
+| **Window frame** | Start's outer edge. Its corners are square in Metro style and rounded in Fluent style. |
 | **Window padding** | The space between the window frame and Start's content. |
-| **Backdrop** | The material behind everything: Acrylic today; Mica or a flat color *(planned, #6)*. |
+| **Backdrop** | The material behind everything, set by the Background setting or the tile area menu: **Acrylic** (the blurred desktop behind Start), **Mica** (the blurred wallpaper, Windows 11 only; acrylic where Windows lacks it) or **Flat color** (no blur). Acrylic and Mica show as flat color while Windows' Transparency effects is off. |
 | **Tint** | The color layer over the backdrop that follows the theme. |
-| **Theme** | Light or dark. Today it follows Windows' app mode; choosing Automatic, Light or Dark is *(planned, #21)*. |
-| **Style** | The overall look: **Metro** (accent-filled tiles, square corners) or **Fluent** (surface-filled tiles, rounded corners) *(planned, #6)*. |
+| **Theme** | Light or dark, set by the Theme setting or the tile area menu: **Automatic** follows Windows' app mode; **Light** and **Dark** stay put when Windows' mode changes, though accent changes still apply. |
+| **Tile style** | The overall look, set by the Tile style setting or the tile area menu: **Metro** (accent-filled tiles with white text, square corners) or **Fluent** (surface-filled tiles with text in the theme's color, rounded corners on tiles and the window frame). |
+| **Elevation** | A Fluent tile's lift off the backdrop, as on a Windows 11 card: a soft drop shadow just outside the tile, mostly below it, and a faint 1px stroke along its edge. Metro tiles have none. |
+| **Surface color** | A Fluent tile's fill: translucent white, faint in the dark theme and strong in the light one. Live faces show it too; a face with a background image keeps white text. |
+| **Dialog** | A card over the middle of Start, lifted by a soft drop shadow, with all of Start dimmed behind it, where text is typed: Rename tile, Change icon, Add RSS feed tile, and adding or editing a tile's feed. Enter or its primary button applies; Escape, Cancel or a click on the dimmed area cancels; Reset, shown in Rename tile and Change icon when the tile already has a custom name or icon respectively, removes that custom value. Its corners follow the tile style. It replaced the edit bar, once called the feed bar. |
+| **Icon preview** | The square in the Change icon dialog: the tile's icon on its fill, with the typed or browsed image over it once that loads. |
 | **Entrance animation** | Each group column rises and fades in, staggered left to right. It plays when Start opens after being out of focus for more than 1s. |
+| **All apps slide** | The All apps list sliding out to the left as the hamburger button hides it, Start narrowing and the tile area moving left with it, or the reverse as it shows. About 280ms, decelerating; a click mid-slide reverses it from where it is. Start always opens with the list already in place. |
 | **Full screen mode** | Start covering the screen above the taskbar *(planned, #20)*. |
 
 
@@ -31,12 +36,12 @@ The narrow column of buttons on Start's far left.
 | **Folder buttons** | Documents and Pictures today. Later the folders chosen in Windows' Start settings *(planned, #7)*. |
 | **Settings button** | Opens Windows Settings. |
 | **Power button** | Opens the power menu: Sleep, Shut down, Restart. |
-| **Hamburger button** | Top of the rail. It shows and hides the All apps list *(planned, #10)*. |
+| **Hamburger button** | Top of the rail. It shows and hides the All apps list. Its tooltip says which a click will do. |
 
 
 ## All apps list
 
-The scrolling, alphabetical list of every installed app, between the rail and the tile area.
+The scrolling, alphabetical list of every installed app, between the rail and the tile area. It follows installs and uninstalls while Start runs, within a few seconds of the change or at the latest when Start next opens. The hamburger button hides it, together with its search box, with the All apps slide; Start then narrows by the list's width. Following the "All" layout option in Windows' Start settings is *(planned, #7)*.
 
 | Term | Meaning |
 | --- | --- |
@@ -49,18 +54,22 @@ The scrolling, alphabetical list of every installed app, between the rail and th
 
 ## Tile area
 
-Everything to the right of the All apps list: the scrolling surface that holds the groups.
+Everything to the right of the All apps list, or of the rail while the list is hidden: the scrolling surface that holds the groups.
 
 | Term | Meaning |
 | --- | --- |
-| **Group column** | A vertical stack of groups. The tile area has 1 to 4, set in the tile area menu. Not to be confused with a cell column inside a group. |
+| **Group column** | A vertical stack of groups. The layout asks for 1 to 6, set by the Group columns setting or the tile area menu, and the tile area shows as many of those as fit across the monitor Start opens on, beside the rail and the All apps list. Not to be confused with a cell column inside a group. |
+| **Folded columns** | Group columns the layout asks for that do not fit on the monitor Start opened on. Their groups show at the end of the last column that fits, by column and then in layout order, and take drags and drops as usual. The layout keeps their column numbers, so a wider monitor shows them in place again. Only the columns shown have a new group zone and insert bars. |
 | **Group** | A named set of tiles within a group column. |
 | **Group header** | The row above a group: the group name, and the drag handle at its right. |
 | **Group name** | Editable in place: click it and type. Empty shows "Name group". |
 | **Drag handle** | The grip at the right of a group header that drags the whole group. The code calls it `grip`. |
-| **New group zone** | The "Drop here to start a new group" target at the bottom of each group column. |
-| **Cell** | The grid unit inside a group: 52px, holding a 48px Small tile. A group is 6 cells wide; 8 cells is *(planned, #19)*. |
-| **Feed bar** | The inline bar where an RSS or Atom URL is typed to add an RSS tile. |
+| **New group zone** | The rest of a group column below its groups, a drop target only during a drag. Hovering there with a tile or app row for 1s opens it to show "Drop here to start a new group". A dragged group shows the insert bar there instead. |
+| **Drop slot** | The outlined empty square that marks where a dragged tile or app row would land, while the dragged tile stays home, dimmed. |
+| **Spare rows** | Two empty cell rows that open below a group after a 1s hover there during a tile drag, so a tile can land below the group's last row. |
+| **Insert bar** | The line that marks where a dragged group would land: in the gap above a group, or below a column's last group. |
+| **Cell** | The grid unit inside a group: a Small tile plus the gap between tiles, 52px by default (a 48px tile and a 4px gap). A group is 6 or 8 cells wide, 3 or 4 Medium tiles across. All of these are Windhawk settings. |
+| **Gap strip** | The empty strip below each group, as tall as the gap between groups setting (24px by default). During a drag it is part of the group's drop target, and its dwell opens the spare rows. |
 
 
 ## Tiles
@@ -71,18 +80,25 @@ Everything to the right of the All apps list: the scrolling surface that holds t
 | **Tile size** | **Small** 1x1 cells, **Medium** 2x2, **Wide** 4x2, **Large** 4x4. |
 | **App tile** | A tile for an app, identified by its AppsFolder id (an AUMID for packaged apps). |
 | **RSS tile** | A tile for a feed. Its id starts with `rss:`. Click opens the current item's link. |
+| **Web app tile** | An app tile for a site installed as an app from Edge, such as Proton Mail (`mail.proton.me-A095E971_t5g3qc2xefh5c!App`). Its badge comes under its own id, but Edge files the site's toasts under Edge's id plus the site's origin, so its toast faces are collected from there. The origin comes from the start URL in the web app's package manifest, else from the host its package name starts with. Edge's own tile does not show the sites' toasts. |
 | **Static face** | The tile's normal look: icon and label on the fill color. |
 | **Live tile** | A tile with live tile turned on, which cycles through live faces. Turned on or off per tile. |
-| **Live face** | A face showing live content, from one of three sources:<br>- **tile face:** the app's own tile notification<br>- **toast face:** one of the app's up to 5 most recent toasts, shown in turn, newest first; a Large tile lists the 3 newest on one face instead. For apps that send no tile content<br>- **feed face:** an RSS item |
-| **Live tile source** | Where a tile's live faces come from: tile notifications, toasts, badge or RSS feeds. Today a fixed fallback order; choosing them per tile is *(planned, #22)*. |
-| **Jump list** | An app's recent and pinned files, plus app-defined tasks. Shown in the tile menu and as thumbnails *(planned, #28)*. |
-| **Now playing** | The track a music player is playing, as a live tile source *(planned, #30)*. |
+| **Live face** | A face showing live content, from one of five sources:<br>- **now playing face:** the track the tile's player is playing or has paused, title and artist (and album on Large) over the darkened album art, or on a plain face without art; a Small tile shows the art alone<br>- **tile face:** the app's own tile notification<br>- **toast face:** one of the app's most recent toasts (5 by default, the Recent toasts setting), shown in turn, newest first; a Large tile lists the 3 newest on one face instead. By default only for apps that send no tile content<br>- **recent file face:** one of the 5 files most recently opened with the app, from its Jump List: the file's thumbnail filling the face, shaded only along the bottom under its name. Files without a thumbnail are skipped. Not on Small tiles, and none while Windows' recent items setting is off<br>- **feed face:** an RSS item, from an RSS tile's own feed or a feed added to any tile |
+| **Live tile source** | Where a tile's live faces come from: Now playing, tile notifications, notifications (toasts), badge, recent files, or RSS feeds, checked per tile in the **Live tile sources** submenu. Faces flip in that order, with the icon face after any toast, recent file or added feed. A tile never changed there keeps the default: Now playing, tile notifications for its size, else toasts, plus the badge; an RSS tile shows its own feed. Recent files is never on by default. |
+| **Source status** | What Start holds for each source as the Live tile sources submenu opens, shown beside it whether the source is checked or not: for Now playing, "playing:" or "paused:" and the track's title, "stopped", "no session" when no player's media session maps to the tile, or "unavailable" when Windows' media sessions cannot be read; for tile notifications, how many are queued for the tile's size, or "none" ("none for Small" when only other sizes have some); for notifications, how many recent toasts and how long ago the newest arrived; for the badge, its count or glyph name; for recent files, how many, or "off in Windows" or "not read yet"; for a feed, after its title, its item count and how long ago it last fetched successfully, or "failed" or "not fetched yet". |
+| **Custom name** | A name given to a tile, shown in place of the app's or feed's name on every face and in its tooltip. |
+| **Custom icon** | An image file or http(s) URL that replaces a tile's icon, at the tile's icon size, on the static face and in every branding row. |
+| **Show name** | A per-tile switch in Customize, on by default. Off hides the tile's name on the static face and in the branding row of every live face, leaving any logo there. A Small tile shows no name either way. |
+| **Icon size** | A per-tile choice in Customize for the icon on the static face, app or custom: **Default**; **Large**, halfway between Default and Fit tile, either one lifted clear of the name if they would overlap and shrunk to fit above it on a tile too short for both; or **Fit tile**, scaled to fill the face inside a small margin and above the name while it shows. A custom icon fills that whole area, keeping its shape. |
+| **Jump List** | An app's Jump List as its taskbar button shows it, in categories: **Pinned**, the app's own custom categories, **Frequent** and **Recent** (Recent alone for an app that defines none), then **Tasks**. It heads the tile menu and the app menu, each category under its name as a header that takes no clicks, then a separator; at most 10 rows, headers included, so the menu fits Start's frame, trimmed from Recent first, then Frequent, custom categories, Pinned and Tasks. Clicking an entry opens it in that app, as the taskbar would. While Windows' "Show recently opened items in Start, Jump Lists, and File Explorer" setting is off, only Tasks show, since every other category holds files or history. Its recent files are also a live tile source. |
+| **Missing tile** | A tile whose app is no longer installed, or briefly gone while it updates. It is hidden but kept in the layout, at its cell, with the date it went missing, and shows again in place when the app returns; after 7 days missing it is removed. Uninstalling an app from a menu hides its tiles the same way. A group left with only missing tiles is hidden too. |
+| **Now playing** | The track a music player is playing, as a live tile source, from Windows' media sessions (the ones its volume flyout's media controls show). A session maps to the tile with the same id, else the same package, else, for a desktop player that reports an exe such as `Spotify.exe`, the tile that starts that exe or is named for it. The face stays while the track is paused and goes when the player stops or closes. There are no play or pause controls, as on Windows 10. |
 | **Branding** | The small app icon and the app name along the bottom of a live face. The icon is missing today (#23). |
 | **Flip** | The slide from one face to the next, every 6 to 10s. |
 | **Peek** | A tile face that slides partly aside to reveal an image underneath. |
 | **Badge** | The count or glyph in a tile's corner, from the app's badge notification. |
-| **Hover highlight** | The change to a tile under the pointer. Today a grey overlay replaces the fill; a lighter fill with a Reveal glow is *(planned, #26)*. |
-| **Reveal** | Windows 10's Fluent glow that lights tile borders near the cursor *(planned, #26)*. |
+| **Hover highlight** | The change to an element under the pointer: Reveal's surface light, on tiles, rail buttons, app rows, letter headers, jump grid letters and drag handles. A tile keeps its fill under it. |
+| **Reveal** | Windows 10's Fluent light that follows the pointer, within one region at a time: the tile area (tiles and drag handles), the left rail, the All apps list (app rows and letter headers) and the jump grid (letters with apps). Light never crosses from one region to another:<br>- **surface light:** a soft spot over the hovered item, everything on it included, brighter while it is pressed<br>- **border light:** along the edge of every item in the region within about 100px of the pointer (in the tile area, scaled with the Small tile size; on the rail and in the All apps list, the hovered item's edge only), 1px in Fluent style, over a tile's elevation stroke, and 2px in Metro<br>Corners follow the tile style: rounded as a Fluent tile's, square in Metro. White in the dark theme, black in the light one, except that a Metro tile is dark in both themes and so always takes white. It fades out when the pointer leaves its region, and goes dark at once when Start hides, a drag starts, or the jump grid opens over the list, staying dark until the pointer next moves. Items redrawn under a resting pointer, as tiles by a live update or app rows by a search, come back lit, and scrolling under a resting pointer carries the light along. |
 | **Tilt** | The 3D lean a tile gives under the pointer when pressed. |
 
 
@@ -92,9 +108,9 @@ All are right-click menus, also called context menus.
 
 | Term | Opens on | Holds today |
 | --- | --- | --- |
-| **Tile menu** | a tile | Resize, Turn live tile on/off, Unpin from Start |
-| **App menu** | an app row | Pin to Start |
-| **Tile area menu** | empty tile area | 1 to 4 columns, Add RSS feed tile |
+| **Tile menu** | a tile | The Jump List, then Unpin from Start, Resize, Customize (Rename, Change icon, and a reset for each; Show name; Icon size), More (Turn live tile on/off, Live tile sources) |
+| **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More, Uninstall |
+| **Tile area menu** | empty tile area | 1 to 6 columns, Theme, Tile style and Background submenus, Add RSS feed tile |
 | **Account menu** | Account button (left click) | Lock, Sign out |
 | **Power menu** | Power button (left click) | Sleep, Shut down, Restart |
 
@@ -110,9 +126,15 @@ All are right-click menus, also called context menus.
 | **Unpin** | Remove a tile from the tile area. The app stays installed. |
 | **Resize** | Change a tile's size from the tile menu. |
 | **Drag** | Press on a tile, an app row or a drag handle and move 12px or more; a shorter move counts as a click. |
-| **Drop** | Release a drag:<br>- on a tile, to put the dragged tile there<br>- on the new group zone, to start a group<br>- on another group, to move a group in front of it |
+| **Drop** | Release a drag:<br>- on a tile, to put the dragged tile there<br>- on the new group zone, to start a group<br>- on another group, or the gap above it, to move a group in front of it<br>- below a column's last group, to move a group to the end of that column |
 | **Reorder** | Change the order of tiles in a group, or of groups in a group column, by dragging. |
+| **Reflow** | What changing tiles per group (6 or 8 cells) does to every group: its tiles pack into the new width in reading order, Small tiles that share a 2x2 block moving together. |
 | **Rename group** | Edit a group name in place. |
+| **Show or hide All apps** | Toggle the All apps list with the hamburger button, which plays the All apps slide. The choice is saved in the layout. |
+| **Rename tile** | Give a tile a custom name in a dialog, from Customize in the tile menu. Blank text or Reset name goes back to the app's name. |
+| **Change icon** | Give a tile a custom icon in a dialog, from Customize in the tile menu: type an image path or http(s) URL, or Browse. Blank text or Reset icon goes back to the app's icon. |
+| **Browse** | Pick a custom icon's image file with Windows' file picker, from the Change icon dialog. If Start closed while the picker was open, the picked image applies at once. |
+| **Add feed** | Add an RSS feed to any tile from Live tile sources, in a dialog. Each feed there can be shown or hidden, edited, or removed. |
 | **Commit** | Save the layout and redraw the tile area. During a drag, the redraw waits until the drag ends. |
 
 
@@ -120,10 +142,11 @@ All are right-click menus, also called context menus.
 
 | Term | Meaning |
 | --- | --- |
-| **Layout** | The groups, their tiles and the column count, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Layout** | The groups, their tiles with each one's customizations, missing tiles, the column count, the cells across a group, whether the All apps list shows, and the theme, tile style and background, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
 | **Seeding** | Building a first layout when none exists. Today from a fixed list of apps; from Windows' Pinned list *(planned, #11)*. |
 | **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
-| **Mod log** | `%TEMP%\metrology-start-menu.log`. |
+| **Mod log** | `%TEMP%\metrology-start-menu.log`. Lines starting `[media]` say which tile each media session maps to, for example `[media] session Spotify.exe -> tile <id>`, or `none`. |
+| **Album art cache** | `%LOCALAPPDATA%\MetrologyStartMenu\art`, the album art of the tracks Now playing shows, one file per image, removed a minute after its track is gone. |
 
 
 ## Windows 11's own Start
