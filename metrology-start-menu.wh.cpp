@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.3
+// @version         0.12.5
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -286,8 +286,12 @@ constexpr double kMinStartHeight = 400;
 constexpr double kGripSize = 6;
 // The most group columns the layout can ask for (columnCount).
 constexpr int kMaxColumns = 6;
-// The tile area's inset left of its first group column.
+// The tile area's inset left of its first group column beside the All apps
+// list; TileAreaLeft widens it as the list hides.
 constexpr double kTileAreaInset = 24;
+// A group header's height, which also pads the tiles from Start's sides and
+// bottom outside full screen mode (TileAreaLeft, TileAreaRight).
+constexpr double kGroupHeaderHeight = 32;
 // Kept clear between Start and each side of the work area by Windows' own
 // placement (SideRoom), and at least by Fluent tiles (EdgePadding).
 constexpr double kScreenMargin = 12;
@@ -346,7 +350,8 @@ struct Tile {
     std::wstring image;  // custom icon as a web or file URI, empty for none
     int sources = -1;    // kSource bits, -1 for the default (TileSources)
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
-    bool showName = true;         // the name on its faces (Show name)
+    // The name on its faces (Show name); DefaultShowName gives its default.
+    bool showName = true;
     int iconSize = kIconDefault;  // an IconSize
     bool steamArt = true;   // a Steam tile's game art (Show game art)
     bool steamLogo = true;  // its game logo, else icon and name (Show game logo)
@@ -649,6 +654,10 @@ void ForgetApp(std::wstring const& id);
 void ChooseAppearance(int choice, int value);
 bool SyncGrid();
 double FullScreenPadding();
+uint32_t SteamAppId(std::wstring const& id);
+double TileAreaLeft(double list);
+double TileAreaRight();
+void PadTileArea();
 void ShowDialog(std::shared_ptr<DialogSpec> const& spec);
 void DimReveal(bool animate);
 void ApplyPlacement();
@@ -800,6 +809,23 @@ int GroupRows(std::vector<Tile> const& tiles, int skip = -1) {
 int EndRow(std::vector<Tile> const& tiles, int skip = -1) {
     int rows = GroupRows(tiles, skip);
     return rows + rows % 2;
+}
+
+
+// DEFAULT SHOW NAME READER
+// Reads the Show name a tile starts with and layout.json leaves unsaved: off
+// on a Steam tile showing its game logo, which names the game, else on.
+bool DefaultShowName(Tile const& t) {
+    return !(SteamAppId(t.id) && t.steamLogo);
+}
+
+
+// NEW TILE MAKER
+// Makes a new tile for app or feed `id` at `size`, with its DefaultShowName.
+Tile NewTile(std::wstring const& id, int size = 1) {
+    Tile t{id, size, true};
+    t.showName = DefaultShowName(t);
+    return t;
 }
 
 
@@ -1028,8 +1054,8 @@ void SaveLayout() {
                                      wj::JsonValue::CreateBooleanValue(false));
                 }
             }
-            if (!t.showName) {
-                jt.SetNamedValue(L"showName", wj::JsonValue::CreateBooleanValue(false));
+            if (t.showName != DefaultShowName(t)) {
+                jt.SetNamedValue(L"showName", wj::JsonValue::CreateBooleanValue(t.showName));
             }
             if (!t.steamArt) {
                 jt.SetNamedValue(L"steamArt", wj::JsonValue::CreateBooleanValue(false));
@@ -1220,9 +1246,9 @@ bool LoadLayout() {
                                     : (sources & (15 | kSourceRecent |
                                                   kSourceStats)) |
                                           (nowPlaying ? kSourceMedia : 0);
-            t.showName = jt.GetNamedBoolean(L"showName", true);
             t.steamArt = jt.GetNamedBoolean(L"steamArt", true);
             t.steamLogo = jt.GetNamedBoolean(L"steamLogo", true);
+            t.showName = jt.GetNamedBoolean(L"showName", DefaultShowName(t));
             std::wstring iconSize(jt.GetNamedString(L"iconSize", L""));
             for (int i = 0; i < (int)std::size(kIconSizeKeys); i++) {
                 if (iconSize == kIconSizeKeys[i]) t.iconSize = i;
@@ -1282,11 +1308,11 @@ void SeedLayout() {
     Group g{L"Life at a glance", 0, {}};
     for (auto id : kPreferred) {
         if (g_names.count(id)) {
-            g.tiles.push_back({id, g.tiles.empty() ? 2 : 1, true});
+            g.tiles.push_back(NewTile(id, g.tiles.empty() ? 2 : 1));
         }
     }
     for (size_t i = 0; g.tiles.size() < 6 && i < g_apps.size(); i++) {
-        g.tiles.push_back({g_apps[i].id, 1, true});
+        g.tiles.push_back(NewTile(g_apps[i].id));
     }
     // Keeps a hamburger click, a resize and the appearance on screen, which
     // came from Inject or a menu choice before the first layout existed.
@@ -8246,7 +8272,7 @@ UIElement BuildAppRow(AppEntry const& app) {
             }, L"\uE77A"));
         } else {
             menu.Items().Append(MenuItem(L"Pin to Start", [id] {
-                AppendTile(FirstGroupTiles(), {id, 1, true});
+                AppendTile(FirstGroupTiles(), NewTile(id));
                 Commit();
             }, L"\uE718"));
         }
@@ -8577,8 +8603,10 @@ void SetListWidth(double width) {
         g_root.Width(g_fullWidth > 0 ? g_fullWidth
                                      : std::numeric_limits<double>::quiet_NaN());
     } else {
-        g_root.Width(kRailWidth + width + kTileAreaInset +
-                     g_shownColumns * (g_grid.groupWidth + g_grid.columnGap));
+        g_root.Width(kRailWidth + width + TileAreaLeft(width) +
+                     g_shownColumns * (g_grid.groupWidth + g_grid.columnGap) -
+                     g_grid.columnGap + TileAreaRight());
+        PadTileArea();
     }
     // In the same frame, so the mobile device panel keeps pace with a slide,
     // as does a placement that moves Start's left edge as it widens.
@@ -9406,8 +9434,9 @@ std::wstring PlayTimeText(int minutes) {
 // - art alone: the hero under the icon and name, which stay
 // - logo alone: the logo on the tile's color, except on Small
 // - neither: `iconFace` itself
+// The art and logo take the name in a branding row while Show name is on.
 xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
-                      Tile const& tile, double w, double h) {
+                      Tile const& tile, TileChrome& chrome, double w, double h) {
     int size = tile.size;
     // Medium takes Steam's pre-blurred hero, as Windows 10's Xbox tiles did.
     std::wstring const& hero =
@@ -9473,6 +9502,9 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
             img.Margin(ThicknessHelper::FromUniformLength(std::min(w, h) * 0.12));
             art.Children().Append(img);
             if (!watched) watched = img.Source().as<xm::Imaging::BitmapImage>();
+        }
+        if (!keepIcon) {
+            AddBranding(art, chrome, true, false);
         }
         // Transparent rather than collapsed, so that the images still load.
         art.Opacity(0);
@@ -10039,7 +10071,7 @@ Tile DraggedTile() {
     if (g_drag.kind == DragState::TileItem) {
         return g_layout.groups[g_drag.group].tiles[g_drag.tile];
     }
-    return {g_drag.appId, 1, true};
+    return NewTile(g_drag.appId);
 }
 
 
@@ -10619,7 +10651,11 @@ xc::MenuFlyoutSubItem BuildCustomizeMenu(int gi, int ti, Tile const& tile) {
             item.IsChecked(tile.*field);
             item.IsEnabled(tile.image.empty());
             item.Click([gi, ti, id, field](auto&&, auto&&) {
-                EditTile(gi, ti, id, [field](Tile& t) { t.*field = !(t.*field); });
+                EditTile(gi, ti, id, [field](Tile& t) {
+                    t.*field = !(t.*field);
+                    // The logo names the game, so the name swaps with it.
+                    if (field == &Tile::steamLogo) t.showName = DefaultShowName(t);
+                });
             });
             sub.Items().Append(item);
         };
@@ -10803,7 +10839,7 @@ void ShowSteamPicker() {
             return std::wstring(L"No installed game matches.");
         }
         Log(L"[steam] pinned %s", id.c_str());
-        AppendTile(FirstGroupTiles(), {id, 1, true});
+        AppendTile(FirstGroupTiles(), NewTile(id));
         Commit();
         return std::wstring();
     };
@@ -11005,7 +11041,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
     AddBranding(iconFace, *chrome, true, false);
     // A custom icon replaces a Steam game's art, as it does any app's icon.
     auto steam = tile.image.empty() ? FindSteamInfo(tile.id) : nullptr;
-    auto staticFace = steam ? SteamArtFace(iconFace, *steam, tile, w, h)
+    auto staticFace = steam ? SteamArtFace(iconFace, *steam, tile, *chrome, w, h)
                             : iconFace;
     auto flip = AttachLiveFaces(t, tile, chrome, staticFace);
     if (fluent) {
@@ -11211,6 +11247,7 @@ UIElement BuildGroup(int gi) {
     panel.Children().Append(insert);
 
     xc::Grid header;
+    header.Height(kGroupHeaderHeight);
     header.ColumnDefinitions().Append(xc::ColumnDefinition());
     auto gripCol = xc::ColumnDefinition();
     gripCol.Width(GridLengthHelper::FromPixels(32));
@@ -11518,10 +11555,34 @@ double FullScreenPadding() {
 }
 
 
+// TILE AREA LEFT PADDER
+// Gives the room left of the first group column outside full screen mode
+// for an All apps list `list` wide: kTileAreaInset beside the list, growing
+// as it slides shut to leave the tiles a group header's height from the rail.
+double TileAreaLeft(double list) {
+    // Less half a tile gap, the room inside a cell around its tile.
+    double hidden = kGroupHeaderHeight - g_grid.gap / 2;
+    double shown = std::clamp(list / kListWidth, 0.0, 1.0);
+    return hidden + (kTileAreaInset - hidden) * shown;
+}
+
+
+// TILE AREA RIGHT PADDER
+// Gives the room right of the last group column's tiles outside full screen
+// mode, a group header's height, which replaces that column's own gap.
+double TileAreaRight() {
+    return kGroupHeaderHeight - g_grid.gap / 2;
+}
+
+
 // TILE AREA PADDER
 // Pads the group columns as the screen mode asks: centered with
-// FullScreenPadding all around in full screen, else inset from the list.
+// FullScreenPadding all around in full screen, else TileAreaLeft and
+// TileAreaRight at the sides and a group header's height below the tiles.
 void PadTileArea() {
+    if (!g_tileColumns) {
+        return;
+    }
     if (IsFullScreen()) {
         double pad = FullScreenPadding();
         // The last column's own gap counts toward the right padding, so the
@@ -11531,7 +11592,12 @@ void PadTileArea() {
     } else {
         // A margin on the content rather than ScrollViewer.Padding, which
         // insets the clip and left a band where scrolled tiles vanished.
-        g_tileColumns.Margin(ThicknessHelper::FromLengths(kTileAreaInset, 16, 0, 16));
+        // The last group's gap strip and half a tile gap count toward the
+        // bottom, as the last column's gap does toward the right.
+        double bottom = std::max(0.0, kGroupHeaderHeight - g_grid.gap / 2 -
+                                          g_grid.groupGap);
+        g_tileColumns.Margin(ThicknessHelper::FromLengths(
+            TileAreaLeft(g_listWidth), 16, TileAreaRight() - g_grid.columnGap, bottom));
         g_tileColumns.HorizontalAlignment(HorizontalAlignment::Stretch);
     }
 }
@@ -11570,7 +11636,8 @@ int FitColumns(std::wstring* where = nullptr) {
         list = std::max({list, g_slideFrom, g_slideTo});
     }
     double room = w * 96.0 / dpi - SideRoom() - kRailWidth - list -
-                  kTileAreaInset - CompanionRoom();
+                  TileAreaLeft(list) - TileAreaRight() + g_grid.columnGap -
+                  CompanionRoom();
     if (where) {
         wchar_t s[64];
         swprintf_s(s, L"work area %dx%d @ %d%%", w, h, MulDiv(dpi, 100, 96));
@@ -13911,7 +13978,8 @@ void PinResize(ResizeState& st) {
                         ? geo.height - geo.inset.Bottom - pad - b.Y
                         : b.Y + b.Height - geo.inset.Top - pad;
     double step = g_grid.groupWidth + g_grid.columnGap;
-    double fixed = kRailWidth + g_listWidth + kTileAreaInset;
+    double fixed = kRailWidth + g_listWidth + TileAreaLeft(g_listWidth) +
+                   TileAreaRight() - g_grid.columnGap;
     st.fit = std::clamp((int)std::floor((width - fixed) / step), 1, st.fit);
     st.maxHeight = std::clamp(height, kMinStartHeight, st.maxHeight);
 }
@@ -13946,7 +14014,8 @@ void ResizeTo(wf::Point pos) {
         double w = grip.dx > 0 ? (mid ? 2 * (x - center) : x - b.X)
                                : (mid ? 2 * (center - x) : b.X + b.Width - x);
         double step = g_grid.groupWidth + g_grid.columnGap;
-        double fixed = kRailWidth + g_listWidth + kTileAreaInset;
+        double fixed = kRailWidth + g_listWidth + TileAreaLeft(g_listWidth) +
+                       TileAreaRight() - g_grid.columnGap;
         int n = std::clamp((int)std::lround((w - fixed) / step), 1, g_resize.fit);
         if (n != g_resize.columns) {
             g_resize.columns = n;
