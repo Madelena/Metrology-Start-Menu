@@ -7,7 +7,7 @@
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
 // @architecture    x86-64
-// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lshell32 -luuid -lgdi32 -lpowrprof -luser32 -lshlwapi -lwinhttp -ldwmapi
+// @compilerOptions -lole32 -loleaut32 -lruntimeobject -lshell32 -luuid -lgdi32 -lpowrprof -luser32 -lshlwapi -lwinhttp -ldwmapi -lsecur32 -lnetapi32
 // ==/WindhawkMod==
 
 // ==WindhawkModReadme==
@@ -20,6 +20,11 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - The All apps list is shown or hidden with the hamburger button at the top
   left of Start. When it is hidden, Start narrows and the tiles take its
   place.
+- Start follows Windows' own Start settings (Settings > Personalization >
+  Start), live: the folders next to the power button become rail buttons,
+  the account button shows the account picture and name unless they are
+  hidden there, and the All apps list follows its option there both ways.
+  Start policies are ignored.
 - Tile sizes, live tiles, group columns and RSS tiles are changed from the
   right-click menus in Start.
 - Group columns, the refresh, poll and flip intervals, recent toasts and the
@@ -38,7 +43,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 /*
 - columnCount: 2
   $name: Group columns
-  $description: Number of group columns in the tile area, 1 to 6. Start shows only as many as fit on the screen it opens on, and groups in the columns left out go to the end of the last one shown. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start. Default is 2.
+  $description: Number of group columns in the tile area, 1 to 6. Start shows only as many as fit on the screen it opens on, and groups in the columns left out go to the end of the last one shown. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start, which stays in step with the All apps option in Windows' own Start settings. Default is 2.
   #! $min: 1
   #! $max: 6
 - feedRefreshMinutes: 15
@@ -165,6 +170,10 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <shobjidl.h>
 #include <uiautomation.h>
 #include <winhttp.h>
+#include <lm.h>
+#include <sddl.h>
+#define SECURITY_WIN32
+#include <security.h>
 
 #include <algorithm>
 #include <array>
@@ -220,6 +229,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <winrt/Windows.UI.Xaml.Media.Animation.h>
 #include <winrt/Windows.UI.Xaml.Media.Imaging.h>
 #include <winrt/Windows.UI.Xaml.Media.h>
+#include <winrt/Windows.UI.Xaml.Shapes.h>
 #include <winrt/Windows.UI.Xaml.h>
 #include <winrt/Windows.UI.h>
 #include <winrt/base.h>
@@ -349,6 +359,8 @@ struct Layout {
     int columns = 2;
     int columnsSetting = 0;  // columnCount last seen; see ReconcileColumns
     bool allApps = true;     // All apps list shown; see ShowAllApps
+    // Windows' ShowAllAppsSection last seen, -1 for never; see FollowAllApps.
+    int allAppsSeen = -1;
     double height = 0;       // DIPs dragged to, 0 for kStartHeight; see FitHeight
     Choice theme;
     Choice tileStyle;
@@ -464,6 +476,9 @@ Layout g_layout;
 // Set once g_layout holds a loaded or seeded layout, so saving cannot
 // overwrite layout.json with the empty one Inject starts from.
 bool g_layoutLoaded = false;
+// Windows' ShowAllAppsSection as ApplyPendingStart last applied it, -1 before
+// the first read (ReconcileAllApps).
+int g_allAppsWindows = -1;
 DragState g_drag;
 std::vector<AppEntry> g_apps;
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_icons;
@@ -519,6 +534,9 @@ FrameworkElement g_appColumn{nullptr};
 // as the list slides (SetListWidth).
 xm::RectangleGeometry g_appClip{nullptr};
 xc::Button g_hamburger{nullptr};
+// The rail, which RebuildRail swaps for a new one when the Start settings
+// change.
+UIElement g_rail{nullptr};
 // The Pinned tiles and All apps rail buttons under the hamburger button,
 // shown only in full screen mode.
 xc::StackPanel g_railViews{nullptr};
@@ -579,7 +597,7 @@ void RedrawTiles();
 void RefitColumns();
 void RenderAppList();
 void FitStart();
-void ShowAllApps(bool show);
+void ShowAllApps(bool show, bool slide = true);
 void UpdateBadges();
 HWND FindStartWindow();
 void RunFromWindowThread(HWND hwnd, void (*proc)());
@@ -892,6 +910,10 @@ void SaveLayout() {
                        wj::JsonValue::CreateNumberValue(g_layout.columnsSetting));
     root.SetNamedValue(L"allApps",
                        wj::JsonValue::CreateBooleanValue(g_layout.allApps));
+    if (g_layout.allAppsSeen >= 0) {
+        root.SetNamedValue(L"allAppsWindows",
+                           wj::JsonValue::CreateBooleanValue(g_layout.allAppsSeen));
+    }
     // Written only once dragged, so an unresized Start saves as it always has.
     if (g_layout.height > 0) {
         root.SetNamedValue(L"height", wj::JsonValue::CreateNumberValue(g_layout.height));
@@ -1018,6 +1040,20 @@ bool ReconcileAppearance() {
 }
 
 
+// ALL APPS RECONCILER
+// Reconciles g_layout's All apps choice with Windows' ShowAllAppsSection,
+// which wins only when it changed since last seen, so a hamburger click whose
+// write to it failed still holds; returns true when the layout changed.
+bool ReconcileAllApps() {
+    if (g_allAppsWindows < 0 || g_layout.allAppsSeen == g_allAppsWindows) {
+        return false;
+    }
+    g_layout.allAppsSeen = g_allAppsWindows;
+    g_layout.allApps = g_allAppsWindows;
+    return true;
+}
+
+
 // CHOICE INDEXER
 // Indexes a value's name among `spec`'s names, returning `fallback` for an
 // unknown or empty name.
@@ -1032,8 +1068,8 @@ int ChoiceIndex(ChoiceSpec const& spec, std::wstring_view name, int fallback) {
 // LAYOUT LOADER
 // Loads the layout file into g_layout, first syncing the tile grid to the
 // settings (SyncGrid, which can reflow the layout kept on false), reconciling
-// its column count and appearance, and giving cells to tiles saved without
-// them; false when there is none or it does not parse.
+// its column count, appearance and All apps choice, and giving cells to tiles
+// saved without them; false when there is none or it does not parse.
 bool LoadLayout() {
     // First, so the groups below, or SeedLayout's on false, are arranged for
     // the group width the settings ask for.
@@ -1058,6 +1094,9 @@ bool LoadLayout() {
         (int)root.GetNamedNumber(L"columns", 2), 1, kMaxColumns);
     layout.columnsSetting = (int)root.GetNamedNumber(L"columnsSetting", 0);
     layout.allApps = root.GetNamedBoolean(L"allApps", true);
+    if (root.HasKey(L"allAppsWindows")) {
+        layout.allAppsSeen = root.GetNamedBoolean(L"allAppsWindows", true);
+    }
     layout.height = std::clamp(root.GetNamedNumber(L"height", 0), 0.0, 10000.0);
     // Missing in layouts saved before these choices, so never seen, and
     // ReconcileAppearance gives them the settings, defaults unless changed.
@@ -1117,6 +1156,7 @@ bool LoadLayout() {
     g_layoutLoaded = true;
     bool save = ReconcileColumns();
     save |= ReconcileAppearance();
+    save |= ReconcileAllApps();
     if (unplaced) {
         Log(L"[layout] gave cells to tiles saved without them");
         save = true;
@@ -1158,6 +1198,7 @@ void SeedLayout() {
     // came from Inject or a menu choice before the first layout existed.
     Layout seeded;
     seeded.allApps = g_layout.allApps;
+    seeded.allAppsSeen = g_layout.allAppsSeen;
     seeded.height = g_layout.height;
     seeded.theme = g_layout.theme;
     seeded.tileStyle = g_layout.tileStyle;
@@ -2066,6 +2107,279 @@ bool RefreshApps(std::map<std::wstring, std::wstring>& known) {
     }
     g_pendingApps = std::make_shared<std::vector<AppEntry>>(std::move(apps));
     return true;
+}
+
+
+
+// =============================================================================
+// START SETTINGS
+// =============================================================================
+// Reads and watches Windows' own Start settings (Settings > Personalization >
+// Start) for the rail and All apps list to follow, ignoring Start policies.
+
+// Where the settings live; Start also writes unrelated values to the first,
+// such as SearchBoxOffsetX and Y whenever search opens, so the worker acts
+// only on a read that differs from the last (PublishStartSettings).
+constexpr wchar_t kStartKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Start";
+constexpr wchar_t kAdvancedKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced";
+constexpr wchar_t kPictureKey[] =
+    L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\AccountPicture\\Users\\";
+
+// A folder that Windows' Folders setting can show beside the power button:
+// its GUID in VisiblePlaces, its name, glyph, and what Launch opens.
+struct StartPlace {
+    GUID id;
+    wchar_t const* name;
+    wchar_t const* glyph;
+    wchar_t const* target;
+};
+const StartPlace kStartPlaces[] = {
+    {{0x148A24BC, 0xD60C, 0x4289, {0xA0, 0x80, 0x6E, 0xD9, 0xBB, 0xA2, 0x48, 0x82}},
+     L"File Explorer", L"\uEC50", L"Microsoft.Windows.Explorer"},
+    {{0x52730886, 0x51AA, 0x4243, {0x9F, 0x7B, 0x27, 0x76, 0x58, 0x46, 0x59, 0xD4}},
+     L"Settings", L"\uE713", L"ms-settings:"},
+    {{0x2D34D5CE, 0xFA5A, 0x4543, {0x82, 0xF2, 0x22, 0xE6, 0xEA, 0xF7, 0x77, 0x3C}},
+     L"Documents", L"\uE8A5", L"shell:Personal"},
+    {{0xE367B32F, 0x89DE, 0x4355, {0xBF, 0xCE, 0x61, 0xF3, 0x7B, 0x18, 0xA9, 0x37}},
+     L"Downloads", L"\uE896", L"shell:Downloads"},
+    {{0xB00B0620, 0x7F51, 0x4C32, {0xAA, 0x1E, 0x34, 0xCC, 0x54, 0x7F, 0x73, 0x15}},
+     L"Music", L"\uEC4F", L"shell:My Music"},
+    {{0x383F07A0, 0xE80A, 0x4C80, {0xB0, 0x5A, 0x86, 0xDB, 0x84, 0x5D, 0xBC, 0x4D}},
+     L"Pictures", L"\uEB9F", L"shell:My Pictures"},
+    {{0x42B3A5C5, 0x7D86, 0x42F4, {0x80, 0xA4, 0x93, 0xFA, 0xCA, 0x7A, 0x88, 0xB5}},
+     L"Videos", L"\uE714", L"shell:My Video"},
+    {{0xFE758144, 0x080D, 0x42AE, {0x8B, 0xDA, 0x34, 0xED, 0x97, 0xB6, 0x63, 0x94}},
+     L"Network", L"\uE968", L"shell:NetworkPlacesFolder"},
+    {{0x74BDB04A, 0xF94A, 0x4F68, {0x8B, 0xD6, 0x43, 0x98, 0x07, 0x1D, 0xA8, 0xBC}},
+     L"Personal folder", L"\uE77B", L"shell:UsersFilesFolder"},
+};
+
+// Windows' Start settings as the mod follows them, each missing value at
+// Windows' own default.
+struct StartSettings {
+    std::vector<int> places;    // kStartPlaces indexes, in Windows' order
+    bool recentlyAdded = true;  // ShowRecentList
+    bool mostUsed = true;       // ShowFrequentList, with Start_TrackProgs on
+    bool allApps = true;        // ShowAllAppsSection
+    bool showUser = true;       // HideUserInformation off
+    std::wstring picture;       // the account picture's file, "" for none
+    std::wstring userName;
+    bool operator==(StartSettings const&) const = default;
+};
+
+// The worker's latest read, waiting for ApplyPendingStart.
+std::mutex g_startMutex;
+std::optional<StartSettings> g_pendingStart;
+// UI thread only: the read ApplyPendingStart applied last, and whether one has.
+StartSettings g_start;
+bool g_startRead = false;
+
+// The keys WatchStartSettings watches, each with the auto-reset event its
+// notification sets; owned by the worker.
+struct StartWatch {
+    std::vector<HKEY> keys;
+    std::vector<HANDLE> events;
+};
+
+
+// REGISTRY NUMBER READER
+// Reads a DWORD registry value, returning `fallback` when it is missing.
+DWORD ReadDword(HKEY root, wchar_t const* key, wchar_t const* name,
+                DWORD fallback) {
+    DWORD v = 0, size = sizeof(v);
+    return SHRegGetValueW(root, key, name, SRRF_RT_REG_DWORD, nullptr, &v,
+                          &size) == ERROR_SUCCESS
+               ? v
+               : fallback;
+}
+
+
+// USER SID READER
+// Reads the current user's SID as a string, "" on failure.
+std::wstring ReadUserSid() {
+    HANDLE token;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) {
+        return L"";
+    }
+    alignas(TOKEN_USER) BYTE buf[256];
+    DWORD size = 0;
+    std::wstring sid;
+    PWSTR str = nullptr;
+    if (GetTokenInformation(token, TokenUser, buf, sizeof(buf), &size) &&
+        ConvertSidToStringSidW(((TOKEN_USER*)buf)->User.Sid, &str)) {
+        sid = str;
+        LocalFree(str);
+    }
+    CloseHandle(token);
+    return sid;
+}
+
+
+// ACCOUNT NAME READER
+// Reads the account's display name: the directory's for a domain account,
+// else the local account's full name, else the user name.
+std::wstring ReadUserName() {
+    wchar_t name[256];
+    ULONG n = ARRAYSIZE(name);
+    if (GetUserNameExW(NameDisplay, name, &n) && name[0]) {
+        return name;
+    }
+    DWORD m = ARRAYSIZE(name);
+    if (!GetUserNameW(name, &m)) {
+        return L"";
+    }
+    std::wstring user = name;
+    USER_INFO_10* info = nullptr;
+    if (NetUserGetInfo(nullptr, user.c_str(), 10, (BYTE**)&info) == NERR_Success &&
+        info) {
+        if (info->usri10_full_name && *info->usri10_full_name) {
+            user = info->usri10_full_name;
+        }
+        NetApiBufferFree(info);
+    }
+    return user;
+}
+
+
+// ACCOUNT PICTURE FINDER
+// Finds the account picture file Windows keeps for user `sid`, at 96px or
+// the nearest size it has, "" when it has none.
+std::wstring FindAccountPicture(std::wstring const& sid) {
+    std::wstring key = kPictureKey + sid;
+    for (auto value : {L"Image96", L"Image192", L"Image64", L"Image48",
+                       L"Image208", L"Image240", L"Image424", L"Image448",
+                       L"Image1080", L"Image40", L"Image32"}) {
+        wchar_t path[MAX_PATH];
+        DWORD bytes = sizeof(path);
+        if (SHRegGetValueW(HKEY_LOCAL_MACHINE, key.c_str(), value,
+                           SRRF_RT_REG_SZ, nullptr, path, &bytes) == ERROR_SUCCESS &&
+            GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) {
+            return path;
+        }
+    }
+    return L"";
+}
+
+
+// START SETTINGS READER
+// Reads Windows' Start settings, a missing value at Windows' default: no
+// folders, every switch on and the account shown; runs on the worker.
+StartSettings ReadStartSettings() {
+    StartSettings s;
+    BYTE places[16 * 32];
+    DWORD size = sizeof(places);
+    if (RegGetValueW(HKEY_CURRENT_USER, kStartKey, L"VisiblePlaces",
+                     RRF_RT_REG_BINARY, nullptr, places, &size) != ERROR_SUCCESS) {
+        size = 0;
+    }
+    for (DWORD at = 0; at + sizeof(GUID) <= size; at += sizeof(GUID)) {
+        GUID id;
+        memcpy(&id, places + at, sizeof(id));
+        for (int i = 0; i < (int)std::size(kStartPlaces); i++) {
+            if (IsEqualGUID(id, kStartPlaces[i].id) &&
+                std::find(s.places.begin(), s.places.end(), i) == s.places.end()) {
+                s.places.push_back(i);
+            }
+        }
+    }
+    s.recentlyAdded = ReadDword(HKEY_CURRENT_USER, kStartKey, L"ShowRecentList", 1);
+    s.mostUsed = ReadDword(HKEY_CURRENT_USER, kStartKey, L"ShowFrequentList", 1) &&
+                 ReadDword(HKEY_CURRENT_USER, kAdvancedKey, L"Start_TrackProgs", 1);
+    s.allApps = ReadDword(HKEY_CURRENT_USER, kStartKey, L"ShowAllAppsSection", 1);
+    s.showUser = !ReadDword(HKEY_CURRENT_USER, kStartKey, L"HideUserInformation", 0);
+    // Read once, as Windows shows a new name only after signing in again.
+    static std::wstring const sid = ReadUserSid();
+    static std::wstring const name = ReadUserName();
+    s.picture = sid.empty() ? L"" : FindAccountPicture(sid);
+    s.userName = name;
+    return s;
+}
+
+
+// START WATCH ARMER
+// Arms key `i` of a StartWatch, whose notification fires once per arming.
+void ArmStartWatch(StartWatch const& w, size_t i) {
+    LSTATUS r = RegNotifyChangeKeyValue(w.keys[i], FALSE, REG_NOTIFY_CHANGE_LAST_SET,
+                                        w.events[i], TRUE);
+    if (r != ERROR_SUCCESS) {
+        Log(L"[start] cannot arm settings key %zu: %ld", i, r);
+    }
+}
+
+
+// START SETTINGS WATCHER
+// Watches the keys the Start settings live in, the account picture's
+// included, for changed values; a key that cannot be opened is left out.
+StartWatch WatchStartSettings() {
+    StartWatch w;
+    std::vector<std::pair<HKEY, std::wstring>> keys = {
+        {HKEY_CURRENT_USER, kStartKey}, {HKEY_CURRENT_USER, kAdvancedKey}};
+    if (std::wstring sid = ReadUserSid(); !sid.empty()) {
+        keys.push_back({HKEY_LOCAL_MACHINE, kPictureKey + sid});
+    }
+    for (auto const& [root, path] : keys) {
+        HKEY key;
+        LSTATUS r = RegOpenKeyExW(root, path.c_str(), 0, KEY_NOTIFY, &key);
+        if (r != ERROR_SUCCESS) {
+            Log(L"[start] cannot watch %s: %ld", path.c_str(), r);
+            continue;
+        }
+        w.keys.push_back(key);
+        w.events.push_back(CreateEventW(nullptr, FALSE, FALSE, nullptr));
+        ArmStartWatch(w, w.keys.size() - 1);
+    }
+    Log(L"[start] watching %zu of %zu settings keys", w.keys.size(), keys.size());
+    return w;
+}
+
+
+// START SETTINGS UNWATCHER
+// Stops the notifications WatchStartSettings armed and frees their handles.
+void UnwatchStartSettings(StartWatch& w) {
+    for (HKEY key : w.keys) RegCloseKey(key);
+    for (HANDLE event : w.events) CloseHandle(event);
+    w = {};
+}
+
+
+// START SETTINGS PUBLISHER
+// Reads the Start settings and publishes them for ApplyPendingStart when they
+// differ from `last`, the read published before; returns true when it did.
+bool PublishStartSettings(std::optional<StartSettings>& last) {
+    StartSettings now = ReadStartSettings();
+    if (last && *last == now) {
+        return false;
+    }
+    std::wstring places;
+    for (int i : now.places) {
+        places += (places.empty() ? L"" : L", ") + std::wstring(kStartPlaces[i].name);
+    }
+    Log(L"[start] settings: folders [%s], recently added %s, most used %s, All "
+        L"apps %s, account %s, picture %s",
+        places.c_str(), now.recentlyAdded ? L"on" : L"off",
+        now.mostUsed ? L"on" : L"off", now.allApps ? L"on" : L"off",
+        now.showUser ? now.userName.c_str() : L"hidden",
+        now.picture.empty() ? L"none" : now.picture.c_str());
+    last = now;
+    std::lock_guard lock(g_startMutex);
+    g_pendingStart = std::move(now);
+    return true;
+}
+
+
+// ALL APPS SETTING WRITER
+// Writes Windows' ShowAllAppsSection after a hamburger click, so Windows'
+// Start settings keep in step; the watcher reads it back as any change.
+void WriteAllAppsSetting(bool show) {
+    if (g_unloading) {
+        return;
+    }
+    DWORD v = show;
+    LSTATUS r = RegSetKeyValueW(HKEY_CURRENT_USER, kStartKey, L"ShowAllAppsSection",
+                                REG_DWORD, &v, sizeof(v));
+    Log(L"[start] wrote ShowAllAppsSection %lu: %ld", v, r);
 }
 
 
@@ -5253,7 +5567,7 @@ void RestyleReveal() {
 // LEFT RAIL
 // =============================================================================
 // The narrow column of buttons: the hamburger button at the top, and the
-// account, folder, settings and power buttons docked to the bottom.
+// account, folder and power buttons docked to the bottom.
 
 
 // RAIL BUTTON BUILDER
@@ -5299,10 +5613,56 @@ xc::MenuFlyoutItem MenuItem(wchar_t const* text, std::function<void()> onClick,
 }
 
 
+// Side of the account picture on the account button, as in Windows 10.
+constexpr double kAccountPicture = 24;
+
+
+// ACCOUNT BUTTON BUILDER
+// Builds the account button opening `menu`: the account picture, named in its
+// tooltip, or a glyph while the Start settings hide them or there is none.
+xc::Button BuildAccountButton(xc::MenuFlyout const& menu) {
+    bool show = g_start.showUser;
+    std::wstring tip = show && !g_start.userName.empty() ? g_start.userName
+                                                         : L"Account";
+    auto b = RailButton(L"\uE77B", tip.c_str(), nullptr, menu);
+    if (!show || g_start.picture.empty()) {
+        return b;
+    }
+    std::wstring uri = FileUri(g_start.picture);
+    try {
+        xm::Imaging::BitmapImage bmp;
+        bmp.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+        bmp.DecodePixelWidth((int)kAccountPicture);
+        // Weak, as the bitmap outlives a rail that RebuildRail replaced.
+        bmp.ImageFailed([weak = winrt::make_weak(b), uri](auto&&, auto&&) {
+            Log(L"[start] account picture %s failed, showing the glyph",
+                uri.c_str());
+            if (auto button = weak.get(); button && !g_unloading) {
+                button.Content(Glyph(L"\uE77B"));
+            }
+        });
+        bmp.UriSource(wf::Uri(uri));
+        xm::ImageBrush brush;
+        brush.ImageSource(bmp);
+        brush.Stretch(xm::Stretch::UniformToFill);
+        Shapes::Ellipse picture;
+        picture.Width(kAccountPicture);
+        picture.Height(kAccountPicture);
+        picture.Fill(brush);
+        b.Content(picture);
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[start] account picture %s: %08X", uri.c_str(), e.code().value);
+    }
+    return b;
+}
+
+
 // THE RAIL BUILDER
-// Builds the rail: the hamburger button on top, with full screen's Pinned
-// tiles and All apps buttons under it, the rest docked to the bottom as in
-// Windows 10, watched as one Reveal region.
+// Builds the rail and keeps it in g_rail: the hamburger button on top, with
+// full screen's Pinned tiles and All apps buttons under it, and docked to the
+// bottom as in Windows 10 the account button, the folders Windows' Start
+// settings choose, in their order, and the power button, watched as one
+// Reveal region.
 UIElement BuildRail() {
     ForgetReveal(g_railReveal);
     xc::Grid frame;
@@ -5316,6 +5676,7 @@ UIElement BuildRail() {
             ShowFullView(!g_fullApps);
         } else {
             ShowAllApps(!g_layout.allApps);
+            WriteAllAppsSetting(g_layout.allApps);
         }
     });
     top.Children().Append(g_hamburger);
@@ -5349,12 +5710,14 @@ UIElement BuildRail() {
     g_companionButton = RailButton(L"\uE8EA", L"", [] { ToggleCompanion(); });
     add(g_companionButton);
     UpdateCompanionButton();
-    add(RailButton(L"", L"Account", nullptr, user));
-    add(RailButton(L"", L"Documents", [] { Launch(L"shell:Personal"); }));
-    add(RailButton(L"", L"Pictures",
-                   [] { Launch(L"shell:My Pictures"); }));
-    add(RailButton(L"", L"Settings", [] { Launch(L"ms-settings:"); }));
+    add(BuildAccountButton(user));
+    for (int i : g_start.places) {
+        StartPlace const& place = kStartPlaces[i];
+        std::wstring target = place.target;
+        add(RailButton(place.glyph, place.name, [target] { Launch(target); }));
+    }
     add(RailButton(L"", L"Power", nullptr, power));
+    g_rail = frame;
     return frame;
 }
 
@@ -6124,10 +6487,10 @@ void FitStart() {
 
 
 // ALL APPS SHOWER
-// Shows or hides the All apps list as `show` says, sliding it, and saves the
-// choice in the layout; the hamburger button calls it, and so will Start
-// settings (#7).
-void ShowAllApps(bool show) {
+// Shows or hides the All apps list as `show` says, sliding it unless `slide`
+// is false, and saves the choice in the layout; the hamburger button and
+// Windows' Start settings (ApplyPendingStart) call it.
+void ShowAllApps(bool show, bool slide) {
     if (g_layout.allApps == show) {
         return;
     }
@@ -6137,7 +6500,11 @@ void ShowAllApps(bool show) {
     if (g_layoutLoaded) {
         SaveLayout();
     }
-    SlideAllApps();
+    if (slide) {
+        SlideAllApps();
+    } else {
+        EndSlide();
+    }
     FitStart();
     // After SlideAllApps, so the redraw's FitStart leaves the slide running.
     RefitColumns();
@@ -11679,11 +12046,72 @@ void ApplyPendingJump() {
 }
 
 
+// RAIL REBUILDER
+// Rebuilds the rail in place, for Start settings that changed its folders or
+// account button.
+void RebuildRail() {
+    uint32_t index;
+    if (!g_root || !g_rail || !g_root.Children().IndexOf(g_rail, index)) {
+        return;
+    }
+    g_root.Children().SetAt(index, BuildRail());
+    // Retitles the new hamburger button.
+    FitStart();
+    RelightReveal(g_railReveal, g_rail.as<FrameworkElement>());
+    Log(L"[start] rail rebuilt with %zu folders", g_start.places.size());
+}
+
+
+// START SETTINGS APPLIER
+// Applies the Start settings the worker read last: the All apps list follows
+// ShowAllAppsSection when it changed (ReconcileAllApps), without a slide as
+// Start is likely hidden, and the rail is rebuilt for new folders or account
+// details. During a drag it leaves them pending.
+void ApplyPendingStart() {
+    if (g_dragActive) {
+        return;
+    }
+    std::optional<StartSettings> next;
+    {
+        std::lock_guard lock(g_startMutex);
+        next.swap(g_pendingStart);
+    }
+    if (!next) {
+        return;
+    }
+    bool rail = !g_startRead || next->places != g_start.places ||
+                next->showUser != g_start.showUser ||
+                next->picture != g_start.picture ||
+                next->userName != g_start.userName;
+    g_start = std::move(*next);
+    g_startRead = true;
+    g_allAppsWindows = g_start.allApps;
+    bool shown = g_layout.allApps;
+    if (ReconcileAllApps()) {
+        bool show = g_layout.allApps;
+        Log(L"[start] All apps list follows Windows' setting: %s",
+            show ? L"shown" : L"hidden");
+        // Back to what shows, as ShowAllApps acts only on a change from it.
+        g_layout.allApps = shown;
+        if (show != shown) {
+            ShowAllApps(show, false);
+        } else if (g_layoutLoaded) {
+            SaveLayout();
+        }
+    }
+    if (rail) {
+        RebuildRail();
+    }
+}
+
+
 // THE INJECTOR
 // Injects the mod's UI into Start once FrameRoot exists, hiding Start's own
 // children; safe to call repeatedly.
 void Inject() {
     try {
+        // Before ApplyPendingApps, whose first LoadLayout follows All apps.
+        ApplyPendingStart();
         ApplyPendingApps();
         ApplyPendingLive();
         ApplyPendingJump();
@@ -11965,6 +12393,7 @@ void Remove() {
     g_appColumn = nullptr;
     g_appClip = nullptr;
     g_hamburger = nullptr;
+    g_rail = nullptr;
     g_railViews = nullptr;
     g_tileScroll = nullptr;
     g_companionButton = nullptr;
@@ -12175,8 +12604,9 @@ void ApplySettings() {
 // THE WORKER
 // Runs the worker until the mod unloads: enumerates apps, then every 2s
 // fetches due feeds, reads notifications when notificationPollSeconds has
-// passed and re-injects in case Start rebuilt, and refreshes the app list
-// once a burst of changes WatchApps or RequestAppsRefresh reported is over.
+// passed and re-injects in case Start rebuilt, refreshes the app list once a
+// burst of changes WatchApps or RequestAppsRefresh reported is over, and
+// reads the Start settings when WatchStartSettings' keys change or Start opens.
 void RunWorker() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
@@ -12189,8 +12619,16 @@ void RunWorker() {
     }
     apps = nullptr;
     AppWatch watch = WatchApps();
+    StartWatch startWatch = WatchStartSettings();
+    // The wake event, then the folders' change handles, then the Start
+    // settings keys' events, which the wait's index tells apart.
     std::vector<HANDLE> waits{g_workerWake};
     waits.insert(waits.end(), watch.folders.begin(), watch.folders.end());
+    size_t firstStart = waits.size();
+    waits.insert(waits.end(), startWatch.events.begin(), startWatch.events.end());
+    // The Start settings read published last, and whether to read them again.
+    std::optional<StartSettings> lastStart;
+    bool startDue = true;
     LiveSnapshot lastLive;
     std::string lastSignature;
     ULONGLONG lastPoll = 0, lastPass = 0;
@@ -12204,6 +12642,13 @@ void RunWorker() {
             if (!asked) askedFirst = now;
             asked |= ask;
             askedLast = now;
+            // Start opening reads the Start settings too, in case a watch failed.
+            startDue |= (ask & kAskOpen) != 0;
+        }
+        bool startPublished = false;
+        if (startDue) {
+            startDue = false;
+            startPublished = PublishStartSettings(lastStart);
         }
         if (recheckAt && now >= recheckAt) {
             recheckAt = 0;
@@ -12225,8 +12670,9 @@ void RunWorker() {
                 Log(L"[apps] refresh failed: unknown exception");
             }
         }
-        // A new app list is injected at once, not at the next 2s pass.
-        if (published || !lastPass || now - lastPass >= 2000) {
+        // A new app list or Start settings read is injected at once, not at
+        // the next 2s pass.
+        if (published || startPublished || !lastPass || now - lastPass >= 2000) {
             lastPass = now;
             // Timed rather than counted, so a changed interval applies at once.
             bool pollDue =
@@ -12256,8 +12702,13 @@ void RunWorker() {
         // Pumps messages too, so COM can call into this apartment while it waits.
         DWORD r = MsgWaitForMultipleObjects((DWORD)waits.size(), waits.data(), FALSE,
                                             (DWORD)timeout, QS_ALLINPUT);
-        if (r > WAIT_OBJECT_0 && r < WAIT_OBJECT_0 + waits.size()) {
-            FindNextChangeNotification(waits[r - WAIT_OBJECT_0]);
+        size_t index = r - WAIT_OBJECT_0;
+        if (index >= firstStart && index < waits.size()) {
+            // Armed again before the read, so no change in between is missed.
+            ArmStartWatch(startWatch, index - firstStart);
+            startDue = true;
+        } else if (r > WAIT_OBJECT_0 && index < waits.size()) {
+            FindNextChangeNotification(waits[index]);
             RequestAppsRefresh(kAskChange);
         } else if (r == WAIT_OBJECT_0 + waits.size()) {
             MSG msg;
@@ -12271,6 +12722,7 @@ void RunWorker() {
         }
     }
     UnwatchApps(watch);
+    UnwatchStartSettings(startWatch);
     CoUninitialize();
 }
 
