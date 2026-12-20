@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.16
+// @version         0.10.17
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -786,6 +786,24 @@ void AppendTile(std::vector<Tile>& tiles, Tile t) {
     t.row = EndRow(tiles);
     t.col = 0;
     tiles.push_back(std::move(t));
+}
+
+
+// FIRST GROUP FINDER
+// Finds the first group on screen, the top one of the leftmost group column,
+// adding an empty one there when there are none; returns its tiles.
+std::vector<Tile>& FirstGroupTiles() {
+    if (g_layout.groups.empty()) {
+        g_layout.groups.push_back({L"", 0, {}});
+    }
+    // Storage order is not screen order, as groups sit by their own column
+    // (StackColumns), so it decides only between groups in one column.
+    auto column = [](Group const& g) { return std::max(0, g.column); };
+    auto first = g_layout.groups.begin();
+    for (auto it = first; it != g_layout.groups.end(); ++it) {
+        if (column(*it) < column(*first)) first = it;
+    }
+    return first->tiles;
 }
 
 
@@ -7346,10 +7364,7 @@ UIElement BuildAppRow(AppEntry const& app) {
             }, L"\uE77A"));
         } else {
             menu.Items().Append(MenuItem(L"Pin to Start", [id] {
-                if (g_layout.groups.empty()) {
-                    g_layout.groups.push_back({L"", 0, {}});
-                }
-                AppendTile(g_layout.groups[0].tiles, {id, 1, true});
+                AppendTile(FirstGroupTiles(), {id, 1, true});
                 Commit();
             }, L"\uE718"));
         }
@@ -10579,8 +10594,7 @@ UIElement BuildTileArea() {
         menu.Items().Append(MenuItem(L"Add RSS feed tile...", [] {
             ShowFeedDialog(L"Add RSS feed tile", L"", L"Add tile",
                            [](std::wstring const& url) {
-                if (g_layout.groups.empty()) g_layout.groups.push_back({L"", 0, {}});
-                AppendTile(g_layout.groups[0].tiles, {L"rss:" + url, 2, true});
+                AppendTile(FirstGroupTiles(), {L"rss:" + url, 2, true});
                 Commit();
             });
         }));
