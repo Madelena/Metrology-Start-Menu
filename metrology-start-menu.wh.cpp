@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.2
+// @version         0.12.3
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -53,6 +53,11 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: How often RSS tiles fetch their feed again. Default is 15.
   #! $min: 1
   #! $max: 1440
+- steamNewsDays: 7
+  $name: Steam news age limit (days)
+  $description: How many days a Steam game's news shows on its tile. Older news is left out, and a tile with none flips through its other faces. Default is 7.
+  #! $min: 1
+  #! $max: 365
 - notificationPollSeconds: 10
   $name: Notification poll interval (seconds)
   $description: How often live tiles and badges check Windows' notification database for new content. Default is 10.
@@ -343,6 +348,8 @@ struct Tile {
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
     bool showName = true;         // the name on its faces (Show name)
     int iconSize = kIconDefault;  // an IconSize
+    bool steamArt = true;   // a Steam tile's game art (Show game art)
+    bool steamLogo = true;  // its game logo, else icon and name (Show game logo)
     // Unix seconds since its app went missing, 0 while installed; see
     // ReconcileMissingTiles.
     int64_t missingSince = 0;
@@ -393,6 +400,7 @@ struct Layout {
 struct Settings {
     std::atomic<int> columns;
     std::atomic<int> feedRefreshMin;
+    std::atomic<int> steamNewsDays;
     std::atomic<int> pollSec;
     std::atomic<int> flipSec;
     std::atomic<int> toasts;
@@ -1023,6 +1031,12 @@ void SaveLayout() {
             if (!t.showName) {
                 jt.SetNamedValue(L"showName", wj::JsonValue::CreateBooleanValue(false));
             }
+            if (!t.steamArt) {
+                jt.SetNamedValue(L"steamArt", wj::JsonValue::CreateBooleanValue(false));
+            }
+            if (!t.steamLogo) {
+                jt.SetNamedValue(L"steamLogo", wj::JsonValue::CreateBooleanValue(false));
+            }
             if (t.iconSize != kIconDefault) {
                 jt.SetNamedValue(L"iconSize", wj::JsonValue::CreateStringValue(
                                                   kIconSizeKeys[t.iconSize]));
@@ -1207,6 +1221,8 @@ bool LoadLayout() {
                                                   kSourceStats)) |
                                           (nowPlaying ? kSourceMedia : 0);
             t.showName = jt.GetNamedBoolean(L"showName", true);
+            t.steamArt = jt.GetNamedBoolean(L"steamArt", true);
+            t.steamLogo = jt.GetNamedBoolean(L"steamLogo", true);
             std::wstring iconSize(jt.GetNamedString(L"iconSize", L""));
             for (int i = 0; i < (int)std::size(kIconSizeKeys); i++) {
                 if (iconSize == kIconSizeKeys[i]) t.iconSize = i;
@@ -4682,6 +4698,7 @@ struct AppLive {
 
 struct FeedItem {
     std::wstring title, link, image;
+    int64_t published = 0;  // Unix seconds, 0 when the feed gave no date
 };
 
 struct Feed {
@@ -5163,6 +5180,80 @@ std::wstring ChildValue(wx::IXmlNode const& parent, wchar_t const* local,
 }
 
 
+// FEED DATE PARSER
+// Parses an RSS or Atom item's date to Unix seconds, 0 when unreadable; a
+// zone named by letters, such as EST, counts as UTC.
+//
+// Example: "Tue, 10 Dec 2024 18:00:00 +0100" and "2024-12-10T17:00:00Z"
+// both give 1733850000.
+int64_t FeedDate(std::wstring const& text) {
+    size_t i = 0;
+    // Reads up to `digits` digits as a number, skipping anything before them.
+    auto number = [&](size_t digits) {
+        while (i < text.size() && !iswdigit(text[i])) i++;
+        int v = 0;
+        for (size_t n = 0; n < digits && i < text.size() && iswdigit(text[i]); n++) {
+            v = v * 10 + (text[i++] - L'0');
+        }
+        return v;
+    };
+    int y, mo, d;
+    if (text.size() >= 10 && text[4] == L'-') {
+        y = number(4);
+        mo = number(2);
+        d = number(2);
+    } else {
+        d = number(2);
+        while (i < text.size() && !iswalpha(text[i])) i++;
+        std::wstring mon;
+        for (; i < text.size() && iswalpha(text[i]) && mon.size() < 3; i++) {
+            mon += (wchar_t)towlower(text[i]);
+        }
+        auto at = std::wstring_view(L"janfebmaraprmayjunjulaugsepoctnovdec").find(mon);
+        if (mon.size() != 3 || at == std::wstring_view::npos || at % 3) return 0;
+        mo = (int)at / 3 + 1;
+        y = number(4);
+        if (y < 100) y += 2000;
+    }
+    if (!y || mo < 1 || mo > 12 || !d) return 0;
+    int hh = number(2), mi = number(2), ss = 0;
+    if (i < text.size() && text[i] == L':') ss = number(2);
+    int offset = 0;
+    // Searched from the time on, so the dashes of an Atom date are not taken.
+    if (size_t z = text.find_first_of(L"+-", i); z != std::wstring::npos) {
+        i = z + 1;
+        int oh = number(2), om = number(2);
+        offset = (oh * 60 + om) * (text[z] == L'-' ? -1 : 1);
+    }
+    // Days since 1970-01-01, counting years from March so leap days come last.
+    int64_t yy = y - (mo <= 2);
+    int64_t era = (yy >= 0 ? yy : yy - 399) / 400;
+    int64_t yoe = yy - era * 400;
+    int64_t doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    int64_t days = era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+    return days * 86400 + hh * 3600 + mi * 60 + ss - offset * 60;
+}
+
+
+// FEED ITEM AGE CHECKER
+// Checks whether a feed item is at most `maxAge` seconds old, where 0 means
+// any age and an undated item always passes.
+bool FeedItemFresh(FeedItem const& item, int64_t maxAge) {
+    if (!maxAge || !item.published) return true;
+    int64_t now = std::chrono::duration_cast<std::chrono::seconds>(
+                      std::chrono::system_clock::now().time_since_epoch())
+                      .count();
+    return now - item.published <= maxAge;
+}
+
+
+// STEAM NEWS AGE LIMIT
+// Gives the steamNewsDays setting in seconds, for FeedItemFresh.
+int64_t SteamNewsMaxAge() {
+    return g_settings.steamNewsDays * 86400LL;
+}
+
+
 // FEED FETCHER
 // Fetches and parses an RSS or Atom feed into its title and newest 5 items;
 // the returned feed has no items and no `parsed` time when either step fails.
@@ -5200,6 +5291,9 @@ Feed FetchFeed(std::wstring const& url) {
             item.image = ChildValue(c, L"thumbnail", L"url");
             if (item.image.empty()) item.image = ChildValue(c, L"content", L"url");
             if (item.image.empty()) item.image = ChildValue(c, L"enclosure", L"url");
+            std::wstring date = atom ? ChildValue(c, L"published") : ChildValue(c, L"pubDate");
+            if (date.empty()) date = ChildValue(c, atom ? L"updated" : L"date");
+            item.published = FeedDate(date);
             feed.items.push_back(std::move(item));
             if (feed.items.size() >= 5) break;
         }
@@ -8701,6 +8795,8 @@ NowPlayingMap g_nowPlaying;
 int g_toastsRendered = 0;
 // The recentFileNames setting the tiles last rendered with, likewise.
 bool g_recentNamesRendered = false;
+// The steamNewsDays setting the tiles last rendered with, likewise.
+int g_newsDaysRendered = 0;
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 // Tile elements that only an image-load handler reaches, held strongly (see
@@ -9301,19 +9397,33 @@ std::wstring PlayTimeText(int minutes) {
 
 
 // STEAM ART FACE MAKER
-// Makes a Steam tile's static face `w` by `h` from its game's art cropped to
-// fill it, the header on Wide, the hero under the logo on Medium and Large,
-// the cover's top on Small, each falling back to the next that exists, laid
-// over `iconFace`, which shows until the art loads and stays if it never does.
-xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info, int size,
-                      double w, double h) {
+// Makes a Steam tile's static face `w` by `h` from its Show game art and
+// Show game logo choices, laid over `iconFace`, which shows until the art or
+// logo loads and stays if neither ever does:
+// - art and logo: the header on Wide, the hero under the logo on Medium and
+//   Large, the cover's top on Small, each falling back to the next that
+//   exists, all cropped to fill
+// - art alone: the hero under the icon and name, which stay
+// - logo alone: the logo on the tile's color, except on Small
+// - neither: `iconFace` itself
+xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
+                      Tile const& tile, double w, double h) {
+    int size = tile.size;
     // Medium takes Steam's pre-blurred hero, as Windows 10's Xbox tiles did.
     std::wstring const& hero =
         size == 1 && !info.heroBlur.empty() ? info.heroBlur : info.hero;
     std::wstring base, logo;
     // The cover holds the title near its top, so it is cropped from there.
     bool cover = false;
-    if (size == 2 && !info.header.empty()) {
+    // Whether the icon and name stay over the art rather than give way to it.
+    bool keepIcon = tile.steamArt && !tile.steamLogo;
+    if (!tile.steamArt) {
+        if (tile.steamLogo && size != 0) logo = info.logo;
+    } else if (keepIcon) {
+        // The hero has no title on it, which the icon and name would repeat.
+        base = !hero.empty() ? hero : !info.header.empty() ? info.header : info.cover;
+        cover = base == info.cover;
+    } else if (size == 2 && !info.header.empty()) {
         base = info.header;
     } else if (size != 0 && !hero.empty() && !info.logo.empty()) {
         base = hero;
@@ -9326,48 +9436,64 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info, int size,
     } else {
         base = hero;
     }
-    if (base.empty()) {
+    auto img = UriImage(logo, xm::Stretch::Uniform);
+    if (base.empty() && !img) {
         return iconFace;
     }
     try {
-        xm::Imaging::BitmapImage bitmap;
-        // Decoded only as large as the crop needs: the cover, taller than any
-        // tile, by width, the wider art by height.
-        bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
-        if (cover) {
-            bitmap.DecodePixelWidth((int)w);
-        } else {
-            bitmap.DecodePixelHeight((int)h);
-        }
-        bitmap.UriSource(wf::Uri(base));
-        xm::ImageBrush brush;
-        brush.ImageSource(bitmap);
-        brush.Stretch(xm::Stretch::UniformToFill);
-        brush.AlignmentY(cover ? xm::AlignmentY::Top : xm::AlignmentY::Center);
         xc::Grid art;
-        art.Background(brush);
-        if (auto img = UriImage(logo, xm::Stretch::Uniform)) {
-            // A light shade keeps a pale logo readable on a pale hero.
+        // Whichever image the face waits for: the art, else the logo alone.
+        xm::Imaging::BitmapImage watched{nullptr};
+        if (!base.empty()) {
+            xm::Imaging::BitmapImage bitmap;
+            // Decoded only as large as the crop needs: the cover, taller than
+            // any tile, by width, the wider art by height.
+            bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+            if (cover) {
+                bitmap.DecodePixelWidth((int)w);
+            } else {
+                bitmap.DecodePixelHeight((int)h);
+            }
+            bitmap.UriSource(wf::Uri(base));
+            xm::ImageBrush brush;
+            brush.ImageSource(bitmap);
+            brush.Stretch(xm::Stretch::UniformToFill);
+            brush.AlignmentY(cover ? xm::AlignmentY::Top : xm::AlignmentY::Center);
+            art.Background(brush);
+            watched = bitmap;
+        }
+        if (!base.empty() && (img || keepIcon)) {
+            // A light shade keeps a pale logo, or the name, readable on a pale
+            // hero.
             xc::Grid shade;
             shade.Background(Brush(0x33, 0, 0, 0));
             art.Children().Append(shade);
+        }
+        if (img) {
             img.Margin(ThicknessHelper::FromUniformLength(std::min(w, h) * 0.12));
             art.Children().Append(img);
+            if (!watched) watched = img.Source().as<xm::Imaging::BitmapImage>();
         }
-        // Transparent rather than collapsed, so that the brush still loads.
+        // Transparent rather than collapsed, so that the images still load.
         art.Opacity(0);
         xc::Grid face;
-        face.Children().Append(iconFace);
-        face.Children().Append(art);
+        if (keepIcon) {
+            face.Children().Append(art);
+            face.Children().Append(iconFace);
+        } else {
+            face.Children().Append(iconFace);
+            face.Children().Append(art);
+        }
         g_held.push_back(art);
         g_held.push_back(iconFace);
-        auto opened = brush.ImageOpened(
+        auto opened = watched.ImageOpened(
             [weakArt = winrt::make_weak(art),
-             weakIcon = winrt::make_weak(iconFace)](auto&&, auto&&) {
+             weakIcon = winrt::make_weak(iconFace), keepIcon](auto&&, auto&&) {
                 if (auto a = weakArt.get()) a.Opacity(1);
+                if (keepIcon) return;
                 if (auto i = weakIcon.get()) i.Opacity(0);
             });
-        g_imageRevokes.push_back([brush, opened] { brush.ImageOpened(opened); });
+        g_imageRevokes.push_back([watched, opened] { watched.ImageOpened(opened); });
         return face;
     } catch (...) {
         return iconFace;
@@ -9376,9 +9502,10 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info, int size,
 
 
 // STEAM STATS FACE MAKER
-// Makes a Steam tile's Play stats face over its darkened art: when its game
-// was last played, its hours, and on Wide and Large its last two weeks'
-// hours; nullptr on Small or when no Steam account was found.
+// Makes a Steam tile's Play stats face over its darkened art while Show game
+// art is on: when its game was last played, its hours, and on Wide and Large
+// its last two weeks' hours; nullptr on Small or when no Steam account was
+// found.
 FrameworkElement SteamStatsFace(SteamInfo const& info, Tile const& tile,
                                 TileChrome& chrome) {
     if (tile.size == 0 || !info.statsRead) {
@@ -9386,7 +9513,8 @@ FrameworkElement SteamStatsFace(SteamInfo const& info, Tile const& tile,
     }
     std::wstring const& wide = info.header.empty() ? info.hero : info.header;
     std::wstring const& square = info.hero.empty() ? info.header : info.hero;
-    auto face = FaceFrame(tile.size == 2 ? wide : square, 60, chrome, true, true);
+    std::wstring art = !tile.steamArt ? L"" : tile.size == 2 ? wide : square;
+    auto face = FaceFrame(art, 60, chrome, true, true);
     auto stack = ContentStack(true);
     // Adds a line of stats, up to `maxLines` long.
     auto add = [&](std::wstring const& text, wchar_t const* style, int maxLines) {
@@ -9438,11 +9566,13 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     // follows them to say whose tile it is.
     bool withIcon = false;
 
-    // Adds a face per headline of feed `url`, with its link at the same index.
-    auto addFeed = [&](std::wstring const& url) {
+    // Adds a face per headline of feed `url` at most `maxAge` seconds old,
+    // with its link at the same index.
+    auto addFeed = [&](std::wstring const& url, int64_t maxAge) {
         auto it = g_live.feeds.find(url);
         if (it == g_live.feeds.end()) return;
         for (auto const& item : it->second.items) {
+            if (!FeedItemFresh(item, maxAge)) continue;
             auto face = FaceFrame(item.image, 45, chrome, true, true);
             auto stack = ContentStack(branded);
             xc::TextBlock t;
@@ -9558,11 +9688,15 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     }
 
     if (sources & kSourceFeed) {
-        addFeed(steamApp ? SteamNewsUrl(steamApp) : tile.id.substr(4));
+        if (steamApp) {
+            addFeed(SteamNewsUrl(steamApp), SteamNewsMaxAge());
+        } else {
+            addFeed(tile.id.substr(4), 0);
+        }
     }
     for (auto const& feed : tile.feeds) {
         size_t before = faces.size();
-        if (feed.on) addFeed(feed.url);
+        if (feed.on) addFeed(feed.url, 0);
         withIcon |= faces.size() > before;
     }
     auto steam = steamApp && (sources & kSourceStats) ? FindSteamInfo(tile.id)
@@ -10476,6 +10610,22 @@ xc::MenuFlyoutSubItem BuildCustomizeMenu(int gi, int ti, Tile const& tile) {
         EditTile(gi, ti, id, [](Tile& t) { t.showName = !t.showName; });
     });
     sub.Items().Append(showName);
+    if (SteamAppId(id)) {
+        // Adds a check that flips Steam tile choice `field`, disabled while a
+        // custom icon replaces the art and logo both.
+        auto addSteam = [&](wchar_t const* text, bool Tile::*field) {
+            xc::ToggleMenuFlyoutItem item;
+            item.Text(text);
+            item.IsChecked(tile.*field);
+            item.IsEnabled(tile.image.empty());
+            item.Click([gi, ti, id, field](auto&&, auto&&) {
+                EditTile(gi, ti, id, [field](Tile& t) { t.*field = !(t.*field); });
+            });
+            sub.Items().Append(item);
+        };
+        addSteam(L"Show game art", &Tile::steamArt);
+        addSteam(L"Show game logo", &Tile::steamLogo);
+    }
     xc::MenuFlyoutSubItem iconSize;
     iconSize.Text(L"Icon size");
     for (int v = 0; v < (int)std::size(kIconSizeNames); v++) {
@@ -10564,15 +10714,19 @@ std::wstring SourceStatus(Tile const& tile, int bit) {
 
 
 // FEED STATUS DESCRIBER
-// Describes what g_live holds now for a feed: its item count and the age of
-// its last fetch that parsed, else failed or not fetched yet.
-std::wstring FeedStatus(std::wstring const& url) {
+// Describes what g_live holds now for a feed: its count of items at most
+// `maxAge` seconds old (FeedItemFresh) and the age of its last fetch that
+// parsed, else failed or not fetched yet.
+std::wstring FeedStatus(std::wstring const& url, int64_t maxAge = 0) {
     auto it = g_live.feeds.find(url);
     if (it == g_live.feeds.end()) return L"not fetched yet";
     Feed const& f = it->second;
     if (!f.parsed) return L"failed";
-    size_t n = f.items.size();
-    std::wstring count = n == 0   ? std::wstring(L"no items")
+    size_t n = std::count_if(f.items.begin(), f.items.end(),
+                             [&](FeedItem const& i) { return FeedItemFresh(i, maxAge); });
+    std::wstring count = n == 0   ? std::wstring(maxAge && !f.items.empty()
+                                                     ? L"no recent items"
+                                                     : L"no items")
                          : n == 1 ? std::wstring(L"1 item")
                                   : std::to_wstring(n) + L" items";
     return count + L", " + AgeText((int64_t)(GetTickCount64() - f.parsed));
@@ -10584,7 +10738,7 @@ std::wstring FeedStatus(std::wstring const& url) {
 // Play stats, as BuildSourcesMenu shows it.
 std::wstring SteamStatus(Tile const& tile, int bit) {
     if (bit == kSourceFeed) {
-        return FeedStatus(SteamNewsUrl(SteamAppId(tile.id)));
+        return FeedStatus(SteamNewsUrl(SteamAppId(tile.id)), SteamNewsMaxAge());
     }
     auto info = FindSteamInfo(tile.id);
     if (!info) return L"not read yet";
@@ -10851,7 +11005,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
     AddBranding(iconFace, *chrome, true, false);
     // A custom icon replaces a Steam game's art, as it does any app's icon.
     auto steam = tile.image.empty() ? FindSteamInfo(tile.id) : nullptr;
-    auto staticFace = steam ? SteamArtFace(iconFace, *steam, tile.size, w, h)
+    auto staticFace = steam ? SteamArtFace(iconFace, *steam, tile, w, h)
                             : iconFace;
     auto flip = AttachLiveFaces(t, tile, chrome, staticFace);
     if (fluent) {
@@ -11465,6 +11619,7 @@ void RenderTiles() {
     g_chromes.clear();
     g_toastsRendered = g_settings.toasts;
     g_recentNamesRendered = g_settings.recentNames;
+    g_newsDaysRendered = g_settings.steamNewsDays;
     HWND wnd = FindStartWindow();
     UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
     g_iconScale = (dpi ? dpi : GetDpiForSystem()) / 96.0;
@@ -15061,6 +15216,7 @@ void LoadSettings() {
     };
     g_settings.columns = number(L"columnCount", 2, 1, kMaxColumns);
     g_settings.feedRefreshMin = number(L"feedRefreshMinutes", 15, 1, 1440);
+    g_settings.steamNewsDays = number(L"steamNewsDays", 7, 1, 365);
     g_settings.pollSec = number(L"notificationPollSeconds", 10, 2, 300);
     g_settings.flipSec = number(L"flipSeconds", 6, 2, 60);
     g_settings.toasts = number(L"recentToasts", 5, 1, 20);
@@ -15124,7 +15280,7 @@ void LoadSettings() {
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: re-themes for a new theme,
 // tile style, background or full screen mode, redraws the tiles for those, a
-// new column count, tile grid or toast count, pulls each live tile's next flip
+// new column count, tile grid, toast count or Steam news age, pulls each live tile's next flip
 // within the new interval, and places Start again (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
@@ -15141,6 +15297,7 @@ void ApplySettings() {
         ApplyAppearance();
     } else if (columns || g_settings.toasts != g_toastsRendered ||
                g_settings.recentNames != g_recentNamesRendered ||
+               g_settings.steamNewsDays != g_newsDaysRendered ||
                GridFromSettings() != g_grid) {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();
