@@ -2392,7 +2392,7 @@ StartWatch WatchStartSettings() {
 
 
 // START SETTINGS UNWATCHER
-// Stops the notifications WatchStartSettings armed and frees their handles.
+// Unwatches the keys WatchStartSettings armed, freeing their handles.
 void UnwatchStartSettings(StartWatch& w) {
     for (HKEY key : w.keys) RegCloseKey(key);
     for (HANDLE event : w.events) CloseHandle(event);
@@ -3252,7 +3252,7 @@ std::optional<AppSections> g_pendingSections;
 AppSections g_sections;
 
 
-// FILE TIME TICKER
+// FILE TIME CONVERTER
 // Converts a FILETIME to its 100ns ticks.
 uint64_t Ticks(FILETIME const& ft) {
     return ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
@@ -3260,10 +3260,8 @@ uint64_t Ticks(FILETIME const& ft) {
 
 
 // SHORTCUT TIME READER
-// Reads the creation time of every shortcut under the user's and all users'
-// Start menu Programs folders into `byId`, keyed by the AppUserModelID it
-// sets, and `byTarget`, by its target, both lowercased; the earliest wins
-// where several share a key.
+// Reads the creation times of the Start menu Programs folders' shortcuts into
+// `byId` and `byTarget`, keyed by lowercased AppUserModelID and target.
 void ReadShortcutTimes(std::map<std::wstring, uint64_t>& byId,
                        std::map<std::wstring, uint64_t>& byTarget) {
     for (GUID const& folder : {FOLDERID_Programs, FOLDERID_CommonPrograms}) {
@@ -3301,6 +3299,7 @@ void ReadShortcutTimes(std::map<std::wstring, uint64_t>& byId,
                     PWSTR value = nullptr;
                     if (SUCCEEDED(item->GetString(*key, &value)) && value && *value) {
                         auto [it, added] = map->emplace(Lower(value), created);
+                        // Of several shortcuts sharing a key, the earliest wins.
                         if (!added) it->second = std::min(it->second, created);
                     }
                     CoTaskMemFree(value);
@@ -3313,10 +3312,8 @@ void ReadShortcutTimes(std::map<std::wstring, uint64_t>& byId,
 
 
 // INSTALL TIME READER
-// Reads when each app in `known` was first installed, in FILETIME ticks: a
-// packaged app's data folder's creation, which updates leave alone unlike
-// Package.InstalledDate, or a desktop app's Start menu shortcut's, matched
-// by id or target; an app with neither is left out.
+// Reads when each app in `known` was first installed, in FILETIME ticks, from
+// its package data folder or Start menu shortcut, leaving out apps with neither.
 std::map<std::wstring, uint64_t> ReadInstallTimes(
     std::map<std::wstring, std::wstring> const& known) {
     std::map<std::wstring, uint64_t> times, byId, byTarget;
@@ -3331,6 +3328,7 @@ std::map<std::wstring, uint64_t> ReadInstallTimes(
         auto bang = id.find(L'!');
         WIN32_FILE_ATTRIBUTE_DATA data;
         if (bang != std::wstring::npos) {
+            // Its creation survives updates, unlike Package.InstalledDate.
             std::wstring folder =
                 std::wstring(base) + L"\\Packages\\" + id.substr(0, bang);
             if (GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &data)) {

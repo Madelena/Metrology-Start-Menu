@@ -85,14 +85,18 @@ update breaks something.
 - **Thread access:** the UI thread is reached with a one-shot `WH_CALLWNDPROC`
   hook on Start's `Windows.UI.Core.CoreWindow` (the Start Menu Groups mod's
   pattern).
-- **Start settings:** Settings > Personalization > Start writes
+- **Start settings (unverified):** Settings > Personalization > Start is
+  taken to write
   `HKCU\Software\Microsoft\Windows\CurrentVersion\Start`: `VisiblePlaces`
   (16-byte folder GUIDs in display order, listed in `kStartPlaces`),
   `ShowRecentList`, `ShowFrequentList`, `ShowAllAppsSection` and
   `HideUserInformation`; Most used also needs `Start_TrackProgs` in
-  `Explorer\Advanced`. Start writes `SearchBoxOffsetX/Y` and other values to
-  the same key, so a change notification alone means nothing. The account
-  picture files are listed under
+  `Explorer\Advanced`. Only the values' presence on this machine was seen;
+  which toggle writes which, and the GUID-to-folder pairing, are inferred
+  until someone toggles each setting with a read-only registry watch
+  running. Start writes `SearchBoxOffsetX/Y` and other values to the same
+  key, so a change notification alone means nothing. The account picture
+  files are listed under
   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\<SID>`.
   The mod ignores Start policies on purpose.
 - **Notification database:** the types are `badge`, `tile`, `toast` and
@@ -149,6 +153,10 @@ update breaks something.
   only in `resources.pri` are not resolved, and `lang-` qualified variants are
   not matched to the display language.
 - There is no touch dragging.
+- Recently added and Most used approximate Windows' own data: install time
+  is the package's `%LOCALAPPDATA%\Packages` folder's or the Start menu
+  shortcut's creation, and launch counts come from UserAssist. Start
+  policies are ignored.
 - The Windhawk settings page can show a column count, theme, tile style,
   background or full screen mode that a menu choice has since overridden
   (see "Settings that also have a menu"). Setting it back to the value it
