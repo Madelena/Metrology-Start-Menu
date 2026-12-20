@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.5
+// @version         0.12.6
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -289,8 +289,7 @@ constexpr int kMaxColumns = 6;
 // The tile area's inset left of its first group column beside the All apps
 // list; TileAreaLeft widens it as the list hides.
 constexpr double kTileAreaInset = 24;
-// A group header's height, which also pads the tiles from Start's sides and
-// bottom outside full screen mode (TileAreaLeft, TileAreaRight).
+// A group header's height, part of GroupSpacing.
 constexpr double kGroupHeaderHeight = 32;
 // Kept clear between Start and each side of the work area by Windows' own
 // placement (SideRoom), and at least by Fluent tiles (EdgePadding).
@@ -655,6 +654,7 @@ void ChooseAppearance(int choice, int value);
 bool SyncGrid();
 double FullScreenPadding();
 uint32_t SteamAppId(std::wstring const& id);
+double GroupSpacing();
 double TileAreaLeft(double list);
 double TileAreaRight();
 void PadTileArea();
@@ -11555,30 +11555,44 @@ double FullScreenPadding() {
 }
 
 
+// GROUP SPACING MEASURER
+// Measures the space between one group's tiles and the next group's below,
+// which also pads the tiles from Start's edges outside full screen mode.
+//
+// Example: the default 4px tile gap, 24px gap strip and 32px group header
+// space groups 2 + 24 + 32 + 2 = 60px apart, tile edge to tile edge.
+double GroupSpacing() {
+    return g_grid.gap / 2 + g_grid.groupGap + kGroupHeaderHeight + g_grid.gap / 2;
+}
+
+
 // TILE AREA LEFT PADDER
 // Gives the room left of the first group column outside full screen mode
-// for an All apps list `list` wide: kTileAreaInset beside the list, growing
-// as it slides shut to leave the tiles a group header's height from the rail.
+// for an All apps list `list` wide: kTileAreaInset beside the list, else
+// what leaves the tiles GroupSpacing from Start's left edge, the rail's
+// included, blending between the two as the list slides.
 double TileAreaLeft(double list) {
     // Less half a tile gap, the room inside a cell around its tile.
-    double hidden = kGroupHeaderHeight - g_grid.gap / 2;
+    double hidden = std::max(0.0, GroupSpacing() - kRailWidth - g_grid.gap / 2);
     double shown = std::clamp(list / kListWidth, 0.0, 1.0);
     return hidden + (kTileAreaInset - hidden) * shown;
 }
 
 
 // TILE AREA RIGHT PADDER
-// Gives the room right of the last group column's tiles outside full screen
-// mode, a group header's height, which replaces that column's own gap.
+// Gives the room right of the last group column outside full screen mode,
+// leaving its tiles GroupSpacing from Start's right edge, in place of that
+// column's own gap.
 double TileAreaRight() {
-    return kGroupHeaderHeight - g_grid.gap / 2;
+    return GroupSpacing() - g_grid.gap / 2;
 }
 
 
 // TILE AREA PADDER
 // Pads the group columns as the screen mode asks: centered with
-// FullScreenPadding all around in full screen, else TileAreaLeft and
-// TileAreaRight at the sides and a group header's height below the tiles.
+// FullScreenPadding all around in full screen, else the tiles GroupSpacing
+// from the tile area's top and bottom and from Start's sides (TileAreaLeft,
+// TileAreaRight).
 void PadTileArea() {
     if (!g_tileColumns) {
         return;
@@ -11592,12 +11606,12 @@ void PadTileArea() {
     } else {
         // A margin on the content rather than ScrollViewer.Padding, which
         // insets the clip and left a band where scrolled tiles vanished.
-        // The last group's gap strip and half a tile gap count toward the
-        // bottom, as the last column's gap does toward the right.
-        double bottom = std::max(0.0, kGroupHeaderHeight - g_grid.gap / 2 -
-                                          g_grid.groupGap);
+        // The first group header counts toward the top, and the last group's
+        // gap strip toward the bottom, besides half a tile gap each.
+        double top = GroupSpacing() - kGroupHeaderHeight - g_grid.gap / 2;
+        double bottom = GroupSpacing() - g_grid.groupGap - g_grid.gap / 2;
         g_tileColumns.Margin(ThicknessHelper::FromLengths(
-            TileAreaLeft(g_listWidth), 16, TileAreaRight() - g_grid.columnGap, bottom));
+            TileAreaLeft(g_listWidth), top, TileAreaRight() - g_grid.columnGap, bottom));
         g_tileColumns.HorizontalAlignment(HorizontalAlignment::Stretch);
     }
 }

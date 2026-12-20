@@ -68,7 +68,7 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Folded columns** | Group columns the layout asks for that do not fit on the monitor Start opened on. Their groups show at the end of the last column that fits, by column and then in layout order, and take drags and drops as usual. The layout keeps their column numbers, so a wider monitor shows them in place again. Only the columns shown have a new group zone and insert bars. |
 | **Group** | A named set of tiles within a group column. |
 | **First group** | The group at the top of the leftmost group column with any groups, as shown on screen, which is not always the first one stored. Pin to Start and Add RSS feed tile add to its end. |
-| **Group header** | The row above a group: the group name, and the drag handle at its right. 32px tall. Outside full screen mode, its height also spaces the tiles from Start's right edge, from the bottom of the tile area, and from the rail while the All apps list is hidden. |
+| **Group header** | The row above a group: the group name, and the drag handle at its right. 32px tall. |
 | **Group name** | Editable in place: click it and type. Empty shows "Name group". |
 | **Drag handle** | The grip at the right of a group header that drags the whole group. The code calls it `grip`. |
 | **New group zone** | The rest of a group column below its groups, a drop target only during a drag. Hovering there with a tile or app row for 1s opens it to show "Drop here to start a new group". A dragged group shows the insert bar there instead. |
@@ -76,6 +76,7 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Spare rows** | Two empty cell rows that open below a group after a 1s hover there during a tile drag, so a tile can land below the group's last row. |
 | **Insert bar** | The line that marks where a dragged group would land: in the gap above a group, or below a column's last group. |
 | **Cell** | The grid unit inside a group: a Small tile plus the gap between tiles, 52px by default (a 48px tile and a 4px gap). A group is 6 or 8 cells wide, 3 or 4 Medium tiles across. All of these are Windhawk settings. |
+| **Group spacing** | The space between one group's tiles and the next group's below: half a tile gap, the gap strip, the group header and half a tile gap, 60px by default. Outside full screen mode the tiles keep it from the top and bottom of the tile area, from Start's right edge, and, while the All apps list is hidden, from Start's left edge, the rail included. |
 | **Gap strip** | The empty strip below each group, as tall as the gap between groups setting (24px by default). During a drag it is part of the group's drop target, and its dwell opens the spare rows. |
 
 
