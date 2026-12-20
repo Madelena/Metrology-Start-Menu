@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.10
+// @version         0.12.11
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -9371,11 +9371,12 @@ xc::StackPanel ContentStack(bool roomForBranding) {
 
 // NOW PLAYING FACE MAKER
 // Makes a tile's Now playing face: the album art darkened under the title,
-// the artist and, on Large, the album, or those alone without art; a Small
-// tile shows only the art, and has no face without it (nullptr).
+// the artist and, on Large, the album, or those alone without art; with
+// `bare`, or on a Small tile, the art alone, unshaded and unbranded, and no
+// face without art (nullptr).
 FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
-                                TileChrome& chrome) {
-    if (tile.size == 0) {
+                                TileChrome& chrome, bool bare) {
+    if (bare || tile.size == 0) {
         if (np.art.empty()) return nullptr;
         return FaceFrame(np.art, 0, chrome, false, false);
     }
@@ -9403,10 +9404,33 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 }
 
 
+// BOTTOM SHADE MAKER
+// Makes a shade that darkens a face's bottom from clear to 60% black, so the
+// branding row stays readable over a bright image.
+xc::Grid BottomShade() {
+    xm::LinearGradientBrush brush;
+    brush.StartPoint({0, 0});
+    brush.EndPoint({0, 1});
+    xm::GradientStop clear, dark;
+    clear.Color(wui::ColorHelper::FromArgb(0, 0, 0, 0));
+    clear.Offset(0);
+    dark.Color(wui::ColorHelper::FromArgb(0x99, 0, 0, 0));
+    dark.Offset(1);
+    brush.GradientStops().Append(clear);
+    brush.GradientStops().Append(dark);
+    xc::Grid shade;
+    shade.Height(kBrandRoom * 2);
+    shade.VerticalAlignment(VerticalAlignment::Bottom);
+    shade.Background(brush);
+    return shade;
+}
+
+
 // RECENT FILE FACE MAKER
 // Makes a Recent files face as a feed tile draws a headline: the file's
 // thumbnail filling it under a 45% shade, its name at the top while the
-// recentFileNames setting is on, else the thumbnail unshaded.
+// recentFileNames setting is on, else the thumbnail shaded only behind the
+// branding row (BottomShade).
 xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     xc::Grid face;
     xc::Image img{nullptr};
@@ -9429,6 +9453,8 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
         xc::Grid shade;
         shade.Background(Brush(45 * 255 / 100, 0, 0, 0));
         face.Children().Append(shade);
+    } else {
+        face.Children().Append(BottomShade());
     }
     face.RequestedTheme(ElementTheme::Dark);
     AddBranding(face, chrome, true, true);
@@ -9679,7 +9705,14 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     if (sources & kSourceMedia) {
         auto np = g_nowPlaying.find(tile.id);
         if (np != g_nowPlaying.end() && np->second.Shows()) {
-            if (auto face = NowPlayingFace(np->second, tile, chrome)) {
+            // The art alone, then under the track, on tiles with room for it.
+            if (tile.size != 0) {
+                auto art = NowPlayingFace(np->second, tile, chrome, true);
+                if (art) {
+                    faces.push_back(art);
+                }
+            }
+            if (auto face = NowPlayingFace(np->second, tile, chrome, false)) {
                 faces.push_back(face);
             }
         }
