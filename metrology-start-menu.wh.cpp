@@ -170,6 +170,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <appmodel.h>
 #include <dwmapi.h>
 #include <powrprof.h>
+#include <roapi.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #include <shlwapi.h>
@@ -1499,6 +1500,8 @@ struct AppActions {
     bool runAs = false;
     bool openLocation = false;
     bool uninstall = false;
+    bool app = false;            // an app the taskbar could pin (AddTaskbarItem)
+    bool taskbarPinned = false;  // the shell offers to unpin it from the taskbar
     std::wstring familyName;   // packaged only
 };
 
@@ -1514,6 +1517,24 @@ winrt::com_ptr<IShellItem2> ParseAppItem(std::wstring const& id) {
     std::wstring path = L"shell:AppsFolder\\" + id;
     SHCreateItemFromParsingName(path.c_str(), nullptr, IID_PPV_ARGS(item.put()));
     return item;
+}
+
+
+// APP ID CHECKER
+// Checks by its form alone whether an AppsFolder id names an app, not a
+// document or web link that a Start menu shortcut put there.
+bool LooksLikeApp(std::wstring const& id) {
+    if (id.find(L"://") != std::wstring::npos) {
+        return false;
+    }
+    if (id.find(L'!') != std::wstring::npos) {
+        return true;
+    }
+    // A path is the shortcut's target, so an app only when it is a program.
+    if (id.find(L'\\') != std::wstring::npos || id.find(L':') != std::wstring::npos) {
+        return id.size() > 4 && !_wcsicmp(id.c_str() + id.size() - 4, L".exe");
+    }
+    return true;
 }
 
 
@@ -1576,6 +1597,7 @@ AppActions ReadAppActions(std::wstring const& id) {
     if (!item) {
         return a;
     }
+    a.app = LooksLikeApp(id);
     WithShellMenu(item.get(), [&](IContextMenu* menu, HMENU hmenu) {
         for (int i = 0, n = GetMenuItemCount(hmenu); i < n; i++) {
             UINT cmd = GetMenuItemID(hmenu, i);
@@ -1589,6 +1611,8 @@ AppActions ReadAppActions(std::wstring const& id) {
             a.runAs |= !_wcsicmp(verb, L"RunAs");
             a.openLocation |= !_wcsicmp(verb, L"OpenFileLocation");
             a.uninstall |= !_wcsicmp(verb, L"Uninstall");
+            // Offered even in Start, where shell32 hides "taskbarpin".
+            a.taskbarPinned |= !_wcsicmp(verb, L"taskbarunpin");
         }
     });
     if (a.packaged) {
@@ -1637,6 +1661,282 @@ void InvokeAppVerb(std::wstring const& id, char const* verb) {
 wchar_t LetterOf(std::wstring const& name) {
     wchar_t c = name.empty() ? L'#' : (wchar_t)towupper(name[0]);
     return (c >= L'A' && c <= L'Z') ? c : L'#';
+}
+
+
+
+// =============================================================================
+// TASKBAR PINS
+// =============================================================================
+// Pins apps to the taskbar and unpins them for the app menus, on a thread of
+// its own, through the internal class Start's own Pin to taskbar uses.
+
+// TaskbarPinnableSurface's interface, undocumented, as the public symbols of
+// build 26100 give it after IInspectable's six slots; a null tile means the
+// app itself.
+struct IPinnableSurface : ::IInspectable {
+    virtual HRESULT __stdcall CanPinTile(HSTRING app, ::IInspectable* tile,
+                                         boolean* can) = 0;
+    virtual HRESULT __stdcall RequestPinTile(HSTRING, HSTRING, ::IInspectable*,
+                                             UINT64, boolean*) = 0;  // unused
+    virtual HRESULT __stdcall PinTile(HSTRING app, ::IInspectable* tile) = 0;
+    virtual HRESULT __stdcall IsTilePinned(HSTRING app, HSTRING tile,
+                                           boolean* pinned) = 0;
+    virtual HRESULT __stdcall CanUnpinTile(HSTRING, HSTRING, boolean*) = 0;  // unused
+    virtual HRESULT __stdcall UnpinTile(HSTRING app, HSTRING tile) = 0;
+};
+// IPinnableSurface's IID, as HKCR\Interface names it.
+constexpr GUID kIidPinnableSurface = {
+    0x1223AEA2, 0x547B, 0x4D03, {0x9E, 0x6C, 0x38, 0x8A, 0x43, 0x07, 0xA0, 0x7E}};
+// Where Explorer keeps the taskbar's pins, watched for changes made elsewhere.
+constexpr wchar_t kTaskbandKey[] =
+    L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband";
+
+// What the taskbar thread read for an app: 1 or 0, or -1 where the call
+// failed or has not answered yet.
+struct TaskbarState {
+    int canPin = -1;
+    int pinned = -1;
+};
+enum TaskbarOp { kTaskbarRead, kTaskbarPin, kTaskbarUnpin };
+struct TaskbarTask {
+    std::wstring id;
+    TaskbarOp op = kTaskbarRead;
+    bool verb = false;  // an unpin the shell's taskbarunpin verb can redo
+};
+
+// The queue and the states read, both under g_taskbarMutex; g_taskbarWake
+// tells the taskbar thread to look at the queue or to stop.
+std::mutex g_taskbarMutex;
+std::deque<TaskbarTask> g_taskbarQueue;
+std::map<std::wstring, TaskbarState> g_taskbarStates;
+HANDLE g_taskbarWake = nullptr;
+std::thread g_taskbarThread;
+// 1 once the taskbar thread holds the pin surface, 0 if it could not get it,
+// -1 before it tried; the menus offer the taskbar items only at 1.
+std::atomic<int> g_pinSurface{-1};
+// Set when the taskbar's pins changed, so the menus read them again
+// (ForgetTaskbarPins).
+std::atomic<bool> g_taskbarChanged{false};
+
+
+// PIN SURFACE ACTIVATOR
+// Activates TaskbarPinnableSurface and returns its IPinnableSurface, or null,
+// with the reason logged, when this Windows lacks the class or interface.
+winrt::com_ptr<IPinnableSurface> ActivatePinSurface() {
+    winrt::com_ptr<IPinnableSurface> surface;
+    winrt::com_ptr<::IInspectable> inspectable;
+    winrt::hstring cls{L"Windows.Internal.ApplicationModel.TaskbarPinnableSurface"};
+    HRESULT hr = RoActivateInstance(static_cast<HSTRING>(winrt::get_abi(cls)),
+                                    inspectable.put());
+    if (SUCCEEDED(hr)) {
+        hr = inspectable->QueryInterface(kIidPinnableSurface, surface.put_void());
+    }
+    Log(L"[taskbar] pin surface %s: 0x%08X",
+        surface ? L"ready" : L"unavailable, taskbar items hidden", (unsigned)hr);
+    return surface;
+}
+
+
+// TASKBAR CHANGE MARKER
+// Marks the taskbar's pins changed: forgets every state read, and has the
+// next menu read each app's actions again (ForgetTaskbarPins).
+void MarkTaskbarChanged() {
+    {
+        std::lock_guard lock(g_taskbarMutex);
+        g_taskbarStates.clear();
+    }
+    g_taskbarChanged = true;
+}
+
+
+// TASKBAR TASK RUNNER
+// Runs one task on the taskbar thread: reads whether an app can be pinned and
+// is, or pins or unpins it, falling back on the shell's verb for an unpin
+// the surface refuses.
+void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
+    winrt::hstring app{task.id};
+    auto h = static_cast<HSTRING>(winrt::get_abi(app));
+    if (task.op == kTaskbarRead) {
+        boolean can = 0, pinned = 0;
+        HRESULT canHr = surface->CanPinTile(h, nullptr, &can);
+        HRESULT pinnedHr = surface->IsTilePinned(h, nullptr, &pinned);
+        TaskbarState state{SUCCEEDED(canHr) ? (int)!!can : -1,
+                           SUCCEEDED(pinnedHr) ? (int)!!pinned : -1};
+        Log(L"[taskbar] %s: can pin %d (0x%08X), pinned %d (0x%08X)",
+            task.id.c_str(), state.canPin, (unsigned)canHr, state.pinned,
+            (unsigned)pinnedHr);
+        std::lock_guard lock(g_taskbarMutex);
+        g_taskbarStates[task.id] = state;
+        return;
+    }
+    bool pin = task.op == kTaskbarPin;
+    HRESULT hr = pin ? surface->PinTile(h, nullptr) : surface->UnpinTile(h, nullptr);
+    Log(L"[taskbar] %s %s by the pin surface: 0x%08X", pin ? L"pin" : L"unpin",
+        task.id.c_str(), (unsigned)hr);
+    if (SUCCEEDED(hr)) {
+        MarkTaskbarChanged();
+    } else if (!pin && task.verb && !g_unloading) {
+        // The shell menu is built on the UI thread, as InvokeAppVerb's other
+        // callers do.
+        if (auto d = g_dispatcher) {
+            d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [id = task.id] {
+                if (g_unloading) {
+                    return;
+                }
+                Log(L"[taskbar] unpin %s by the shell's taskbarunpin verb",
+                    id.c_str());
+                InvokeAppVerb(id, "taskbarunpin");
+            });
+        }
+    }
+}
+
+
+// THE TASKBAR THREAD
+// Runs the taskbar thread until the mod unloads: gets the pin surface, runs
+// queued tasks, and marks the pins changed whenever Explorer rewrites them,
+// so a pin made on the taskbar itself shows in the menus too.
+void RunTaskbarThread() {
+    // The surface's calls reach into Explorer and wait on the shell's task
+    // pool, so they stay off Start's STA UI thread.
+    HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    {
+        winrt::com_ptr<IPinnableSurface> surface;
+        // An exception escaping a std::thread would end Start.
+        try {
+            surface = ActivatePinSurface();
+        } catch (...) {
+            Log(L"[taskbar] pin surface failed: unknown exception");
+        }
+        g_pinSurface = surface ? 1 : 0;
+        HKEY key = nullptr;
+        HANDLE changed = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        RegOpenKeyExW(HKEY_CURRENT_USER, kTaskbandKey, 0, KEY_NOTIFY, &key);
+        // Armed again after each change, since a notification fires once.
+        auto watch = [&] {
+            return key && changed &&
+                   RegNotifyChangeKeyValue(key, FALSE, REG_NOTIFY_CHANGE_LAST_SET,
+                                           changed, TRUE) == ERROR_SUCCESS;
+        };
+        bool watching = surface && watch();
+        if (surface && !watching) {
+            Log(L"[taskbar] cannot watch the taskbar's pins");
+        }
+        while (!g_unloading) {
+            HANDLE waits[] = {g_taskbarWake, changed};
+            DWORD r = WaitForMultipleObjects(watching ? 2 : 1, waits, FALSE, INFINITE);
+            if (g_unloading || r == WAIT_FAILED) {
+                break;
+            }
+            if (r == WAIT_OBJECT_0 + 1) {
+                Log(L"[taskbar] pins changed");
+                MarkTaskbarChanged();
+                watching = watch();
+                continue;
+            }
+            for (;;) {
+                TaskbarTask task;
+                {
+                    std::lock_guard lock(g_taskbarMutex);
+                    if (g_taskbarQueue.empty() || g_unloading) break;
+                    task = std::move(g_taskbarQueue.front());
+                    g_taskbarQueue.pop_front();
+                }
+                if (!surface) {
+                    continue;
+                }
+                try {
+                    RunTaskbarTask(surface.get(), task);
+                } catch (...) {
+                    Log(L"[taskbar] %s failed: unknown exception", task.id.c_str());
+                }
+            }
+        }
+        if (key) {
+            RegCloseKey(key);
+        }
+        if (changed) {
+            CloseHandle(changed);
+        }
+    }
+    if (SUCCEEDED(init)) {
+        CoUninitialize();
+    }
+}
+
+
+// TASKBAR TASK QUEUER
+// Queues a task for the taskbar thread: a read behind the rest, a pin or
+// unpin ahead of them.
+void QueueTaskbarTask(TaskbarTask task) {
+    {
+        std::lock_guard lock(g_taskbarMutex);
+        if (task.op == kTaskbarRead) {
+            g_taskbarQueue.push_back(std::move(task));
+        } else {
+            g_taskbarQueue.push_front(std::move(task));
+        }
+    }
+    if (g_taskbarWake) {
+        SetEvent(g_taskbarWake);
+    }
+}
+
+
+// TASKBAR STATE GETTER
+// Gets what the taskbar thread has read for an app without waiting, asking
+// for a read when it has none, so a later menu knows.
+TaskbarState GetTaskbarState(std::wstring const& id) {
+    if (g_pinSurface != 1) {
+        return {};
+    }
+    {
+        std::lock_guard lock(g_taskbarMutex);
+        if (auto it = g_taskbarStates.find(id); it != g_taskbarStates.end()) {
+            return it->second;
+        }
+        // Stands for the read until it answers, so it is asked for once.
+        g_taskbarStates[id] = {};
+    }
+    QueueTaskbarTask({id, kTaskbarRead});
+    return {};
+}
+
+
+// TASKBAR STATE PREFETCHER
+// Asks for every app tile's taskbar state, so tile menus open knowing it.
+void PrefetchTaskbarStates() {
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            if (!t.id.starts_with(L"rss:") && LooksLikeApp(t.id)) {
+                GetTaskbarState(t.id);
+            }
+        }
+    }
+}
+
+
+// TASKBAR PIN FORGETTER
+// Forgets the app actions read before the taskbar's pins last changed, so
+// the next menu reads again whether each app is pinned; UI thread only.
+void ForgetTaskbarPins() {
+    if (g_taskbarChanged.exchange(false)) {
+        g_appActions.clear();
+    }
+}
+
+
+// TASKBAR PIN REQUESTER
+// Pins an app to the taskbar or unpins it on the taskbar thread, and closes
+// Start; `verb` says the shell offered taskbarunpin as the unpin's fallback.
+void RequestTaskbarPin(std::wstring const& id, bool pin, bool verb = false) {
+    if (g_pinSurface != 1 || g_unloading) {
+        return;
+    }
+    Log(L"[taskbar] %s %s asked", pin ? L"pin" : L"unpin", id.c_str());
+    QueueTaskbarTask({id, pin ? kTaskbarPin : kTaskbarUnpin, !pin && verb});
+    CloseStart();
 }
 
 
@@ -4975,7 +5275,24 @@ void ScheduleRender() {
 // a drag whose source is gone never ends.
 bool g_dragActive = false;
 bool g_renderPending = false;
+// When the drag began, or for a touch or pen drag its latest drag event
+// (TrackDragHover), as one may scroll slowly; OnFlipTick times it out.
 ULONGLONG g_dragStartTick = 0;
+// Whether the drag began from touch or a pen, which alone scrolls the tile
+// area near its edges (TrackEdgeScroll), so the mouse's drag is unchanged.
+bool g_dragTouch = false;
+// The edge scroll's timer, and its step in px per tick, negative upwards.
+DispatcherTimer g_edgeScrollTimer{nullptr};
+double g_edgeScrollStep = 0;
+// How far a press must move before it drags; a shorter move is a click.
+constexpr float kDragSlop = 12;
+// The band along the tile area's top and bottom edges that scrolls it during
+// a touch or pen drag, and the least and most it scrolls per 30ms tick.
+constexpr double kEdgeBand = 48;
+constexpr double kEdgeStepMin = 4;
+constexpr double kEdgeStepMax = 20;
+// How much an element held by touch or a pen grows as it lifts.
+constexpr float kLiftScale = 1.04f;
 // Apps uninstalled during a drag, which FinishDrag forgets once it ends.
 std::vector<std::wstring> g_pendingForget;
 // Where the pointer was on the element EnableDrag started the drag from.
@@ -5165,16 +5482,73 @@ void ToggleSpareArea(int area, bool open) {
 }
 
 
+// EDGE SCROLL TRACKER
+// Scrolls the tile area while a touch or pen drag is within kEdgeBand of its
+// top or bottom edge, faster nearer the edge, and stops once it leaves, as
+// touch has no wheel to reach a group scrolled out of view.
+void TrackEdgeScroll(DragEventArgs const& e) {
+    double step = 0;
+    if (g_tileScroll) {
+        auto p = e.GetPosition(g_tileScroll);
+        double h = g_tileScroll.ActualHeight();
+        // A finger run past the edge scrolls at full speed.
+        double depth = p.Y < kEdgeBand ? p.Y - kEdgeBand
+                       : p.Y > h - kEdgeBand ? p.Y - (h - kEdgeBand)
+                                             : 0;
+        if (p.X >= 0 && p.X < g_tileScroll.ActualWidth() && depth != 0) {
+            double share = std::min(1.0, std::abs(depth) / kEdgeBand);
+            step = (depth < 0 ? -1 : 1) *
+                   (kEdgeStepMin + (kEdgeStepMax - kEdgeStepMin) * share);
+        }
+    }
+    bool was = g_edgeScrollStep != 0;
+    g_edgeScrollStep = step;
+    if (!g_edgeScrollTimer || (step != 0) == was) {
+        return;
+    }
+    if (step != 0) {
+        Log(L"[drag] edge scroll %s", step < 0 ? L"up" : L"down");
+        g_edgeScrollTimer.Start();
+    } else {
+        Log(L"[drag] edge scroll stopped");
+        g_edgeScrollTimer.Stop();
+    }
+}
+
+
+// EDGE SCROLL TICKER
+// Scrolls the tile area one step of the edge scroll, without rebuilding
+// anything, so the drag goes on.
+void OnEdgeScrollTick() {
+    if (!g_dragActive || !g_tileScroll || g_edgeScrollStep == 0) {
+        g_edgeScrollTimer.Stop();
+        return;
+    }
+    double offset = g_tileScroll.VerticalOffset();
+    // A finger held still in the band may raise no drag events, so a scroll
+    // that still moves keeps OnFlipTick from timing the drag out under it.
+    if (g_edgeScrollStep > 0 ? offset < g_tileScroll.ScrollableHeight() : offset > 0) {
+        g_dragStartTick = GetTickCount64();
+    }
+    g_tileScroll.ChangeView(
+        nullptr, wf::IReference<double>(offset + g_edgeScrollStep), nullptr, true);
+}
+
+
 // DRAG HOVER TRACKER
 // Tracks which spare area a drag's pointer is near, from any drag event over
 // the tile area: starts the 1s dwell that opens it, and closes open areas the
-// pointer has left.
+// pointer has left; a touch or pen drag also scrolls near the edges.
 //
 // An open area stays open while the pointer is anywhere below it in the same
 // column, since closing it would pull what the pointer is over up and away.
 void TrackDragHover(DragEventArgs const& e) {
     if (!g_dragActive) {
         return;
+    }
+    if (g_dragTouch) {
+        g_dragStartTick = GetTickCount64();
+        TrackEdgeScroll(e);
     }
     bool tiles = g_drag.kind == DragState::App || g_drag.kind == DragState::TileItem;
     int groups = (int)g_groupViews.size();
@@ -5263,15 +5637,21 @@ void Commit() {
 
 // DRAG FINISHER
 // Finishes a drag, dropped, cancelled or timed out: clears its state and the
-// drop preview, undims the dragged tile, closes the new group zones and spare
-// rows, and runs any redraw or ForgetApp it held back.
+// drop preview, stops the edge scroll, undims the dragged tile, closes the
+// new group zones and spare rows, and runs any redraw or ForgetApp it held
+// back.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
     g_drag = {};
     g_dragActive = false;
+    g_dragTouch = false;
     g_hoverArea = -1;
     if (g_dwellTimer) {
         g_dwellTimer.Stop();
+    }
+    g_edgeScrollStep = 0;
+    if (g_edgeScrollTimer) {
+        g_edgeScrollTimer.Stop();
     }
     if (auto el = g_dragSource) {
         el.Opacity(1);
@@ -5301,61 +5681,243 @@ void FinishDrag(wchar_t const* how) {
 }
 
 
-// DRAG ENABLER
-// Enables dragging an element once the pointer has moved 12px while pressed;
-// XAML's own CanDrag threshold is so small an ordinary click started drags.
-void EnableDrag(UIElement const& el) {
-    struct State {
-        bool pressed = false;
-        wf::Point start{};
-    };
-    auto st = std::make_shared<State>();
-    el.PointerPressed([st](auto&&, xi::PointerRoutedEventArgs const& e) {
-        auto pt = e.GetCurrentPoint(nullptr);
-        st->pressed = pt.Properties().IsLeftButtonPressed() ||
-                      e.Pointer().PointerDeviceType() !=
-                          winrt::Windows::Devices::Input::PointerDeviceType::Mouse;
-        st->start = pt.Position();
-    });
-    el.PointerMoved([st](wf::IInspectable const& s,
-                         xi::PointerRoutedEventArgs const& e) {
-        if (!st->pressed || g_dragActive) {
-            return;
-        }
-        auto pt = e.GetCurrentPoint(nullptr);
-        if (!pt.IsInContact()) {
-            st->pressed = false;
-            return;
-        }
-        float dx = pt.Position().X - st->start.X;
-        float dy = pt.Position().Y - st->start.Y;
-        if (dx * dx + dy * dy < 12 * 12) {
-            return;
-        }
-        st->pressed = false;
-        g_dragActive = true;
-        // Before XAML takes the drag visual from the tile, and dark until the
-        // drag ends, so no light shows on the drag visual or the drop targets.
-        DimReveal(false);
-        g_dragStartTick = GetTickCount64();
-        // A tile's grab offset comes from here, since the one its DragStarting
-        // args report is suspect for a drag StartDragAsync began (#15).
-        g_dragPress = e.GetCurrentPoint(s.as<UIElement>()).Position();
-        Log(L"[drag] started, pointer at %.0f,%.0f on the source", g_dragPress.X,
-            g_dragPress.Y);
-        ToggleNewGroupZones(true);
-        auto op = s.as<UIElement>().StartDragAsync(pt);
+// ELEMENT LIFTER
+// Lifts an element held by touch or a pen, scaling its composition visual up
+// about its centre, or settles it back; shares AddTilt's TransformMatrix.
+void LiftElement(UIElement const& el, bool up) {
+    namespace wfn = winrt::Windows::Foundation::Numerics;
+    auto visual = Hosting::ElementCompositionPreview::GetElementVisual(el);
+    if (!up) {
+        visual.TransformMatrix(wfn::float4x4::identity());
+        return;
+    }
+    auto fe = el.as<FrameworkElement>();
+    wfn::float3 center{(float)fe.ActualWidth() / 2, (float)fe.ActualHeight() / 2, 0};
+    // Built by hand: the MinGW numerics headers declare the scale helper
+    // without defining it.
+    wfn::float4x4 scale{kLiftScale, 0, 0, 0, 0, kLiftScale, 0, 0,
+                        0, 0, 1, 0, 0, 0, 0, 1};
+    visual.TransformMatrix(wfn::make_float4x4_translation(-center) * scale *
+                           wfn::make_float4x4_translation(center));
+}
+
+
+// DRAG STARTER
+// Starts dragging `el` with the pointer of `e`: darkens Reveal, keeps where
+// on `el` the pointer is for the grab offset, shows the new group zones, and
+// hands the pointer to XAML, whose end of the drag runs FinishDrag.
+void StartDrag(UIElement const& el, xi::PointerRoutedEventArgs const& e,
+               bool touch) {
+    g_dragActive = true;
+    g_dragTouch = touch;
+    // Before XAML takes the drag visual from the tile, and dark until the
+    // drag ends, so no light shows on the drag visual or the drop targets.
+    DimReveal(false);
+    g_dragStartTick = GetTickCount64();
+    // A tile's grab offset comes from here, since the one its DragStarting
+    // args report is suspect for a drag StartDragAsync began (#15).
+    g_dragPress = e.GetCurrentPoint(el).Position();
+    Log(L"[drag] started%s, pointer at %.0f,%.0f on the source",
+        touch ? L" by touch or pen" : L"", g_dragPress.X, g_dragPress.Y);
+    ToggleNewGroupZones(true);
+    try {
+        auto op = el.StartDragAsync(e.GetCurrentPoint(nullptr));
         op.Completed([](auto&&, auto&&) {
             if (auto d = g_dispatcher) {
                 d.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
                            [] { FinishDrag(L"completed"); });
             }
         });
+    } catch (winrt::hresult_error const& err) {
+        Log(L"[drag] StartDragAsync failed: 0x%08X", (unsigned)err.code().value);
+        FinishDrag(L"never started");
+    }
+}
+
+
+// DRAG ENABLER
+// Enables dragging an element: with a mouse once the pointer has moved 12px
+// while pressed, and with touch or a pen once a press held until the element
+// lifts has moved 12px, so a quick swipe still scrolls; a hold released
+// without moving opens the element's menu, as in Windows 10.
+// XAML's own CanDrag threshold is so small an ordinary click started drags.
+void EnableDrag(UIElement const& el) {
+    struct State {
+        bool pressed = false;  // a mouse's left button, not yet dragged
+        bool touch = false;    // a touch or pen contact is down
+        bool armed = false;    // that contact was held, so moving now drags
+        bool captured = false; // the held contact's pointer is captured here
+        // From a contact's end until its last input is handled (endTouch).
+        bool settling = false;
+        wf::Point start{};     // where pressed or held, in window DIPs
+        wf::Point held{};      // where held, on the element
+        xi::Pointer pointer{nullptr};
+        // The element's menu, taken off it while a contact is down, since
+        // XAML would open it on the hold, under a finger about to drag.
+        xc::Primitives::FlyoutBase menu{nullptr};
+    };
+    auto st = std::make_shared<State>();
+    // Ends a touch or pen contact: settles the lift, and gives the menu back
+    // once the input that ended the contact is handled, so a right-tap that
+    // XAML raises after a hold cannot open it.
+    auto endTouch = [st](UIElement const& self) {
+        if (st->armed) {
+            LiftElement(self, false);
+        }
+        st->touch = st->armed = st->captured = false;
+        st->pointer = nullptr;
+        st->settling = true;
+        auto restore = [st, weak = winrt::make_weak(self)] {
+            st->settling = false;
+            auto self = weak.get();
+            if (self && st->menu && !st->touch) {
+                self.ContextFlyout(st->menu);
+                st->menu = nullptr;
+            }
+        };
+        if (auto d = g_dispatcher) {
+            d.RunAsync(wui::Core::CoreDispatcherPriority::Low, restore);
+        } else {
+            restore();
+        }
+    };
+    el.PointerPressed([st](wf::IInspectable const& s,
+                           xi::PointerRoutedEventArgs const& e) {
+        auto self = s.as<UIElement>();
+        auto pt = e.GetCurrentPoint(nullptr);
+        auto props = pt.Properties();
+        bool mouse = e.Pointer().PointerDeviceType() ==
+                     winrt::Windows::Devices::Input::PointerDeviceType::Mouse;
+        st->pressed = mouse && props.IsLeftButtonPressed();
+        st->start = pt.Position();
+        // A pen's barrel button or eraser is its right-click, which opens
+        // the menu as a mouse's does.
+        if (mouse || props.IsBarrelButtonPressed() || props.IsRightButtonPressed() ||
+            props.IsEraser()) {
+            // A contact still marked down here lost its end to another
+            // element, and is dropped at once, since endTouch's settling
+            // would swallow this click's menu request.
+            if (st->touch) {
+                Log(L"[drag] mouse or pen button press dropped a touch contact "
+                    L"that never ended here");
+                if (st->armed) {
+                    LiftElement(self, false);
+                }
+                st->touch = st->armed = st->captured = false;
+                st->pointer = nullptr;
+            }
+            st->settling = false;
+            if (st->menu) {
+                self.ContextFlyout(st->menu);
+                st->menu = nullptr;
+            }
+            return;
+        }
+        st->touch = true;
+        st->armed = false;
+        st->pointer = e.Pointer();
+        if (!st->menu && (st->menu = self.ContextFlyout())) {
+            self.ContextFlyout(nullptr);
+        }
     });
-    auto release = [st](auto&&, auto&&) { st->pressed = false; };
-    el.PointerReleased(release);
-    el.PointerCaptureLost(release);
-    el.PointerCanceled(release);
+    // Keeps the hold's request from bubbling to the tile area's menu, as the
+    // element's own is off it.
+    el.ContextRequested([st](auto&&, xi::ContextRequestedEventArgs const& e) {
+        if (st->touch || st->settling) {
+            e.Handled(true);
+        }
+    });
+    el.Holding([st](wf::IInspectable const& s, xi::HoldingRoutedEventArgs const& e) {
+        if (e.HoldingState() != wui::Input::HoldingState::Started || !st->touch ||
+            st->armed || g_dragActive) {
+            return;
+        }
+        auto self = s.as<UIElement>();
+        st->armed = true;
+        st->start = e.GetPosition(nullptr);
+        st->held = e.GetPosition(self);
+        // Takes the contact back from the ScrollViewer, which would pan with
+        // it and keep its moves from this element.
+        bool freed = self.CancelDirectManipulations();
+        // Captured, so moves past the element's edge still reach it.
+        st->captured = st->pointer && self.CapturePointer(st->pointer);
+        LiftElement(self, true);
+        Log(L"[drag] held by touch or pen: lifted, pan cancelled %d, captured %d",
+            freed, st->captured);
+    });
+    el.PointerMoved([st, endTouch](wf::IInspectable const& s,
+                                   xi::PointerRoutedEventArgs const& e) {
+        if (!(st->pressed || st->armed) || g_dragActive) {
+            return;
+        }
+        // A mouse moving while a finger holds the element is not that finger.
+        if (st->armed && st->pointer &&
+            e.Pointer().PointerId() != st->pointer.PointerId()) {
+            return;
+        }
+        auto self = s.as<UIElement>();
+        auto pt = e.GetCurrentPoint(nullptr);
+        if (!pt.IsInContact()) {
+            st->pressed = false;
+            if (st->armed) {
+                endTouch(self);
+            }
+            return;
+        }
+        float dx = pt.Position().X - st->start.X;
+        float dy = pt.Position().Y - st->start.Y;
+        if (dx * dx + dy * dy < kDragSlop * kDragSlop) {
+            return;
+        }
+        bool touch = st->armed;
+        st->pressed = false;
+        if (touch) {
+            endTouch(self);
+            // XAML's drag takes the contact from here on.
+            self.ReleasePointerCaptures();
+        }
+        StartDrag(self, e, touch);
+    });
+    el.PointerReleased([st, endTouch](wf::IInspectable const& s, auto&&) {
+        st->pressed = false;
+        if (!st->touch) {
+            return;
+        }
+        auto self = s.as<UIElement>();
+        bool open = st->armed && !g_dragActive;
+        auto menu = st->menu;
+        auto at = st->held;
+        endTouch(self);
+        if (open && menu) {
+            Log(L"[drag] touch hold released in place: opening the menu");
+            xc::Primitives::FlyoutShowOptions options;
+            options.Position(wf::IReference<wf::Point>(at));
+            menu.ShowAt(self, options);
+        }
+    });
+    auto cancel = [st, endTouch](wf::IInspectable const& s, auto&&) {
+        st->pressed = false;
+        if (st->touch) {
+            if (st->armed && !g_dragActive) {
+                Log(L"[drag] touch hold lost its pointer before moving");
+            }
+            endTouch(s.as<UIElement>());
+        }
+    };
+    el.PointerCaptureLost(cancel);
+    el.PointerCanceled(cancel);
+    // Touch is not captured unless held, so a contact that slides off without
+    // the ScrollViewer taking it ends on another element, unseen here.
+    el.PointerExited([st, endTouch](wf::IInspectable const& s,
+                                    xi::PointerRoutedEventArgs const& e) {
+        if (!st->touch || (st->armed && st->captured) || !st->pointer ||
+            e.Pointer().PointerId() != st->pointer.PointerId()) {
+            return;
+        }
+        Log(L"[drag] touch contact left the element %s: ended",
+            st->armed ? L"after a hold that was not captured" : L"before a hold");
+        endTouch(s.as<UIElement>());
+    });
 }
 
 
@@ -6319,6 +6881,29 @@ void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id) {
 }
 
 
+// TASKBAR ITEM ADDER
+// Adds Pin to taskbar or Unpin from taskbar to `more`, as the app is pinned
+// now, or neither for what the taskbar cannot pin or without the pin surface.
+void AddTaskbarItem(xc::MenuFlyoutSubItem const& more, std::wstring const& id,
+                    AppActions const& a) {
+    if (!a.app || g_pinSurface != 1) {
+        return;
+    }
+    TaskbarState state = GetTaskbarState(id);
+    // The shell's verb misses pins of a shortcut other than the app's own,
+    // such as File Explorer's, which IsTilePinned may catch.
+    if (a.taskbarPinned || state.pinned == 1) {
+        more.Items().Append(MenuItem(L"Unpin from taskbar", [id, verb = a.taskbarPinned] {
+            RequestTaskbarPin(id, false, verb);
+        }, L"\uE77A"));
+    } else if (state.canPin != 0) {
+        more.Items().Append(MenuItem(L"Pin to taskbar", [id] {
+            RequestTaskbarPin(id, true);
+        }, L"\uE718"));
+    }
+}
+
+
 // APP ITEM ADDER
 // Adds More, holding whatever the caller put in `more` plus the app actions
 // that apply, then Uninstall; an RSS tile gets only the caller's items.
@@ -6328,8 +6913,11 @@ void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
     more.Icon(Glyph(L"\uE712"));
     AppActions a;
     if (!id.starts_with(L"rss:")) {
+        ForgetTaskbarPins();
         a = ReadAppActions(id);
     }
+    // Ahead of Run as administrator, as in Windows 10.
+    AddTaskbarItem(more, id, a);
     if (a.runAs) {
         more.Items().Append(MenuItem(L"Run as administrator", [id] {
             InvokeAppVerb(id, "RunAs");
@@ -12644,6 +13232,9 @@ void Inject() {
         g_dwellTimer = DispatcherTimer();
         g_dwellTimer.Interval(std::chrono::seconds(1));
         g_dwellTimer.Tick([](auto&&, auto&&) { OnDwellTick(); });
+        g_edgeScrollTimer = DispatcherTimer();
+        g_edgeScrollTimer.Interval(std::chrono::milliseconds(30));
+        g_edgeScrollTimer.Tick([](auto&&, auto&&) { OnEdgeScrollTick(); });
 
         g_uiSettings = wui::ViewManagement::UISettings();
         g_colorToken = g_uiSettings.ColorValuesChanged(
@@ -12683,6 +13274,7 @@ void Inject() {
                     // The fallback for app changes no watcher reported.
                     RequestAppsRefresh(kAskOpen);
                     PrefetchJumpLists();
+                    PrefetchTaskbarStates();
                     SettleFlips();
                     // Before the refit, which fits columns beside a new panel.
                     RefreshCompanion();
@@ -12766,6 +13358,11 @@ void Remove() {
         g_dwellTimer.Stop();
         g_dwellTimer = nullptr;
     }
+    if (g_edgeScrollTimer) {
+        g_edgeScrollTimer.Stop();
+        g_edgeScrollTimer = nullptr;
+    }
+    g_edgeScrollStep = 0;
     if (g_closeTimer) {
         g_closeTimer.Stop();
         g_closeTimer = nullptr;
@@ -13216,7 +13813,8 @@ void RunWorker() {
 // THE MOD INITIALIZER
 // Initializes the mod: pins its DLL, loads the settings, then starts the
 // worker (RunWorker), the button thread (RunButtonThread), the jump thread
-// (RunJumpThread) and the media session watcher (WatchMedia).
+// (RunJumpThread), the media session watcher (WatchMedia) and the taskbar
+// thread (RunTaskbarThread).
 BOOL Wh_ModInit() {
     // A pinned DLL that Windhawk loads again keeps its globals from the unload.
     g_unloading = false;
@@ -13244,17 +13842,28 @@ BOOL Wh_ModInit() {
     if (!g_buttonWake) {
         g_buttonWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     }
+    {
+        // A reloaded DLL's old states came from the old thread's surface.
+        std::lock_guard lock(g_taskbarMutex);
+        g_taskbarQueue.clear();
+        g_taskbarStates.clear();
+    }
+    g_pinSurface = -1;
+    if (!g_taskbarWake) {
+        g_taskbarWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+    }
     g_worker = std::thread(RunWorker);
     g_buttonThread = std::thread(RunButtonThread);
     g_jumpThread = std::thread(RunJumpThread);
     g_mediaThread = std::thread(WatchMedia);
+    g_taskbarThread = std::thread(RunTaskbarThread);
     return TRUE;
 }
 
 
 // THE MOD UNINITIALIZER
-// Uninitializes the mod: stops the worker, the button thread and the media
-// session watcher, and restores Start.
+// Uninitializes the mod: stops the worker, the button, jump and taskbar
+// threads and the media session watcher, and restores Start.
 void Wh_ModUninit() {
     Log(L"[uninit] %s", WH_MOD_VERSION);
     g_unloading = true;
@@ -13267,6 +13876,9 @@ void Wh_ModUninit() {
         std::lock_guard lock(g_jumpMutex);
     }
     g_jumpCv.notify_all();
+    if (g_taskbarWake) {
+        SetEvent(g_taskbarWake);
+    }
     if (g_worker.joinable()) {
         g_worker.join();
     }
@@ -13278,6 +13890,10 @@ void Wh_ModUninit() {
     }
     if (g_jumpThread.joinable()) {
         g_jumpThread.join();
+    }
+    // Waits out a pin or unpin already in Explorer's hands.
+    if (g_taskbarThread.joinable()) {
+        g_taskbarThread.join();
     }
     HWND wnd = FindStartWindow();
     DWORD tid = wnd ? GetWindowThreadProcessId(wnd, nullptr) : 0;

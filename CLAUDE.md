@@ -152,7 +152,6 @@ update breaks something.
 - Package images are matched against files on disk only. Names that exist
   only in `resources.pri` are not resolved, and `lang-` qualified variants are
   not matched to the display language.
-- There is no touch dragging.
 - Recently added and Most used approximate Windows' own data: install time
   is the package's `%LOCALAPPDATA%\Packages` folder's or the Start menu
   shortcut's creation, and launch counts come from UserAssist. Start
