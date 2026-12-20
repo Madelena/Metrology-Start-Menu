@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.13
+// @version         0.12.14
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -9404,41 +9404,10 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 }
 
 
-// BOTTOM SHADE MAKER
-// Makes a shade that fades a face's bottom from clear to 60% black, or in
-// Metro to the tile's accent fill, so the branding row stays readable over a
-// bright image.
-xc::Grid BottomShade() {
-    auto color = wui::ColorHelper::FromArgb(0x99, 0, 0, 0);
-    if (g_layout.tileStyle.value == kMetro) {
-        color = TileFill().as<xm::SolidColorBrush>().Color();
-    }
-    xm::LinearGradientBrush brush;
-    brush.StartPoint({0, 0});
-    brush.EndPoint({0, 1});
-    xm::GradientStop clear, dark;
-    // The same color at no alpha, so the fade does not grey on its way in.
-    auto none = color;
-    none.A = 0;
-    clear.Color(none);
-    clear.Offset(0);
-    dark.Color(color);
-    dark.Offset(1);
-    brush.GradientStops().Append(clear);
-    brush.GradientStops().Append(dark);
-    xc::Grid shade;
-    shade.Height(kBrandRoom * 2);
-    shade.VerticalAlignment(VerticalAlignment::Bottom);
-    shade.Background(brush);
-    return shade;
-}
-
-
 // RECENT FILE FACE MAKER
 // Makes a Recent files face as a feed tile draws a headline: the file's
-// thumbnail filling it under a 45% shade, its name at the top while the
-// recentFileNames setting is on, else the thumbnail shaded only behind the
-// branding row (BottomShade).
+// thumbnail filling it under a 45% shade, black, or the accent in Metro, and
+// its name at the top while the recentFileNames setting is on.
 xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     xc::Grid face;
     xc::Image img{nullptr};
@@ -9456,14 +9425,15 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
         face.Children().Append(img);
     }
     bool named = g_settings.recentNames;
-    // FaceFrame's shade at the 45% a feed headline uses, only under a name.
-    if (named) {
-        xc::Grid shade;
-        shade.Background(Brush(45 * 255 / 100, 0, 0, 0));
-        face.Children().Append(shade);
-    } else {
-        face.Children().Append(BottomShade());
+    // FaceFrame's shade at the 45% a feed headline uses.
+    auto color = wui::ColorHelper::FromArgb(0, 0, 0, 0);
+    if (g_layout.tileStyle.value == kMetro) {
+        color = TileFill().as<xm::SolidColorBrush>().Color();
     }
+    color.A = 45 * 255 / 100;
+    xc::Grid shade;
+    shade.Background(xm::SolidColorBrush(color));
+    face.Children().Append(shade);
     face.RequestedTheme(ElementTheme::Dark);
     AddBranding(face, chrome, true, true);
     if (!named) {
