@@ -27,9 +27,11 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   hidden there, the All apps list follows its option there both ways, and
   Show recently added apps and Show most used apps add those sections at
   the top of the list, as in Windows 10. Start policies are ignored.
-- Tile sizes, live tiles, group columns and RSS tiles are changed from the
-  right-click menus in Start. Any live tile can also show an RSS feed or the
-  upcoming events of an ICS calendar, added from its Live tile sources menu.
+- Right-click the tile area and choose Customize... for the theme, tile
+  style, background, icon style and group columns, or right-click a tile and
+  choose Customize... for its name, icon, size and live tile content. Any
+  live tile can also show RSS feeds, ICS calendars, Markdown notes and
+  pictures, added there.
 - Group columns, the refresh, poll and flip intervals, the live tile
   animation (Windows 10's slide or Windows Phone's 3D flip) and recent
   toasts are also on this mod's Settings tab.
@@ -47,7 +49,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 /*
 - columnCount: 2
   $name: Group columns
-  $description: Number of group columns in the tile area, 1 to 6. Start shows only as many as fit on the screen it opens on, and groups in the columns left out go to the end of the last one shown. A choice made in the tile area menu holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start, which stays in step with the All apps option in Windows' own Start settings. Default is 2.
+  $description: Number of group columns in the tile area, 1 to 6. Start shows only as many as fit on the screen it opens on, and groups in the columns left out go to the end of the last one shown. A choice made in Customize Start, from the tile area menu, holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start, which stays in step with the All apps option in Windows' own Start settings. Default is 2.
   #! $min: 1
   #! $max: 6
 - feedRefreshMinutes: 15
@@ -115,26 +117,26 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   #! $max: 96
 - theme: automatic
   $name: Theme
-  $description: Light or dark. Automatic follows Windows' app mode. A choice made in the tile area menu holds until this value next changes. Default is Automatic.
+  $description: Light or dark. Automatic follows Windows' app mode. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Automatic.
   $options:
     - automatic: Automatic
     - light: Light
     - dark: Dark
 - tileStyle: metro
   $name: Tile style
-  $description: Metro fills tiles with the accent color and keeps corners square. Fluent fills them with the theme's surface color and rounds the corners of tiles and the window frame. A choice made in the tile area menu holds until this value next changes. Default is Metro.
+  $description: Metro fills tiles with the accent color and keeps corners square. Fluent fills them with the theme's surface color and rounds the corners of tiles and the window frame. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Metro.
   $options:
     - metro: Metro
     - fluent: Fluent
 - iconStyle: color
   $name: Icon style
-  $description: Glass turns the icons on tiles, custom icons and Steam logos included, and in the All apps list white, with each icon's brightness as its opacity, so that the tile's color shows through its darker parts; in Metro, All apps icons sit on accent-colored squares. Best with the Metro tile style. A choice made in the tile area menu holds until this value next changes. Default is Color.
+  $description: Glass turns the icons on tiles, custom icons and Steam logos included, and in the All apps list white, with each icon's brightness as its opacity, so that the tile's color shows through its darker parts; in Metro, All apps icons sit on accent-colored squares. Best with the Metro tile style. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Color.
   $options:
     - color: Color
     - glass: Glass
 - background: acrylic
   $name: Background
-  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. Both show as flat color while Windows' Transparency effects is off. A choice made in the tile area menu holds until this value next changes. Default is Acrylic.
+  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. Both show as flat color while Windows' Transparency effects is off. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Acrylic.
   $options:
     - acrylic: Acrylic
     - mica: Mica
@@ -360,15 +362,15 @@ struct TileNote {
     bool subfolders = false;  // a folder's subfolders read too
 };
 
-// Values of Tile::galleryOrder, indexing the names layout.json and the Order
-// submenu use for them.
+// Values of Tile::galleryOrder, indexing the names layout.json and the Sort
+// order dropdown use for them.
 // "date" is the date modified, kept from before By date created existed.
 enum GalleryOrder { kOrderName, kOrderDate, kOrderShuffle, kOrderCreated };
 constexpr wchar_t const* kGalleryOrderKeys[] = {L"name", L"date", L"shuffle",
                                                 L"created"};
 constexpr wchar_t const* kGalleryOrderNames[] = {
     L"By name", L"By date modified", L"Shuffled", L"By date created"};
-// The Order submenu's order of them.
+// The Sort order dropdown's order of them.
 constexpr int kGalleryOrderMenu[] = {kOrderName, kOrderDate, kOrderCreated,
                                      kOrderShuffle};
 // What a gallery tile's id holds before its folder's path.
@@ -383,11 +385,16 @@ struct TileGallery {
     int order = kOrderName;
 };
 
-// Values of Tile::iconSize, indexing the names layout.json and the Icon size
-// submenu use for them.
+// Values of Tile::iconSize, indexing the names layout.json and the Customize
+// Tile dialog's Size dropdown use for them.
 enum IconSize { kIconDefault, kIconLarge, kIconFit };
 constexpr wchar_t const* kIconSizeKeys[] = {L"default", L"large", L"fit"};
 constexpr wchar_t const* kIconSizeNames[] = {L"Default", L"Large", L"Fit tile"};
+
+// Recent files faces a tile shows by default (Tile::recentCount), and the
+// most it can ask for, which is also how many the jump thread reads.
+constexpr int kRecentDefault = 5;
+constexpr int kRecentMax = 10;
 
 // An id starting with "rss:" is a feed tile and one starting with "gallery:" a
 // gallery tile (IsAppless); anything else is an AppsFolder id.
@@ -411,6 +418,10 @@ struct Tile {
     int iconSize = kIconDefault;  // an IconSize
     bool steamArt = true;   // a Steam tile's game art (Show game art)
     bool steamLogo = true;  // its game logo, else icon and name (Show game logo)
+    int recentCount = kRecentDefault;  // Recent files faces, 1 to kRecentMax
+    // File names over them (Show overlay): 0 or 1, or -1 to follow the
+    // recentFileNames setting (RecentNames).
+    int recentNames = -1;
     // Unix seconds since its app went missing, 0 while installed; see
     // ReconcileMissingTiles.
     int64_t missingSince = 0;
@@ -432,7 +443,7 @@ enum Backdrop { kAcrylic, kMica, kFlat };
 enum FullScreen { kWindowed, kFullScreen };
 enum IconStyle { kColorIcons, kGlassIcons };
 
-// An appearance value in effect, set by a tile area menu choice or by its
+// An appearance value in effect, set by a Customize Start choice or by its
 // Windhawk setting, and the setting value last seen, -1 for never; see
 // ReconcileAppearance.
 struct Choice {
@@ -518,8 +529,8 @@ const ChoiceSpec kChoices[] = {
     {L"iconStyle", L"Icon style", {L"color", L"glass", nullptr},
      {L"Color", L"Glass", nullptr}, &Layout::iconStyle, &Settings::iconStyle},
 };
-// The kChoices entry set only by its Windhawk setting, which the tile area
-// menu leaves out.
+// The kChoices entries for full screen mode, set only by its Windhawk
+// setting, and for icon style.
 constexpr int kFullScreenChoice = 3;
 constexpr int kIconStyleChoice = 4;
 
@@ -693,6 +704,19 @@ enum PickKind {
     kPickNoteFolder,
     kPickPicture
 };
+// A settings dialog's content (BuildSettingsCard), kept across its redraws;
+// like DialogSpec it holds no XAML.
+struct SettingsPage {
+    // Fills the rows panel, again whenever rows come or go (RefillSettings).
+    std::function<void(xc::StackPanel const&)> fill;
+    // Builds the preview beside the rows, null for none.
+    std::function<FrameworkElement()> preview;
+    std::function<void()> ok;
+    std::function<void()> cancel;  // puts back what the rows changed
+    std::set<std::wstring> open;   // keys of the groups expanded
+    double scroll = 0;             // the rows' scroll offset
+};
+
 // What a dialog asks for and does with the answer (ShowDialog). It holds no
 // XAML, as a file picker's thread may release it.
 struct DialogSpec {
@@ -702,9 +726,6 @@ struct DialogSpec {
     std::wstring action;  // the primary button's label
     // Applies the typed text, returning an error to show, or "" to close.
     std::function<std::wstring(std::wstring const&)> submit;
-    std::wstring resetLabel;     // the Reset button's label, with `reset`
-    std::function<void()> reset;  // null for no Reset button
-    std::wstring iconTile;  // Change icon's tile id, for its preview and Browse
     // A pick list's choices, ids and names, which the typed text filters and
     // whose id picked `submit` gets in place of the text (Pin a Steam game).
     std::vector<std::pair<std::wstring, std::wstring>> choices;
@@ -713,8 +734,12 @@ struct DialogSpec {
     // A checkbox under them, with its label, none when empty, and its state.
     std::wstring checkLabel;
     bool checked = false;
-    bool closed = false;    // submitted, reset or cancelled
+    bool closed = false;    // submitted or cancelled
     bool picking = false;   // a file picker is open for it
+    // A settings page shown in place of the text box, null for none.
+    std::shared_ptr<SettingsPage> page;
+    // Takes a Browse pick in place of the text box, for a settings row.
+    std::function<void(std::wstring const&)> picked;
 };
 
 // The dialog layer over all of Start, built once by BuildDialogHost, and the
@@ -727,14 +752,22 @@ xc::TextBox g_dialogBox{nullptr};
 xc::ListView g_dialogList{nullptr};
 xc::TextBlock g_dialogError{nullptr};
 std::vector<xc::Button> g_dialogBrowse;
-// Change icon's preview: the tile's own icon, the typed image over it once it
-// loads, that image's bitmap, and the URI it was asked for.
-FrameworkElement g_previewIcon{nullptr};
-xc::Image g_previewImage{nullptr};
-xm::Imaging::BitmapImage g_previewBitmap{nullptr};
-std::wstring g_previewUri;
-// Waits for typing to pause before the preview loads what was typed.
-DispatcherTimer g_previewTimer{nullptr};
+// A settings page's rows, their scroller, its preview's box, and its OK
+// button, null while no page shows; its status lines, each with what words
+// it (RefreshSettingsPage); and its text boxes' commits (FlushSettings).
+xc::StackPanel g_settingsRows{nullptr};
+xc::ScrollViewer g_settingsScroll{nullptr};
+xc::Viewbox g_settingsPreview{nullptr};
+xc::Button g_dialogPrimary{nullptr};
+std::vector<std::pair<xc::TextBlock, std::function<std::wstring()>>>
+    g_settingsStatuses;
+std::vector<std::function<void()>> g_settingsFlush;
+// Waits for typing to pause before a live text box commits (FlushSettings).
+DispatcherTimer g_settingsTimer{nullptr};
+// A dropdown's open list, drawn over the dialog (ShowDropList), and the
+// dropdown it opened from; null while none is open.
+xc::Grid g_dropLayer{nullptr};
+xc::Control g_dropAnchor{nullptr};
 std::map<wchar_t, FrameworkElement> g_letterHeaders;
 std::wstring g_filter;
 // Ticks of the last hide signal and of the last close CloseStart or its late
@@ -757,7 +790,6 @@ HWND FindStartWindow();
 void RunFromWindowThread(HWND hwnd, void (*proc)());
 std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
-void ChooseAppearance(int choice, int value);
 bool SyncGrid();
 double FullScreenPadding();
 uint32_t SteamAppId(std::wstring const& id);
@@ -766,6 +798,12 @@ double TileAreaLeft(double list);
 double TileAreaRight();
 void PadTileArea();
 void ShowDialog(std::shared_ptr<DialogSpec> const& spec);
+xc::Border BuildSettingsCard(DialogSpec const& spec);
+void RefreshSettingsPage();
+void FlushSettings();
+void CloseDropList(bool refocus);
+void ShowCustomizeStart();
+void ShowCustomizeTile(int gi, int ti, std::wstring const& id);
 void DimReveal(bool animate);
 void ApplyPlacement();
 void PublishStartRect();
@@ -781,7 +819,6 @@ void UpdateCompanionButton();
 std::string HttpGet(std::wstring const& url, DWORD* status = nullptr,
                     size_t cap = 4 << 20);
 std::wstring IconPath(std::wstring const& uri);
-void PreviewIcon(bool force);
 uint64_t Ticks(FILETIME const& ft);
 void AddSteamGames(std::vector<AppEntry>& apps,
                    std::set<std::wstring> const* known, HDC dc);
@@ -800,6 +837,14 @@ bool IsFullScreen() {
 // Checks whether a tile id names no app: an RSS tile's or a gallery tile's.
 bool IsAppless(std::wstring const& id) {
     return id.starts_with(L"rss:") || id.starts_with(kGalleryPrefix);
+}
+
+
+// BLANK SOURCE CHECKER
+// Checks whether a tile's feed, calendar, notes or gallery source names
+// nothing yet, as one the Customize Tile dialog has just added does.
+bool BlankSource(std::wstring const& s) {
+    return s.empty() || s == L"ics:";
 }
 
 
@@ -1194,6 +1239,16 @@ void SaveLayout() {
                 jt.SetNamedValue(L"iconSize", wj::JsonValue::CreateStringValue(
                                                   kIconSizeKeys[t.iconSize]));
             }
+            if (t.recentCount != kRecentDefault) {
+                jt.SetNamedValue(L"recentFiles",
+                                 wj::JsonValue::CreateNumberValue(
+                                     t.recentCount));
+            }
+            if (t.recentNames >= 0) {
+                jt.SetNamedValue(L"recentNames",
+                                 wj::JsonValue::CreateBooleanValue(
+                                     t.recentNames != 0));
+            }
             if (t.missingSince) {
                 jt.SetNamedValue(L"missingSince", wj::JsonValue::CreateNumberValue(
                                                       (double)t.missingSince));
@@ -1201,6 +1256,7 @@ void SaveLayout() {
             if (!t.feeds.empty()) {
                 wj::JsonArray jfeeds;
                 for (auto const& f : t.feeds) {
+                    if (BlankSource(f.url)) continue;
                     wj::JsonObject jf;
                     jf.SetNamedValue(L"url", wj::JsonValue::CreateStringValue(f.url));
                     jf.SetNamedValue(L"on", wj::JsonValue::CreateBooleanValue(f.on));
@@ -1211,6 +1267,7 @@ void SaveLayout() {
             if (!t.notes.empty()) {
                 wj::JsonArray jnotes;
                 for (auto const& n : t.notes) {
+                    if (BlankSource(n.path)) continue;
                     wj::JsonObject jn;
                     jn.SetNamedValue(L"path",
                                      wj::JsonValue::CreateStringValue(n.path));
@@ -1228,6 +1285,7 @@ void SaveLayout() {
             if (!t.galleries.empty()) {
                 wj::JsonArray jgalleries;
                 for (auto const& x : t.galleries) {
+                    if (BlankSource(x.path)) continue;
                     wj::JsonObject jx;
                     jx.SetNamedValue(L"path",
                                      wj::JsonValue::CreateStringValue(x.path));
@@ -1428,6 +1486,12 @@ bool LoadLayout() {
             std::wstring iconSize(jt.GetNamedString(L"iconSize", L""));
             for (int i = 0; i < (int)std::size(kIconSizeKeys); i++) {
                 if (iconSize == kIconSizeKeys[i]) t.iconSize = i;
+            }
+            t.recentCount = std::clamp(
+                (int)jt.GetNamedNumber(L"recentFiles", kRecentDefault), 1,
+                kRecentMax);
+            if (jt.HasKey(L"recentNames")) {
+                t.recentNames = jt.GetNamedBoolean(L"recentNames", false);
             }
             for (auto const& fv : jt.GetNamedArray(L"feeds", wj::JsonArray())) {
                 auto jf = fv.GetObject();
@@ -3997,8 +4061,8 @@ constexpr double kMenuRowPx = 40;
 // Jump List rows a read keeps, category headers included, for the tallest
 // Start; a menu shows only what Start's height holds (JumpRows).
 constexpr size_t kJumpRowsMax = 40;
-// Recent files faces per tile.
-constexpr size_t kThumbMax = 5;
+// Recent files thumbnails read per app, the most a tile shows (kRecentMax).
+constexpr size_t kThumbMax = kRecentMax;
 // How long a read serves the menus before they ask again, and how long a menu
 // waits for that read before it settles for the older one.
 constexpr ULONGLONG kJumpFreshMs = 30000;
@@ -8498,14 +8562,6 @@ void DecodeGlassUris() {
             if (made) {
                 RedrawTiles();
             }
-            // Only for the image previewed, so new typing still waits a pause.
-            std::wstring previewed = g_previewUri + L"@";
-            if (g_previewImage && !g_previewUri.empty() &&
-                std::any_of(icons->begin(), icons->end(), [&](auto const& i) {
-                    return i.id.starts_with(previewed);
-                })) {
-                PreviewIcon(true);
-            }
         });
 }
 
@@ -11742,10 +11798,12 @@ void PublishFileSources() {
             }
             // Notes switched off too, since the menu shows their status.
             for (auto const& n : t.notes) {
-                add({false, n.path, kOrderName, 0, n.subfolders});
+                if (!BlankSource(n.path)) {
+                    add({false, n.path, kOrderName, 0, n.subfolders});
+                }
             }
             for (auto const& x : t.galleries) {
-                if (t.live && x.on) {
+                if (t.live && x.on && !BlankSource(x.path)) {
                     add({true, x.path, x.order, GalleryPx(t), x.subfolders});
                 }
             }
@@ -12204,11 +12262,21 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 }
 
 
+// RECENT NAMES CHECKER
+// Checks whether a tile's Recent files faces show file names: its own Show
+// overlay choice, else the recentFileNames setting.
+bool RecentNames(Tile const& tile) {
+    return tile.recentNames < 0 ? g_settings.recentNames.load()
+                                : tile.recentNames != 0;
+}
+
+
 // RECENT FILE FACE MAKER
 // Makes a Recent files face as a feed tile draws a headline: the file's
 // thumbnail filling it under a 45% shade, black, or the accent in Metro, and
-// its name at the top while the recentFileNames setting is on.
-xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
+// its name at the top when `named` (RecentNames).
+xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
+                        bool named) {
     xc::Grid face;
     xc::Image img{nullptr};
     if (!thumb.image.bgra.empty()) {
@@ -12224,7 +12292,6 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     if (img) {
         face.Children().Append(img);
     }
-    bool named = g_settings.recentNames;
     // FaceFrame's shade at the 45% a feed headline uses.
     auto color = wui::ColorHelper::FromArgb(0, 0, 0, 0);
     if (g_layout.tileStyle.value == kMetro) {
@@ -12773,8 +12840,9 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
                 thumbs = it->second.thumbs;
             }
         }
+        thumbs.resize(std::min(thumbs.size(), (size_t)tile.recentCount));
         for (auto const& thumb : thumbs) {
-            faces.push_back(RecentFileFace(*thumb, chrome));
+            faces.push_back(RecentFileFace(*thumb, chrome, RecentNames(tile)));
             withIcon = true;
         }
     }
@@ -13671,31 +13739,6 @@ Tile* TileAt(int gi, int ti, std::wstring const& id) {
 }
 
 
-// TILE EDITOR
-// Edits the tile a menu was built for with `edit` and commits, finding it by
-// id when it has moved since, and logs the edit as dropped once it is unpinned.
-void EditTile(int gi, int ti, std::wstring const& id,
-              std::function<void(Tile&)> const& edit) {
-    Tile* t = TileAt(gi, ti, id);
-    // A dialog submits later than the menu click, after a drag or unpin may
-    // have moved the tile.
-    for (size_t g = 0; !t && g < g_layout.groups.size(); g++) {
-        for (auto& tile : g_layout.groups[g].tiles) {
-            if (tile.id == id) {
-                t = &tile;
-                break;
-            }
-        }
-    }
-    if (!t) {
-        Log(L"[tile] %s no longer in the layout, edit dropped", id.c_str());
-        return;
-    }
-    edit(*t);
-    Commit();
-}
-
-
 // FEED TITLER
 // Titles a feed by the title it last fetched with, else an RSS feed by its URL
 // and a calendar by its host.
@@ -13865,118 +13908,6 @@ void DropRepeatFeeds(Tile& t) {
 }
 
 
-// CUSTOMIZE MENU BUILDER
-// Builds the tile menu's Customize submenu: rename the tile or change its
-// icon in a dialog, where blank text resets, reset either once set, and the
-// Show name and Icon size choices.
-xc::MenuFlyoutSubItem BuildCustomizeMenu(int gi, int ti, Tile const& tile) {
-    std::wstring id = tile.id;
-    xc::MenuFlyoutSubItem sub;
-    sub.Text(L"Customize");
-    sub.Icon(Glyph(L"\uE771"));
-    auto resetName = [gi, ti, id] {
-        EditTile(gi, ti, id, [](Tile& t) { t.label.clear(); });
-    };
-    auto resetIcon = [gi, ti, id] {
-        EditTile(gi, ti, id, [](Tile& t) { t.image.clear(); });
-    };
-    sub.Items().Append(MenuItem(L"Rename...", [gi, ti, id, resetName,
-                                              name = TileName(tile),
-                                              own = TileName(tile, false),
-                                              custom = !tile.label.empty()] {
-        auto spec = std::make_shared<DialogSpec>();
-        spec->title = L"Rename tile";
-        spec->placeholder = own;
-        spec->text = name;
-        spec->action = L"Rename";
-        spec->submit = [gi, ti, id](std::wstring const& text) {
-            std::wstring label = Trim(text);
-            EditTile(gi, ti, id, [&](Tile& t) {
-                // Its own name is kept as none, so it follows the app's.
-                t.label = label == TileName(t, false) ? L"" : label;
-            });
-            return std::wstring();
-        };
-        if (custom) {
-            spec->resetLabel = L"Reset name";
-            spec->reset = resetName;
-        }
-        ShowDialog(spec);
-    }, L"\uE8AC"));
-    if (!tile.label.empty()) {
-        sub.Items().Append(MenuItem(L"Reset name", resetName, L"\uE7A7"));
-    }
-    sub.Items().Append(MenuItem(L"Change icon...", [gi, ti, id, resetIcon,
-                                                   image = tile.image] {
-        auto spec = std::make_shared<DialogSpec>();
-        spec->title = L"Change icon";
-        spec->placeholder = L"Image file path or http(s) URL";
-        spec->text = IconPath(image);
-        spec->action = L"Set icon";
-        spec->iconTile = id;
-        spec->submit = [gi, ti, id](std::wstring const& text) {
-            std::wstring uri = IconUri(text);
-            if (uri.empty() && !Trim(text).empty()) {
-                return std::wstring(L"Not an image file path or http(s) URL.");
-            }
-            EditTile(gi, ti, id, [&](Tile& t) { t.image = uri; });
-            return std::wstring();
-        };
-        if (!image.empty()) {
-            spec->resetLabel = L"Reset icon";
-            spec->reset = resetIcon;
-        }
-        ShowDialog(spec);
-    }, L"\uEB9F"));
-    if (!tile.image.empty()) {
-        sub.Items().Append(MenuItem(L"Reset icon", resetIcon, L"\uE7A7"));
-    }
-    sub.Items().Append(xc::MenuFlyoutSeparator());
-    xc::ToggleMenuFlyoutItem showName;
-    showName.Text(L"Show name");
-    showName.IsChecked(tile.showName);
-    showName.Click([gi, ti, id](auto&&, auto&&) {
-        EditTile(gi, ti, id, [](Tile& t) { t.showName = !t.showName; });
-    });
-    sub.Items().Append(showName);
-    if (SteamAppId(id)) {
-        // Adds a check that flips Steam tile choice `field`, disabled while a
-        // custom icon replaces the art and logo both.
-        auto addSteam = [&](wchar_t const* text, bool Tile::*field) {
-            xc::ToggleMenuFlyoutItem item;
-            item.Text(text);
-            item.IsChecked(tile.*field);
-            item.IsEnabled(tile.image.empty());
-            item.Click([gi, ti, id, field](auto&&, auto&&) {
-                EditTile(gi, ti, id, [field](Tile& t) {
-                    t.*field = !(t.*field);
-                    // The logo names the game, so the name swaps with it.
-                    if (field == &Tile::steamLogo) t.showName = DefaultShowName(t);
-                });
-            });
-            sub.Items().Append(item);
-        };
-        addSteam(L"Show game art", &Tile::steamArt);
-        addSteam(L"Show game logo", &Tile::steamLogo);
-    }
-    xc::MenuFlyoutSubItem iconSize;
-    iconSize.Text(L"Icon size");
-    for (int v = 0; v < (int)std::size(kIconSizeNames); v++) {
-        xc::ToggleMenuFlyoutItem item;
-        item.Text(kIconSizeNames[v]);
-        item.IsChecked(tile.iconSize == v);
-        item.Click([gi, ti, id, v, was = tile.iconSize](auto&&, auto&&) {
-            if (v != was) {
-                EditTile(gi, ti, id, [v](Tile& t) { t.iconSize = v; });
-            }
-        });
-        iconSize.Items().Append(item);
-    }
-    sub.Items().Append(iconSize);
-    return sub;
-}
-
-
 // AGE FORMATTER
 // Formats an age in milliseconds as "just now" or minutes, hours or days ago.
 std::wstring AgeText(int64_t ms) {
@@ -13991,7 +13922,7 @@ std::wstring AgeText(int64_t ms) {
 // SOURCE STATUS DESCRIBER
 // Describes what g_live, g_nowPlaying or g_jumpCache holds now for an app
 // tile's kSourceMedia, kSourceTile, kSourceToasts, kSourceBadge or
-// kSourceRecent source, as BuildSourcesMenu shows it.
+// kSourceRecent source, as Customize Tile shows it (FillTileRows).
 std::wstring SourceStatus(Tile const& tile, int bit) {
     if (bit == kSourceMedia) {
         auto it = g_nowPlaying.find(tile.id);
@@ -14076,7 +14007,7 @@ std::wstring FeedStatus(std::wstring const& url, int64_t maxAge = 0) {
 
 // GALLERY STATUS DESCRIBER
 // Describes `gallery`, what g_files holds now for a gallery's pictures, as
-// BuildSourcesMenu shows it.
+// Customize Tile shows it (FillTileRows).
 std::wstring GalleryStatus(Gallery const* gallery) {
     if (!gallery) return L"not read yet";
     if (gallery->missing) return L"folder not found";
@@ -14093,7 +14024,7 @@ std::wstring GalleryStatus(Gallery const* gallery) {
 
 // NOTES STATUS DESCRIBER
 // Describes what g_files holds now for notes source `source`, as
-// BuildSourcesMenu shows it.
+// Customize Tile shows it (FillTileRows).
 std::wstring NotesStatus(TileNote const& source) {
     auto it = g_files.notes.find(NotesKey(source.path, source.subfolders));
     if (it == g_files.notes.end()) return L"not read yet";
@@ -14107,7 +14038,7 @@ std::wstring NotesStatus(TileNote const& source) {
 
 // STEAM STATUS DESCRIBER
 // Describes what g_live holds now for a Steam tile's news (FeedStatus) or
-// Play stats, as BuildSourcesMenu shows it.
+// Play stats, as Customize Tile shows it (FillTileRows).
 std::wstring SteamStatus(Tile const& tile, int bit) {
     if (bit == kSourceFeed) {
         return FeedStatus(SteamNewsUrl(SteamAppId(tile.id)), SteamNewsMaxAge());
@@ -14229,351 +14160,15 @@ void ShowSteamPicker() {
 }
 
 
-// LIVE SOURCE MENU BUILDER
-// Builds the Live tile sources submenu, disabled while live tile is off: a
-// check per source the tile offers with its status, a submenu per feed,
-// calendar, notes source or gallery to show, edit or remove it, then Add RSS
-// feed, Add calendar, Add notes and Add gallery.
-xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
-    std::wstring id = tile.id;
-    bool isFeed = id.starts_with(L"rss:");
-    bool gallery = !GalleryFolder(id).empty();
-    bool steam = SteamAppId(id) != 0;
-    int sources = TileSources(tile);
-    xc::MenuFlyoutSubItem sub;
-    sub.Text(L"Live tile sources");
-    sub.Icon(Glyph(L"\uE81E"));
-    sub.IsEnabled(tile.live);
-
-    // Adds a checked item that flips source `bit`, from the sources the tile
-    // shows now, which fixes a default tile's choice from then on.
-    auto addSource = [&](wchar_t const* text, int bit) {
-        xc::ToggleMenuFlyoutItem item;
-        item.Text(text);
-        // The accelerator text column is the menu's only right-aligned,
-        // secondary-colored text, and needs no accelerator to show.
-        item.KeyboardAcceleratorTextOverride(
-            steam     ? SteamStatus(tile, bit)
-            : gallery ? GalleryStatus(FindGallery(tile))
-                      : SourceStatus(tile, bit));
-        item.IsChecked(sources & bit);
-        item.Click([gi, ti, id, bit](auto&&, auto&&) {
-            EditTile(gi, ti, id, [bit](Tile& t) { t.sources = TileSources(t) ^ bit; });
-        });
-        sub.Items().Append(item);
-    };
-    if (steam) {
-        addSource(L"Steam news", kSourceFeed);
-        addSource(L"Play stats", kSourceStats);
-        sub.Items().Append(xc::MenuFlyoutSeparator());
-    } else if (gallery) {
-        addSource(L"Pictures", kSourceFeed);
-        sub.Items().Append(xc::MenuFlyoutSeparator());
-    } else if (!isFeed) {
-        addSource(L"Now playing", kSourceMedia);
-        addSource(L"Tile notifications", kSourceTile);
-        addSource(L"Notifications", kSourceToasts);
-        addSource(L"Badge", kSourceBadge);
-        addSource(L"Recent files", kSourceRecent);
-        sub.Items().Append(xc::MenuFlyoutSeparator());
-    }
-
-    // Adds a feed's submenu; `own` marks an RSS tile's own feed, which only
-    // unpinning removes.
-    auto addFeed = [&](std::wstring const& url, bool on, bool own) {
-        bool calendar = IsCalendar(url);
-        xc::MenuFlyoutSubItem feed;
-        // A submenu item has no accelerator column, so its status goes inline.
-        feed.Text(FeedTitle(url) + L" (" + FeedStatus(url) + L")");
-        if (on) feed.Icon(Glyph(L"\uE73E"));
-        xc::ToggleMenuFlyoutItem show;
-        show.Text(L"Show on tile");
-        show.IsChecked(on);
-        show.Click([gi, ti, id, url, own](auto&&, auto&&) {
-            EditTile(gi, ti, id, [&](Tile& t) {
-                if (own) {
-                    t.sources = TileSources(t) ^ kSourceFeed;
-                }
-                for (auto& f : t.feeds) {
-                    if (!own && f.url == url) f.on = !f.on;
-                }
-            });
-        });
-        feed.Items().Append(show);
-        auto edit = [gi, ti, id, url, own, calendar] {
-            ShowFeedDialog(calendar ? L"Edit calendar" : L"Edit feed", url,
-                           L"Save",
-                           [gi, ti, id, url, own](std::wstring const& changed) {
-                EditTile(gi, ti, id, [&](Tile& t) {
-                    if (own) t.id = L"rss:" + changed;
-                    for (auto& f : t.feeds) {
-                        if (!own && f.url == url) f.url = changed;
-                    }
-                    DropRepeatFeeds(t);
-                });
-            }, calendar);
-        };
-        feed.Items().Append(MenuItem(
-            calendar ? L"Edit calendar..." : L"Edit feed...", edit, L"\uE70F"));
-        if (!own) {
-            auto remove = [gi, ti, id, url] {
-                EditTile(gi, ti, id, [&](Tile& t) {
-                    std::erase_if(t.feeds, [&](TileFeed const& f) {
-                        return f.url == url;
-                    });
-                });
-            };
-            feed.Items().Append(MenuItem(
-                calendar ? L"Remove calendar" : L"Remove feed", remove,
-                L"\uE74D"));
-        }
-        sub.Items().Append(feed);
-    };
-    if (isFeed) {
-        addFeed(id.substr(4), sources & kSourceFeed, true);
-    }
-    for (auto const& f : tile.feeds) {
-        addFeed(f.url, f.on, false);
-    }
-
-    // Adds a notes source's submenu, as addFeed does a feed's.
-    auto addNotes = [&](TileNote const& n) {
-        std::wstring path = n.path;
-        xc::MenuFlyoutSubItem notes;
-        notes.Text(PathTitle(path) + L" (" + NotesStatus(n) + L")");
-        if (n.on) notes.Icon(Glyph(L"\uE73E"));
-        xc::ToggleMenuFlyoutItem show;
-        show.Text(L"Show on tile");
-        show.IsChecked(n.on);
-        show.Click([gi, ti, id, path](auto&&, auto&&) {
-            EditTile(gi, ti, id, [&](Tile& t) {
-                for (auto& x : t.notes) {
-                    if (x.path == path) x.on = !x.on;
-                }
-            });
-        });
-        notes.Items().Append(show);
-        // A single note has no subfolders to read.
-        if (!HasExtension(path, kNoteTypes)) {
-            xc::ToggleMenuFlyoutItem deep;
-            deep.Text(L"Include subfolders");
-            deep.IsChecked(n.subfolders);
-            deep.Click([gi, ti, id, path](auto&&, auto&&) {
-                EditTile(gi, ti, id, [&](Tile& t) {
-                    for (auto& x : t.notes) {
-                        if (x.path == path) x.subfolders = !x.subfolders;
-                    }
-                });
-            });
-            notes.Items().Append(deep);
-        }
-        bool deep = n.subfolders;
-        notes.Items().Append(MenuItem(L"Edit notes...", [gi, ti, id, path,
-                                                         deep] {
-            ShowPathDialog(L"Edit notes", path, deep, L"Save", true,
-                           [gi, ti, id, path](std::wstring const& changed,
-                                              bool sub) {
-                EditTile(gi, ti, id, [&](Tile& t) {
-                    for (auto& x : t.notes) {
-                        if (x.path != path) continue;
-                        x.path = changed;
-                        x.subfolders = sub;
-                    }
-                    DropRepeatNotes(t);
-                });
-            });
-        }, L"\uE70F"));
-        notes.Items().Append(MenuItem(L"Remove notes", [gi, ti, id, path] {
-            EditTile(gi, ti, id, [&](Tile& t) {
-                std::erase_if(t.notes, [&](TileNote const& x) {
-                    return x.path == path;
-                });
-            });
-        }, L"\uE74D"));
-        sub.Items().Append(notes);
-    };
-    for (auto const& n : tile.notes) {
-        addNotes(n);
-    }
-
-    // Adds an added gallery's submenu, as addNotes does a notes source's.
-    auto addGallery = [&](TileGallery const& x) {
-        std::wstring path = x.path;
-        // Changes this gallery, matched by its path, on the tile.
-        auto edit = [gi, ti, id, path](std::function<void(TileGallery&)> f) {
-            EditTile(gi, ti, id, [&](Tile& t) {
-                for (auto& y : t.galleries) {
-                    if (y.path == path) f(y);
-                }
-            });
-        };
-        xc::MenuFlyoutSubItem item;
-        item.Text(PathTitle(path) + L" (" +
-                  GalleryStatus(FindGallery(path, x.subfolders, x.order,
-                                            tile)) +
-                  L")");
-        if (x.on) item.Icon(Glyph(L"\uE73E"));
-        xc::ToggleMenuFlyoutItem show;
-        show.Text(L"Show on tile");
-        show.IsChecked(x.on);
-        show.Click([edit](auto&&, auto&&) {
-            edit([](TileGallery& y) { y.on = !y.on; });
-        });
-        item.Items().Append(show);
-        // A single picture has no subfolders or order.
-        if (!HasExtension(path, kGalleryTypes)) {
-            xc::ToggleMenuFlyoutItem subfolders;
-            subfolders.Text(L"Include subfolders");
-            subfolders.IsChecked(x.subfolders);
-            subfolders.Click([edit](auto&&, auto&&) {
-                edit([](TileGallery& y) { y.subfolders = !y.subfolders; });
-            });
-            item.Items().Append(subfolders);
-            xc::MenuFlyoutSubItem order;
-            order.Text(L"Order");
-            for (int v : kGalleryOrderMenu) {
-                xc::ToggleMenuFlyoutItem choice;
-                choice.Text(kGalleryOrderNames[v]);
-                choice.IsChecked(x.order == v);
-                choice.Click([edit, v](auto&&, auto&&) {
-                    edit([v](TileGallery& y) { y.order = v; });
-                });
-                order.Items().Append(choice);
-            }
-            item.Items().Append(order);
-        }
-        bool deep = x.subfolders;
-        item.Items().Append(MenuItem(L"Edit gallery...", [edit, path, deep] {
-            ShowPathDialog(L"Edit gallery", path, deep, L"Save", false,
-                           [edit](std::wstring const& changed, bool sub) {
-                edit([&](TileGallery& y) {
-                    y.path = changed;
-                    y.subfolders = sub;
-                });
-            });
-        }, L"\uE70F"));
-        item.Items().Append(MenuItem(L"Remove gallery", [gi, ti, id, path] {
-            EditTile(gi, ti, id, [&](Tile& t) {
-                std::erase_if(t.galleries, [&](TileGallery const& y) {
-                    return y.path == path;
-                });
-            });
-        }, L"\uE74D"));
-        sub.Items().Append(item);
-    };
-    for (auto const& x : tile.galleries) {
-        addGallery(x);
-    }
-    // Adds a feed or calendar by its feed key; one the tile has already is
-    // switched on instead.
-    auto add = [gi, ti, id](std::wstring const& url) {
-        EditTile(gi, ti, id, [&](Tile& t) {
-            auto it = std::find_if(
-                t.feeds.begin(), t.feeds.end(),
-                [&](TileFeed const& f) { return f.url == url; });
-            if (t.id == L"rss:" + url) {
-                t.sources = TileSources(t) | kSourceFeed;
-            } else if (it != t.feeds.end()) {
-                it->on = true;
-            } else {
-                t.feeds.push_back({url, true});
-            }
-        });
-    };
-    sub.Items().Append(MenuItem(L"Add RSS feed...", [add] {
-        ShowFeedDialog(L"Add RSS feed", L"", L"Add feed", add);
-    }, L"\uE710"));
-    sub.Items().Append(MenuItem(L"Add calendar (ICS)...", [add] {
-        ShowFeedDialog(L"Add calendar", L"", L"Add calendar", add, true);
-    }, L"\uE787"));
-    sub.Items().Append(MenuItem(L"Add notes...", [gi, ti, id] {
-        ShowPathDialog(L"Add notes", L"", false, L"Add notes", true,
-                       [gi, ti, id](std::wstring const& path, bool sub) {
-            EditTile(gi, ti, id, [&](Tile& t) {
-                // Notes the tile has already are switched on instead.
-                auto it = std::find_if(t.notes.begin(), t.notes.end(),
-                                       [&](TileNote const& n) {
-                    return !_wcsicmp(n.path.c_str(), path.c_str());
-                });
-                if (it != t.notes.end()) {
-                    it->on = true;
-                    it->subfolders = sub;
-                } else {
-                    t.notes.push_back({path, true, sub});
-                }
-            });
-        });
-    }, L"\uE70B"));
-    sub.Items().Append(MenuItem(L"Add gallery...", [gi, ti, id] {
-        ShowPathDialog(L"Add gallery", L"", false, L"Add gallery", false,
-                       [gi, ti, id](std::wstring const& path, bool deep) {
-            EditTile(gi, ti, id, [&](Tile& t) {
-                // A gallery the tile has already is switched on instead.
-                auto it = std::find_if(t.galleries.begin(), t.galleries.end(),
-                                       [&](TileGallery const& x) {
-                    return !_wcsicmp(x.path.c_str(), path.c_str());
-                });
-                if (it != t.galleries.end()) {
-                    it->on = true;
-                    it->subfolders = deep;
-                } else {
-                    t.galleries.push_back({path, true, deep});
-                }
-            });
-        });
-    }, L"\uE8B9"));
-    return sub;
-}
-
-
-// GALLERY ITEM ADDER
-// Adds a gallery tile's Change folder and Order items to its tile menu.
-void AddGalleryItems(xc::MenuFlyout const& menu, int gi, int ti,
-                     Tile const& tile) {
-    std::wstring id = tile.id;
-    bool deep = tile.gallerySubfolders;
-    menu.Items().Append(MenuItem(L"Change folder...", [gi, ti, id, deep] {
-        ShowPathDialog(L"Change folder", GalleryFolder(id), deep, L"Save",
-                       false,
-                       [gi, ti, id](std::wstring const& folder, bool sub) {
-            EditTile(gi, ti, id, [&](Tile& t) {
-                t.id = std::wstring(kGalleryPrefix) + folder;
-                t.gallerySubfolders = sub;
-            });
-        });
-    }, L"\uE838"));
-    xc::MenuFlyoutSubItem order;
-    order.Text(L"Order");
-    order.Icon(Glyph(L"\uE8CB"));
-    for (int v : kGalleryOrderMenu) {
-        xc::ToggleMenuFlyoutItem item;
-        item.Text(kGalleryOrderNames[v]);
-        item.IsChecked(tile.galleryOrder == v);
-        item.Click([gi, ti, id, v](auto&&, auto&&) {
-            EditTile(gi, ti, id, [v](Tile& t) { t.galleryOrder = v; });
-        });
-        order.Items().Append(item);
-    }
-    menu.Items().Append(order);
-    xc::ToggleMenuFlyoutItem subfolders;
-    subfolders.Text(L"Include subfolders");
-    subfolders.IsChecked(tile.gallerySubfolders);
-    subfolders.Click([gi, ti, id](auto&&, auto&&) {
-        EditTile(gi, ti, id, [](Tile& t) {
-            t.gallerySubfolders = !t.gallerySubfolders;
-        });
-    });
-    menu.Items().Append(subfolders);
-}
-
-
 // TILE BUILDER
 // Builds one tile at its cell on the group canvas: the tile style's fill,
 // corners and elevation (TileFill, AddElevation), Reveal (AddReveal), icon,
 // label or a Steam game's art (SteamArtFace), tap to launch, drag to move,
 // and the tile menu on right-click;
-// `revealFrame` is the group canvas's frame in the tile area's Reveal.
-xc::Grid BuildTile(int gi, int ti, int revealFrame) {
+// `revealFrame` is the group canvas's frame in the tile area's Reveal, and a
+// `preview`, Customize Tile's (BuildTilePreview), is only looked at, so it
+// has no Reveal, tooltip, tap, menu or drag.
+xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     Tile const& tile = g_layout.groups[gi].tiles[ti];
 
     xc::Grid t;
@@ -14660,6 +14255,9 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
                 Hosting::ElementCompositionPreview::GetElementVisual(shadow);
         }
     }
+    if (preview) {
+        return t;
+    }
     AddReveal(t, revealFrame, tile);
     xc::ToolTipService::SetToolTip(t, winrt::box_value(name));
 
@@ -14727,17 +14325,10 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
             resize.Items().Append(item);
         }
         menu.Items().Append(resize);
-        menu.Items().Append(BuildCustomizeMenu(gi, ti, *tile));
-        if (!GalleryFolder(id).empty()) {
-            AddGalleryItems(menu, gi, ti, *tile);
-        }
+        menu.Items().Append(MenuItem(L"Customize...", [gi, ti, id] {
+            ShowCustomizeTile(gi, ti, id);
+        }, L"\uE771"));
         xc::MenuFlyoutSubItem more;
-        more.Items().Append(MenuItem(
-            tile->live ? L"Turn live tile off" : L"Turn live tile on",
-            [gi, ti, id] {
-                EditTile(gi, ti, id, [](Tile& t) { t.live = !t.live; });
-            }, L"\uECA5"));
-        more.Items().Append(BuildSourcesMenu(gi, ti, *tile));
         if (uint32_t appid = SteamAppId(id)) {
             more.Items().Append(MenuItem(L"Open in Steam", [appid] {
                 Launch(L"steam://nav/games/details/" + std::to_wstring(appid));
@@ -14745,7 +14336,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame) {
         }
         if (withApp) {
             AddAppItems(menu, more, id);
-        } else {
+        } else if (more.Items().Size() > 0) {
             more.Text(L"More");
             menu.Items().Append(more);
         }
@@ -15363,7 +14954,9 @@ void RenderTiles() {
                         add(SteamNewsUrl(appid));
                     }
                 }
-                for (auto const& f : t.feeds) add(f.url);
+                for (auto const& f : t.feeds) {
+                    if (!BlankSource(f.url)) add(f.url);
+                }
             }
         }
         std::lock_guard lock(g_liveMutex);
@@ -15424,6 +15017,8 @@ void RenderTiles() {
     }
     FitStart();
     RelightReveal(g_tileReveal, g_tileColumns);
+    // Last, as Customize Tile's preview and statuses follow these tiles.
+    RefreshSettingsPage();
 }
 
 
@@ -15445,8 +15040,7 @@ void RefitColumns() {
 
 // TILE AREA BUILDER
 // Builds the scrolling tile area, which tracks the pointer for Reveal and whose
-// right-click menu sets the number of group columns, full screen mode, the
-// theme, tile style and background, and adds feed, gallery and Steam game
+// right-click menu opens Customize Start and adds feed, gallery and Steam game
 // tiles.
 UIElement BuildTileArea() {
     xc::ScrollViewer scroll;
@@ -15459,38 +15053,13 @@ UIElement BuildTileArea() {
     // of the tile area even when every column is short.
     scroll.VerticalContentAlignment(VerticalAlignment::Stretch);
 
-    // Refilled on opening, so each submenu checks the choice now in effect.
+    // Refilled on opening, so Pin a Steam game shows only while a game is
+    // not pinned.
     auto fillMenu = [](xc::MenuFlyout const& menu) {
         menu.Items().Clear();
-        xc::MenuFlyoutSubItem columns;
-        columns.Text(L"Group columns");
-        for (int n = 1; n <= kMaxColumns; n++) {
-            xc::ToggleMenuFlyoutItem item;
-            item.Text(std::to_wstring(n) + (n == 1 ? L" column" : L" columns"));
-            item.IsChecked(g_layout.columns == n);
-            item.Click([n](auto&&, auto&&) {
-                g_layout.columns = n;
-                Commit();
-            });
-            columns.Items().Append(item);
-        }
-        menu.Items().Append(columns);
-        for (int ci = 0; ci < (int)std::size(kChoices); ci++) {
-            if (ci == kFullScreenChoice) {
-                continue;
-            }
-            auto const& spec = kChoices[ci];
-            xc::MenuFlyoutSubItem sub;
-            sub.Text(spec.menu);
-            for (int v = 0; v < (int)spec.labels.size() && spec.labels[v]; v++) {
-                xc::ToggleMenuFlyoutItem item;
-                item.Text(spec.labels[v]);
-                item.IsChecked((g_layout.*spec.field).value == v);
-                item.Click([ci, v](auto&&, auto&&) { ChooseAppearance(ci, v); });
-                sub.Items().Append(item);
-            }
-            menu.Items().Append(sub);
-        }
+        menu.Items().Append(MenuItem(L"Customize...", [] {
+            ShowCustomizeStart();
+        }));
         menu.Items().Append(xc::MenuFlyoutSeparator());
         menu.Items().Append(MenuItem(L"Add RSS feed tile...", [] {
             ShowFeedDialog(L"Add RSS feed tile", L"", L"Add tile",
@@ -15530,14 +15099,12 @@ UIElement BuildTileArea() {
 // =============================================================================
 // DIALOG
 // =============================================================================
-// The card over a dimmed Start where text is typed, drawn in the tree since
-// popups are clipped at Start's frame edge; Change icon's adds Browse.
+// The card over a dimmed Start where text is typed or, on a settings page,
+// settings change, drawn in the tree as popups are clipped at Start's edge.
 
 // Image types Browse offers: those BitmapImage decodes, as tiles draw with it.
 constexpr wchar_t const* kIconTypes[] = {L".png", L".jpg", L".jpeg",
                                          L".gif", L".bmp", L".ico"};
-// Side of the icon in Change icon's preview, a Medium tile's icon.
-constexpr double kPreviewIcon = 40;
 // A picker that answers sooner than this never showed (BrowseForPath).
 constexpr ULONGLONG kPickerShownMs = 500;
 
@@ -15598,17 +15165,21 @@ void EnableBrowse(bool on) {
 // DIALOG CARD FORGETTER
 // Forgets the parts of the card on screen, before it is replaced or closed.
 void ForgetDialogCard() {
-    if (g_previewTimer) {
-        g_previewTimer.Stop();
+    if (g_settingsTimer) {
+        g_settingsTimer.Stop();
     }
+    g_settingsRows = nullptr;
+    g_settingsScroll = nullptr;
+    g_settingsPreview = nullptr;
+    g_dialogPrimary = nullptr;
+    g_settingsStatuses.clear();
+    g_settingsFlush.clear();
+    g_dropLayer = nullptr;
+    g_dropAnchor = nullptr;
     g_dialogBox = nullptr;
     g_dialogList = nullptr;
     g_dialogError = nullptr;
     g_dialogBrowse.clear();
-    g_previewIcon = nullptr;
-    g_previewImage = nullptr;
-    g_previewBitmap = nullptr;
-    g_previewUri.clear();
 }
 
 
@@ -15633,6 +15204,18 @@ void CloseDialog(wchar_t const* how) {
                 g_dialog.Children().Clear();
             }
         });
+    }
+}
+
+
+// DIALOG CANCELLER
+// Cancels the dialog, logging `how`, and has a settings page put back what
+// its rows changed since it opened.
+void CancelDialog(wchar_t const* how) {
+    auto page = g_dialogSpec ? g_dialogSpec->page : nullptr;
+    CloseDialog(how);
+    if (page && page->cancel) {
+        page->cancel();
     }
 }
 
@@ -15668,102 +15251,6 @@ void SubmitDialog(std::wstring const& picked = {}) {
 }
 
 
-// DIALOG RESETTER
-// Resets what the dialog edits, through its spec, and closes it.
-void ResetDialog() {
-    auto spec = g_dialogSpec;
-    if (spec && spec->reset && !g_unloading) {
-        spec->reset();
-        CloseDialog(L"reset");
-    }
-}
-
-
-// ICON PREVIEWER
-// Previews the image the typed text names over the tile's own icon once it
-// loads, in glass while the glassIcons setting is on (GlassUriBitmap), and
-// says when the text names no image or the image fails to load; `force`
-// reloads an unchanged text.
-void PreviewIcon(bool force = false) {
-    if (!g_previewImage || !g_previewIcon || !g_dialogBox) {
-        return;
-    }
-    std::wstring text = Trim(std::wstring(g_dialogBox.Text()));
-    std::wstring uri = IconUri(text);
-    if (uri == g_previewUri && !force) {
-        return;
-    }
-    g_previewUri = uri;
-    g_previewBitmap = nullptr;
-    g_previewImage.Source(nullptr);
-    g_previewImage.Opacity(0);
-    g_previewIcon.Opacity(1);
-    ShowDialogError(uri.empty() && !text.empty()
-                        ? L"Not an image file path or http(s) URL."
-                        : L"");
-    if (uri.empty()) {
-        return;
-    }
-    if (GlassIcons()) {
-        // DecodeGlassUris calls back here once the decode is done.
-        bool failed = false;
-        if (auto bitmap = GlassUriBitmap(uri, kPreviewIcon, &failed)) {
-            g_previewImage.Source(bitmap);
-            g_previewImage.Opacity(1);
-            g_previewIcon.Opacity(0);
-        } else if (failed) {
-            ShowDialogError(L"This image could not be loaded.");
-        }
-        return;
-    }
-    try {
-        xm::Imaging::BitmapImage bitmap;
-        bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
-        bitmap.DecodePixelWidth((int)kPreviewIcon);
-        // A bitmap replaced since, by more typing, must not touch the preview.
-        bitmap.ImageOpened([](wf::IInspectable const& sender, auto&&) {
-            if (!g_unloading && g_previewImage &&
-                sender == wf::IInspectable(g_previewBitmap)) {
-                g_previewImage.Opacity(1);
-                g_previewIcon.Opacity(0);
-            }
-        });
-        bitmap.ImageFailed([](wf::IInspectable const& sender,
-                              ExceptionRoutedEventArgs const& e) {
-            if (!g_unloading && g_previewImage &&
-                sender == wf::IInspectable(g_previewBitmap)) {
-                Log(L"[dialog] preview of %s failed: %s", g_previewUri.c_str(),
-                    e.ErrorMessage().c_str());
-                ShowDialogError(L"This image could not be loaded.");
-            }
-        });
-        g_previewBitmap = bitmap;
-        bitmap.UriSource(wf::Uri(uri));
-        g_previewImage.Source(bitmap);
-    } catch (winrt::hresult_error const& e) {
-        Log(L"[dialog] preview of %s failed: %08X", uri.c_str(), e.code().value);
-        ShowDialogError(L"This image could not be loaded.");
-    }
-}
-
-
-// PREVIEW QUEUER
-// Queues PreviewIcon for when typing pauses, so a URL is not fetched at
-// every keystroke.
-void QueuePreview() {
-    if (!g_previewTimer) {
-        g_previewTimer = DispatcherTimer();
-        g_previewTimer.Interval(std::chrono::milliseconds(400));
-        g_previewTimer.Tick([](auto&&, auto&&) {
-            if (g_previewTimer) g_previewTimer.Stop();
-            if (!g_unloading) PreviewIcon();
-        });
-    }
-    g_previewTimer.Stop();
-    g_previewTimer.Start();
-}
-
-
 // PICK APPLIER
 // Applies a `path` that `picker` chose for `spec`, empty when cancelled: into
 // the text box while the dialog shows on a visible Start, else, as Start hid
@@ -15771,7 +15258,7 @@ void QueuePreview() {
 void ApplyPick(std::shared_ptr<DialogSpec> const& spec,
                std::wstring const& path, wchar_t const* picker) {
     spec->picking = false;
-    bool showing = g_dialogSpec == spec && g_dialogBox;
+    bool showing = g_dialogSpec == spec && (g_dialogBox || spec->page);
     if (showing) {
         EnableBrowse(true);
     }
@@ -15785,11 +15272,15 @@ void ApplyPick(std::shared_ptr<DialogSpec> const& spec,
     if (path.empty() || spec->closed || g_unloading) {
         return;
     }
+    // A settings row takes it into what the page edits, shown or not.
+    if (spec->picked) {
+        spec->picked(path);
+        return;
+    }
     if (showing && visible) {
         g_dialogBox.Text(path);
         g_dialogBox.Focus(FocusState::Programmatic);
         g_dialogBox.Select((int32_t)path.size(), 0);
-        PreviewIcon();
         return;
     }
     std::wstring error = spec->submit(path);
@@ -16029,68 +15520,6 @@ xc::Button DialogButton(std::wstring const& label, bool primary,
 }
 
 
-// ICON PICKER BUILDER
-// Builds Change icon's row above the text box: a preview of the tile's icon
-// on the tile's fill, and Browse.
-xc::Grid BuildIconPicker(DialogSpec const& spec) {
-    xc::Grid row;
-    row.Margin(ThicknessHelper::FromLengths(0, 0, 0, 16));
-    xc::ColumnDefinition previewCol;
-    previewCol.Width(GridLengthHelper::Auto());
-    row.ColumnDefinitions().Append(previewCol);
-    row.ColumnDefinitions().Append(xc::ColumnDefinition());
-
-    xc::Grid preview;
-    preview.Width(kPreviewIcon * 2);
-    preview.Height(kPreviewIcon * 2);
-    preview.Background(TileFill());
-    if (g_layout.tileStyle.value == kFluent) {
-        preview.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
-    } else {
-        // White on the accent, as on a Metro tile (BuildTile).
-        preview.RequestedTheme(ElementTheme::Dark);
-    }
-    TileChrome chrome;
-    chrome.id = spec.iconTile;
-    g_previewIcon = TileIcon(chrome, kPreviewIcon, kPreviewIcon * 0.8);
-    xc::Image image;
-    image.Width(kPreviewIcon);
-    image.Height(kPreviewIcon);
-    image.Stretch(xm::Stretch::Uniform);
-    // Transparent rather than collapsed, so that the bitmap still loads.
-    image.Opacity(0);
-    g_previewImage = image;
-    for (FrameworkElement el : {g_previewIcon, FrameworkElement(image)}) {
-        el.HorizontalAlignment(HorizontalAlignment::Center);
-        el.VerticalAlignment(VerticalAlignment::Center);
-        preview.Children().Append(el);
-    }
-    row.Children().Append(preview);
-
-    xc::StackPanel side;
-    side.VerticalAlignment(VerticalAlignment::Center);
-    side.Margin(ThicknessHelper::FromLengths(16, 0, 0, 0));
-    auto browse = DialogButton(L"Browse...", false, [] {
-        auto spec = g_dialogSpec;
-        BrowseForPath(spec, kPickIcon);
-    });
-    browse.IsEnabled(!spec.picking);
-    g_dialogBrowse.push_back(browse);
-    side.Children().Append(browse);
-    xc::TextBlock hint;
-    hint.Text(L"PNG, JPG, GIF, BMP or ICO. Leave the box blank for the app's "
-              L"own icon.");
-    hint.FontSize(12);
-    hint.Opacity(0.7);
-    hint.TextWrapping(TextWrapping::Wrap);
-    hint.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
-    side.Children().Append(hint);
-    xc::Grid::SetColumn(side, 1);
-    row.Children().Append(side);
-    return row;
-}
-
-
 // DIALOG CHOICE FILLER
 // Fills the dialog's pick list with the choices whose names hold the typed
 // text, each with its app's icon, and selects the first.
@@ -16194,9 +15623,8 @@ xc::StackPanel BuildBrowseRow(DialogSpec const& spec) {
 
 
 // DIALOG CARD BUILDER
-// Builds the card for `spec`: its title, Change icon's preview and Browse,
-// the text box, any Browse row or pick list, an error line, then Reset, the
-// primary button and Cancel.
+// Builds the card for `spec`: its title, the text box, any Browse row or
+// pick list, an error line, then the primary button and Cancel.
 xc::Border BuildDialogCard(DialogSpec const& spec) {
     bool fluent = g_layout.tileStyle.value == kFluent;
     xc::Border card;
@@ -16227,10 +15655,6 @@ xc::Border BuildDialogCard(DialogSpec const& spec) {
     title.TextWrapping(TextWrapping::Wrap);
     title.Margin(ThicknessHelper::FromLengths(0, 0, 0, 16));
     stack.Children().Append(title);
-    bool icon = !spec.iconTile.empty();
-    if (icon) {
-        stack.Children().Append(BuildIconPicker(spec));
-    }
 
     xc::TextBox box;
     box.PlaceholderText(spec.placeholder);
@@ -16254,13 +15678,9 @@ xc::Border BuildDialogCard(DialogSpec const& spec) {
             g_dialogList.ScrollIntoView(g_dialogList.SelectedItem());
         }
     });
-    box.TextChanged([icon](auto&&, auto&&) {
-        if (icon) {
-            QueuePreview();
-        } else {
-            ShowDialogError(L"");
-            FillDialogChoices();
-        }
+    box.TextChanged([](auto&&, auto&&) {
+        ShowDialogError(L"");
+        FillDialogChoices();
     });
     g_dialogBox = box;
     stack.Children().Append(box);
@@ -16290,15 +15710,12 @@ xc::Border BuildDialogCard(DialogSpec const& spec) {
         cd.Width(w);
         buttons.ColumnDefinitions().Append(cd);
     }
-    if (spec.reset) {
-        auto reset = DialogButton(spec.resetLabel, false, [] { ResetDialog(); });
-        reset.Margin(ThicknessHelper::FromLengths(0, 0, 8, 0));
-        buttons.Children().Append(reset);
-    }
     auto primary = DialogButton(spec.action, true, [] { SubmitDialog(); });
     xc::Grid::SetColumn(primary, 2);
     buttons.Children().Append(primary);
-    auto cancel = DialogButton(L"Cancel", false, [] { CloseDialog(L"cancelled"); });
+    auto cancel = DialogButton(L"Cancel", false, [] {
+        CancelDialog(L"cancelled");
+    });
     cancel.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
     xc::Grid::SetColumn(cancel, 3);
     buttons.Children().Append(cancel);
@@ -16307,17 +15724,43 @@ xc::Border BuildDialogCard(DialogSpec const& spec) {
 }
 
 
+// SETTINGS SCROLL KEEPER
+// Keeps the open settings page's scroll offset on its page, before its rows
+// are rebuilt.
+void KeepSettingsScroll() {
+    if (g_settingsScroll && g_dialogSpec && g_dialogSpec->page) {
+        g_dialogSpec->page->scroll = g_settingsScroll.VerticalOffset();
+    }
+}
+
+
+// SETTINGS SCROLL RESTORER
+// Restores the open settings page's scroll offset once its rows are rebuilt.
+void RestoreSettingsScroll() {
+    if (!g_settingsScroll || !g_dialogSpec || !g_dialogSpec->page) {
+        return;
+    }
+    // Laid out first, or the offset is clamped to an empty extent.
+    g_settingsScroll.UpdateLayout();
+    g_settingsScroll.ChangeView(
+        nullptr, wf::IReference<double>(g_dialogSpec->page->scroll), nullptr,
+        true);
+}
+
+
 // DIALOG DRAWER
 // Draws g_dialogSpec's card on the dialog layer, in the current theme and
-// tile style, its text box showing the spec's text.
+// tile style, its text box showing the spec's text, or its settings page.
 void DrawDialog() {
     if (!g_dialog || !g_dialogSpec) {
         return;
     }
+    KeepSettingsScroll();
     ForgetDialogCard();
     g_dialog.Children().Clear();
     // The card in a Grid that carries its shadow, laid out as the card was.
-    auto card = BuildDialogCard(*g_dialogSpec);
+    auto card = g_dialogSpec->page ? BuildSettingsCard(*g_dialogSpec)
+                                   : BuildDialogCard(*g_dialogSpec);
     xc::Grid lifted;
     lifted.MaxWidth(card.MaxWidth());
     lifted.VerticalAlignment(card.VerticalAlignment());
@@ -16339,27 +15782,34 @@ void DrawDialog() {
     });
     g_dialog.Children().Append(lifted);
     g_dialog.Visibility(Visibility::Visible);
-    PreviewIcon(true);
+    RestoreSettingsScroll();
     FillDialogChoices();
 }
 
 
 // DIALOG FOCUSER
-// Focuses the dialog's text box, its text selected when `selectAll`, again
-// once the menu that opened the dialog has closed and handed focus back.
+// Focuses the dialog's text box, its text selected when `selectAll`, or a
+// settings page's OK button, again once the menu that opened the dialog has
+// closed and handed focus back.
 void FocusDialog(bool selectAll = true) {
-    if (!g_dialogBox) {
+    if (!g_dialogBox && !g_dialogPrimary) {
         return;
     }
-    if (selectAll) {
+    if (g_dialogBox && selectAll) {
         g_dialogBox.SelectAll();
     }
-    g_dialogBox.Focus(FocusState::Programmatic);
+    // Focus kept in the card is what lets Escape reach the dialog layer.
+    auto focus = [] {
+        if (g_dialogBox) {
+            g_dialogBox.Focus(FocusState::Programmatic);
+        } else if (g_dialogPrimary) {
+            g_dialogPrimary.Focus(FocusState::Programmatic);
+        }
+    };
+    focus();
     if (g_dispatcher) {
-        g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
-            if (!g_unloading && g_dialogBox) {
-                g_dialogBox.Focus(FocusState::Programmatic);
-            }
+        g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [focus] {
+            if (!g_unloading) focus();
         });
     }
 }
@@ -16385,6 +15835,12 @@ void ShowDialog(std::shared_ptr<DialogSpec> const& spec) {
 // DIALOG REDRAWER
 // Redraws an open dialog in a new theme or tile style, keeping what was typed.
 void RedrawDialog() {
+    if (g_dialogSpec && g_dialogSpec->page && g_settingsRows) {
+        FlushSettings();
+        DrawDialog();
+        FocusDialog(false);
+        return;
+    }
     if (!g_dialogSpec || !g_dialogBox) {
         return;
     }
@@ -16399,20 +15855,788 @@ void RedrawDialog() {
 // DIALOG HOST BUILDER
 // Builds the hidden layer under every dialog, which dims all of Start, keeps
 // pointers from what is under it, and cancels on a tap outside the card or
-// on Escape.
+// on Escape, which first closes a dropdown's open list.
 xc::Grid BuildDialogHost() {
     xc::Grid host;
     host.Visibility(Visibility::Collapsed);
     // Windows 11's smoke fill, in both themes.
     host.Background(Brush(0x4D, 0, 0, 0));
-    host.Tapped([](auto&&, auto&&) { CloseDialog(L"dismissed"); });
+    host.Tapped([](auto&&, auto&&) { CancelDialog(L"dismissed"); });
     host.KeyDown([](auto&&, xi::KeyRoutedEventArgs const& e) {
         if (e.Key() == winrt::Windows::System::VirtualKey::Escape) {
             e.Handled(true);
-            CloseDialog(L"cancelled");
+            if (g_dropLayer) {
+                CloseDropList(true);
+            } else {
+                CancelDialog(L"cancelled");
+            }
         }
     });
     return host;
+}
+
+
+
+// =============================================================================
+// SETTINGS ROWS
+// =============================================================================
+// The Customize dialogs' pieces in the Windows 11 Settings design: a card per
+// row, label and description left of a control, and groups that expand.
+
+// A row's least height, and a child row's indent past its group's text.
+constexpr double kRowHeight = 64;
+constexpr double kChildIndent = 32;
+// Width of a dropdown, of a slider with its value, and of a text box beside
+// a label.
+constexpr double kControlWidth = 180;
+// Height of each choice in a dropdown's open list.
+constexpr double kDropItemHeight = 36;
+// The preview's width beside the rows, and its height above them in a Start
+// narrower than kSideBySideWidth.
+constexpr double kPreviewSide = 232;
+constexpr double kPreviewTop = 140;
+constexpr double kSideBySideWidth = 840;
+// RowCard flags: a child row under its group, and a control under the label
+// at full width rather than right of it.
+constexpr int kRowChild = 1;
+constexpr int kRowBelow = 2;
+
+
+// LATER RUNNER
+// Runs `fn` on the UI thread once the current event is done, so a control's
+// own handler can rebuild the rows it sits in.
+void RunLater(std::function<void()> fn) {
+    if (auto d = g_dispatcher) {
+        d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [fn] {
+            if (!g_unloading) fn();
+        });
+    }
+}
+
+
+// STYLE CORNER PICKER
+// Picks the corners the tile style gives a control or card: `radius` in
+// Fluent, square in Metro.
+CornerRadius StyleCorners(double radius = kTileRadius) {
+    return CornerRadiusHelper::FromUniformRadius(
+        g_layout.tileStyle.value == kFluent ? radius : 0);
+}
+
+
+// CARD FILL PICKER
+// Picks a settings card's fill, Windows 11's card fill in either theme.
+xm::SolidColorBrush CardFill() {
+    return g_dark ? Brush(0x0D, 0xFF, 0xFF, 0xFF)
+                  : Brush(0xB3, 0xFF, 0xFF, 0xFF);
+}
+
+
+// CARD STROKE PICKER
+// Picks a settings card's edge, also the line between a group's rows.
+xm::SolidColorBrush CardStroke() {
+    return g_dark ? Brush(0x19, 0, 0, 0) : Brush(0x0F, 0, 0, 0);
+}
+
+
+// NAME LISTER
+// Lists a table of names, such as kSizeNames, as a dropdown takes them.
+template <size_t N>
+std::vector<std::wstring> NameList(wchar_t const* const (&names)[N]) {
+    return {std::begin(names), std::end(names)};
+}
+
+
+// INSIDE CHECKER
+// Checks whether `el` is `root` or sits anywhere inside it.
+bool IsInside(DependencyObject el, DependencyObject const& root) {
+    for (; el; el = xm::VisualTreeHelper::GetParent(el)) {
+        if (el == root) return true;
+    }
+    return false;
+}
+
+
+// SETTINGS FLUSHER
+// Flushes the open settings page's text boxes, each committing any text
+// typed since it last committed.
+void FlushSettings() {
+    // Copied, in case a commit replaces the list.
+    auto flush = g_settingsFlush;
+    for (auto const& f : flush) f();
+}
+
+
+// SETTINGS FLUSH QUEUER
+// Queues FlushSettings for when typing pauses, so a live text box commits
+// without redrawing the tiles at every keystroke.
+void QueueSettingsFlush() {
+    if (!g_settingsTimer) {
+        g_settingsTimer = DispatcherTimer();
+        g_settingsTimer.Interval(std::chrono::milliseconds(400));
+        g_settingsTimer.Tick([](auto&&, auto&&) {
+            if (g_settingsTimer) g_settingsTimer.Stop();
+            if (!g_unloading) FlushSettings();
+        });
+    }
+    g_settingsTimer.Stop();
+    g_settingsTimer.Start();
+}
+
+
+// SETTINGS PAGE REFRESHER
+// Refreshes the open settings page's status lines and preview; RenderTiles
+// calls it, so both follow each edit and each new read of live content.
+void RefreshSettingsPage() {
+    auto spec = g_dialogSpec;
+    if (!spec || !spec->page || !g_settingsRows || g_unloading) {
+        return;
+    }
+    for (auto const& [text, word] : g_settingsStatuses) {
+        text.Text(word());
+    }
+    if (g_settingsPreview && spec->page->preview) {
+        g_settingsPreview.Child(spec->page->preview());
+    }
+}
+
+
+// DROP LIST CLOSER
+// Closes a dropdown's open list, handing focus back to its dropdown when
+// `refocus`.
+void CloseDropList(bool refocus) {
+    auto layer = g_dropLayer;
+    auto anchor = g_dropAnchor;
+    g_dropLayer = nullptr;
+    g_dropAnchor = nullptr;
+    if (!layer) {
+        return;
+    }
+    layer.Visibility(Visibility::Collapsed);
+    // Removed later, as one of its own handlers may be running.
+    RunLater([layer] {
+        uint32_t i = 0;
+        if (g_dialog && g_dialog.Children().IndexOf(layer, i)) {
+            g_dialog.Children().RemoveAt(i);
+        }
+    });
+    if (refocus && anchor) {
+        anchor.Focus(FocusState::Programmatic);
+    }
+}
+
+
+// DROP LIST SHOWER
+// Shows a dropdown's list of `names` in the dialog's own tree, as a
+// ComboBox's popup would be clipped at Start's frame edge: under `anchor`
+// where it fits, else over it, else as low as fits and scrolling, with
+// `selected` marked and focused; a pick hands its index to `set` once the
+// click is done, and a tap outside or Escape only closes it.
+void ShowDropList(xc::Control const& anchor,
+                  std::vector<std::wstring> const& names, int selected,
+                  std::function<void(int)> const& set) {
+    CloseDropList(false);
+    if (!g_dialog || names.empty()) {
+        return;
+    }
+    auto at = anchor.TransformToVisual(g_dialog).TransformPoint({0, 0});
+    double layerW = g_dialog.ActualWidth();
+    double layerH = g_dialog.ActualHeight();
+    double w = std::max(anchor.ActualWidth(), 120.0);
+    double h = std::min(names.size() * kDropItemHeight + 10,
+                        std::max(layerH - 16, kDropItemHeight + 10));
+    double below = at.Y + anchor.ActualHeight() + 2;
+    double above = at.Y - 2 - h;
+    double top = below + h <= layerH - 8 ? below
+                 : above >= 8           ? above
+                                        : std::max(8.0, layerH - 8 - h);
+    double left = std::clamp((double)at.X, 8.0, std::max(8.0, layerW - 8 - w));
+
+    xc::Grid layer;
+    // Clear rather than empty, so a tap outside the list lands here.
+    layer.Background(Brush(0, 0, 0, 0));
+    layer.Tapped([](auto&&, xi::TappedRoutedEventArgs const& e) {
+        e.Handled(true);
+        CloseDropList(true);
+    });
+    xc::Border list;
+    list.Width(w);
+    list.Height(h);
+    list.HorizontalAlignment(HorizontalAlignment::Left);
+    list.VerticalAlignment(VerticalAlignment::Top);
+    list.Margin(ThicknessHelper::FromLengths(left, top, 0, 0));
+    list.Padding(ThicknessHelper::FromUniformLength(4));
+    // Windows 11's flyout fill and stroke.
+    list.Background(g_dark ? Brush(0xFF, 0x2C, 0x2C, 0x2C)
+                           : Brush(0xFF, 0xF9, 0xF9, 0xF9));
+    list.BorderBrush(g_dark ? Brush(0x33, 0xFF, 0xFF, 0xFF)
+                            : Brush(0x33, 0, 0, 0));
+    list.BorderThickness(ThicknessHelper::FromUniformLength(1));
+    list.CornerRadius(StyleCorners(kFrameRadius));
+    // Kept from the layer, where a tap closes the list.
+    list.Tapped([](auto&&, xi::TappedRoutedEventArgs const& e) {
+        e.Handled(true);
+    });
+    xc::ScrollViewer scroll;
+    xc::StackPanel items;
+    items.KeyDown([](auto&&, xi::KeyRoutedEventArgs const& e) {
+        using winrt::Windows::System::VirtualKey;
+        if (e.Key() == VirtualKey::Down || e.Key() == VirtualKey::Up) {
+            e.Handled(true);
+            xi::FocusManager::TryMoveFocus(
+                e.Key() == VirtualKey::Down ? xi::FocusNavigationDirection::Down
+                                            : xi::FocusNavigationDirection::Up);
+        }
+    });
+    xc::Button chosen{nullptr};
+    for (int i = 0; i < (int)names.size(); i++) {
+        xc::Button item;
+        item.Content(winrt::box_value(names[i]));
+        item.Height(kDropItemHeight);
+        item.HorizontalAlignment(HorizontalAlignment::Stretch);
+        item.HorizontalContentAlignment(HorizontalAlignment::Left);
+        item.BorderThickness(ThicknessHelper::FromUniformLength(0));
+        item.CornerRadius(StyleCorners());
+        // Windows 11's subtle fill marks the choice in effect.
+        item.Background(i != selected ? Brush(0, 0, 0, 0)
+                        : g_dark      ? Brush(0x0F, 0xFF, 0xFF, 0xFF)
+                                      : Brush(0x09, 0, 0, 0));
+        item.Click([i, set](auto&&, auto&&) {
+            CloseDropList(true);
+            RunLater([i, set] { set(i); });
+        });
+        if (i == selected || !chosen) chosen = item;
+        items.Children().Append(item);
+    }
+    scroll.Content(items);
+    list.Child(scroll);
+    layer.Children().Append(list);
+    g_dialog.Children().Append(layer);
+    g_dropLayer = layer;
+    g_dropAnchor = anchor;
+    // Once laid out, as an element not yet in the tree takes no focus.
+    RunLater([weak = winrt::make_weak(chosen)] {
+        if (auto item = weak.get()) item.Focus(FocusState::Programmatic);
+    });
+}
+
+
+// SETTINGS REFILLER
+// Refills the open settings page's rows from what it edits, keeping their
+// scroll offset, once typed text is committed (FlushSettings).
+void RefillSettings() {
+    auto spec = g_dialogSpec;
+    if (!spec || !spec->page || !g_settingsRows || g_unloading) {
+        return;
+    }
+    FlushSettings();
+    KeepSettingsScroll();
+    CloseDropList(false);
+    g_settingsStatuses.clear();
+    g_settingsFlush.clear();
+    g_dialogBrowse.clear();
+    g_settingsRows.Children().Clear();
+    spec->page->fill(g_settingsRows);
+    RestoreSettingsScroll();
+    // The focused control went with the old rows, and Escape needs focus in
+    // the card.
+    if (g_dialogPrimary) {
+        g_dialogPrimary.Focus(FocusState::Programmatic);
+    }
+}
+
+
+// SETTINGS ROW BUILDER
+// Builds a settings row's content: `label`, `description` under it in
+// smaller, dimmer text, and `control` right of them or, with kRowBelow,
+// under them at full width; `status`, when given, words the description in
+// place of `description`, again whenever the tiles redraw.
+xc::Grid SettingsRow(std::wstring const& label, std::wstring const& description,
+                     FrameworkElement const& control, int flags = 0,
+                     std::function<std::wstring()> const& status = nullptr) {
+    xc::Grid row;
+    row.MinHeight(kRowHeight);
+    row.ColumnDefinitions().Append(xc::ColumnDefinition());
+    xc::ColumnDefinition controlCol;
+    controlCol.Width(GridLengthHelper::Auto());
+    row.ColumnDefinitions().Append(controlCol);
+    xc::StackPanel text;
+    text.VerticalAlignment(VerticalAlignment::Center);
+    xc::TextBlock name;
+    name.Text(label);
+    name.TextWrapping(TextWrapping::Wrap);
+    text.Children().Append(name);
+    xc::TextBlock words;
+    words.FontSize(12);
+    words.Opacity(0.7);
+    words.TextWrapping(TextWrapping::Wrap);
+    words.Text(status ? status() : description);
+    if (status) {
+        g_settingsStatuses.emplace_back(words, status);
+    } else if (description.empty()) {
+        words.Visibility(Visibility::Collapsed);
+    }
+    text.Children().Append(words);
+    row.Children().Append(text);
+    if (!control) {
+        return row;
+    }
+    if (flags & kRowBelow) {
+        for (int i = 0; i < 2; i++) {
+            xc::RowDefinition rd;
+            rd.Height(GridLengthHelper::Auto());
+            row.RowDefinitions().Append(rd);
+        }
+        xc::Grid::SetRow(control, 1);
+        xc::Grid::SetColumnSpan(control, 2);
+        control.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
+    } else {
+        xc::Grid::SetColumn(control, 1);
+        control.VerticalAlignment(VerticalAlignment::Center);
+        control.Margin(ThicknessHelper::FromLengths(16, 0, 0, 0));
+    }
+    row.Children().Append(control);
+    return row;
+}
+
+
+// ROW CARD BUILDER
+// Builds a settings row (SettingsRow) as a card of its own or, with
+// kRowChild, as a child row under its group, indented below a line.
+xc::Grid RowCard(std::wstring const& label, std::wstring const& description,
+                 FrameworkElement const& control, int flags = 0,
+                 std::function<std::wstring()> const& status = nullptr) {
+    auto row = SettingsRow(label, description, control, flags, status);
+    row.BorderBrush(CardStroke());
+    if (flags & kRowChild) {
+        row.Padding(ThicknessHelper::FromLengths(16 + kChildIndent, 8, 16, 8));
+        row.BorderThickness(ThicknessHelper::FromLengths(0, 1, 0, 0));
+    } else {
+        row.Padding(ThicknessHelper::FromLengths(16, 8, 16, 8));
+        row.Background(CardFill());
+        row.BorderThickness(ThicknessHelper::FromUniformLength(1));
+        row.CornerRadius(StyleCorners());
+        row.Margin(ThicknessHelper::FromLengths(0, 0, 0, 4));
+    }
+    return row;
+}
+
+
+// SETTINGS GROUP BUILDER
+// Builds an expander-style group into `rows`: a header row (SettingsRow)
+// whose chevron, or a tap beside its control, shows or hides the child rows
+// `children` adds, open while the page's `open` holds `key`; a group left
+// with no child rows has no chevron.
+void SettingsGroup(xc::StackPanel const& rows, std::wstring const& key,
+                   std::wstring const& label, std::wstring const& description,
+                   FrameworkElement const& control,
+                   std::function<void(xc::StackPanel const&)> const& children,
+                   std::function<std::wstring()> const& status = nullptr) {
+    xc::StackPanel card;
+    card.Background(CardFill());
+    card.BorderBrush(CardStroke());
+    card.BorderThickness(ThicknessHelper::FromUniformLength(1));
+    card.CornerRadius(StyleCorners());
+    card.Margin(ThicknessHelper::FromLengths(0, 0, 0, 4));
+    auto header = SettingsRow(label, description, control, 0, status);
+    header.Padding(ThicknessHelper::FromLengths(16, 8, 8, 8));
+    // Clear rather than empty, so a tap anywhere on the header lands.
+    header.Background(Brush(0, 0, 0, 0));
+    xc::ColumnDefinition chevronCol;
+    chevronCol.Width(GridLengthHelper::Auto());
+    header.ColumnDefinitions().Append(chevronCol);
+    xc::Button chevron;
+    chevron.Width(32);
+    chevron.Height(32);
+    chevron.Padding(ThicknessHelper::FromUniformLength(0));
+    chevron.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
+    chevron.VerticalAlignment(VerticalAlignment::Center);
+    chevron.Background(Brush(0, 0, 0, 0));
+    chevron.BorderThickness(ThicknessHelper::FromUniformLength(0));
+    chevron.CornerRadius(StyleCorners());
+    xc::Grid::SetColumn(chevron, 2);
+    header.Children().Append(chevron);
+    card.Children().Append(header);
+    xc::StackPanel kids;
+    children(kids);
+    card.Children().Append(kids);
+    rows.Children().Append(card);
+
+    auto page = g_dialogSpec ? g_dialogSpec->page : nullptr;
+    bool open = page && page->open.contains(key);
+    kids.Visibility(open ? Visibility::Visible : Visibility::Collapsed);
+    chevron.Content(Glyph(open ? L"\uE70E" : L"\uE70D", 12));
+    if (kids.Children().Size() == 0) {
+        chevron.Visibility(Visibility::Collapsed);
+        return;
+    }
+    // Opens or shuts the group, and remembers which on the page.
+    auto toggle = [key, weakKids = winrt::make_weak(kids),
+                   weakChevron = winrt::make_weak(chevron)] {
+        auto k = weakKids.get();
+        auto c = weakChevron.get();
+        if (!k || !c) return;
+        bool now = k.Visibility() == Visibility::Collapsed;
+        k.Visibility(now ? Visibility::Visible : Visibility::Collapsed);
+        c.Content(Glyph(now ? L"\uE70E" : L"\uE70D", 12));
+        if (auto spec = g_dialogSpec; spec && spec->page) {
+            if (now) {
+                spec->page->open.insert(key);
+            } else {
+                spec->page->open.erase(key);
+            }
+        }
+    };
+    chevron.Click([toggle](auto&&, auto&&) { toggle(); });
+    header.Tapped([toggle, weakControl = winrt::make_weak(control),
+                   weakChevron = winrt::make_weak(chevron)](
+                      auto&&, xi::TappedRoutedEventArgs const& e) {
+        auto from = e.OriginalSource().try_as<DependencyObject>();
+        auto ctl = weakControl.get();
+        auto c = weakChevron.get();
+        // The control's own taps, and the chevron's, which clicked already.
+        if ((ctl && IsInside(from, ctl)) || (c && IsInside(from, c))) return;
+        toggle();
+    });
+}
+
+
+// SETTINGS HEADING MAKER
+// Makes the heading over a run of settings rows, with room above it unless
+// it is the `first`.
+xc::TextBlock SettingsHeading(std::wstring const& text, bool first = false) {
+    xc::TextBlock heading;
+    heading.Text(text);
+    heading.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+    heading.Margin(ThicknessHelper::FromLengths(0, first ? 0 : 20, 0, 8));
+    return heading;
+}
+
+
+// SWITCH MAKER
+// Makes a settings switch, on when `on`, that hands each flip to `set`.
+xc::ToggleSwitch SettingsSwitch(bool on, std::function<void(bool)> set) {
+    xc::ToggleSwitch toggle;
+    toggle.IsOn(on);
+    toggle.OnContent(winrt::box_value(L"On"));
+    toggle.OffContent(winrt::box_value(L"Off"));
+    toggle.Toggled([set](wf::IInspectable const& sender, auto&&) {
+        set(sender.as<xc::ToggleSwitch>().IsOn());
+    });
+    return toggle;
+}
+
+
+// CHECKBOX MAKER
+// Makes a settings checkbox, checked when `on`, that hands each click to
+// `set`.
+xc::CheckBox SettingsCheck(bool on, std::function<void(bool)> set) {
+    xc::CheckBox check;
+    check.IsChecked(on);
+    // Its style's least width would leave a gap at the card's right edge.
+    check.MinWidth(0);
+    check.Click([set](wf::IInspectable const& sender, auto&&) {
+        auto value = sender.as<xc::CheckBox>().IsChecked();
+        set(value && value.Value());
+    });
+    return check;
+}
+
+
+// DROPDOWN MAKER
+// Makes a settings dropdown showing `names[selected]`, whose list opens in
+// the dialog's own tree (ShowDropList) and hands the index picked to `set`.
+xc::Button SettingsDropdown(std::vector<std::wstring> const& names,
+                            int selected, std::function<void(int)> set) {
+    xc::Button button;
+    button.Width(kControlWidth);
+    button.HorizontalContentAlignment(HorizontalAlignment::Stretch);
+    button.CornerRadius(StyleCorners());
+    xc::Grid face;
+    face.ColumnDefinitions().Append(xc::ColumnDefinition());
+    xc::ColumnDefinition chevronCol;
+    chevronCol.Width(GridLengthHelper::Auto());
+    face.ColumnDefinitions().Append(chevronCol);
+    xc::TextBlock text;
+    if (selected >= 0 && selected < (int)names.size()) {
+        text.Text(names[selected]);
+    }
+    text.TextTrimming(TextTrimming::CharacterEllipsis);
+    text.VerticalAlignment(VerticalAlignment::Center);
+    face.Children().Append(text);
+    auto chevron = Glyph(L"\uE70D", 12);
+    chevron.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
+    chevron.VerticalAlignment(VerticalAlignment::Center);
+    xc::Grid::SetColumn(chevron, 1);
+    face.Children().Append(chevron);
+    button.Content(face);
+    button.Click([names, selected, set](wf::IInspectable const& sender,
+                                        auto&&) {
+        ShowDropList(sender.as<xc::Control>(), names, selected, set);
+    });
+    return button;
+}
+
+
+// SLIDER MAKER
+// Makes a settings slider from `min` to `max` in whole steps at `value`,
+// its value shown left of it, that hands each change to `set`.
+xc::StackPanel SettingsSlider(int min, int max, int value,
+                              std::function<void(int)> set) {
+    xc::StackPanel panel;
+    panel.Orientation(xc::Orientation::Horizontal);
+    xc::TextBlock shown;
+    shown.Text(std::to_wstring(value));
+    shown.MinWidth(20);
+    shown.TextAlignment(TextAlignment::Right);
+    shown.VerticalAlignment(VerticalAlignment::Center);
+    shown.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
+    panel.Children().Append(shown);
+    xc::Slider slider;
+    slider.Width(kControlWidth - 32);
+    slider.Maximum(max);
+    slider.Minimum(min);
+    slider.StepFrequency(1);
+    slider.SnapsTo(xc::Primitives::SliderSnapsTo::StepValues);
+    // Its value tooltip is a popup, which Start's frame edge would clip.
+    slider.IsThumbToolTipEnabled(false);
+    slider.Value(value);
+    slider.VerticalAlignment(VerticalAlignment::Center);
+    namespace xp = xc::Primitives;
+    slider.ValueChanged([set, weak = winrt::make_weak(shown)](
+                            auto&&,
+                            xp::RangeBaseValueChangedEventArgs const& e) {
+        int now = (int)std::lround(e.NewValue());
+        if (now == (int)std::lround(e.OldValue())) return;
+        if (auto text = weak.get()) text.Text(std::to_wstring(now));
+        set(now);
+    });
+    panel.Children().Append(slider);
+    return panel;
+}
+
+
+// SETTINGS TEXT BOX MAKER
+// Makes a settings text box showing `text`, `width` wide or stretched when
+// 0, with a Browse button per PickKind in `picks`, that hands its text to
+// `commit` on Enter, on losing focus, on a Browse pick and before OK, or with
+// `live` also once typing pauses, and shows the error `commit` returns under
+// it; with picks, `commit` must hold no XAML, as a picker's thread may
+// release it.
+xc::StackPanel SettingsTextBox(
+    std::wstring const& text, std::wstring const& placeholder,
+    std::function<std::wstring(std::wstring const&)> commit, double width = 0,
+    bool live = false, std::vector<int> const& picks = {}) {
+    xc::StackPanel stack;
+    xc::Grid line;
+    line.ColumnDefinitions().Append(xc::ColumnDefinition());
+    xc::TextBox box;
+    box.Text(text);
+    box.PlaceholderText(placeholder);
+    box.CornerRadius(StyleCorners());
+    if (width > 0) box.Width(width);
+    line.Children().Append(box);
+    xc::TextBlock error;
+    error.FontSize(12);
+    error.TextWrapping(TextWrapping::Wrap);
+    error.Margin(ThicknessHelper::FromLengths(0, 4, 0, 0));
+    // Windows 11's critical text colors, as the dialog's error line has.
+    error.Foreground(g_dark ? Brush(0xFF, 0xFF, 0x99, 0xA4)
+                            : Brush(0xFF, 0xC4, 0x2B, 0x1C));
+    error.Visibility(Visibility::Collapsed);
+    if (width > 0) error.MaxWidth(width);
+    auto last = std::make_shared<std::wstring>(text);
+    // Commits `now` unless it is what was last committed, showing any error.
+    auto run = [commit, last](std::wstring const& now,
+                              xc::TextBlock const& err) {
+        if (now == *last) return;
+        std::wstring problem = commit(now);
+        if (problem.empty()) *last = now;
+        err.Text(problem);
+        err.Visibility(problem.empty() ? Visibility::Collapsed
+                                       : Visibility::Visible);
+    };
+    g_settingsFlush.push_back([run, box, error] {
+        run(std::wstring(box.Text()), error);
+    });
+    box.LostFocus([run, weak = winrt::make_weak(error)](
+                      wf::IInspectable const& sender, auto&&) {
+        if (auto err = weak.get()) {
+            run(std::wstring(sender.as<xc::TextBox>().Text()), err);
+        }
+    });
+    box.KeyDown([run, weak = winrt::make_weak(error)](
+                    wf::IInspectable const& sender,
+                    xi::KeyRoutedEventArgs const& e) {
+        if (e.Key() != winrt::Windows::System::VirtualKey::Enter) return;
+        e.Handled(true);
+        if (auto err = weak.get()) {
+            run(std::wstring(sender.as<xc::TextBox>().Text()), err);
+        }
+    });
+    if (live) {
+        box.TextChanged([](auto&&, auto&&) { QueueSettingsFlush(); });
+    }
+    for (size_t i = 0; i < picks.size(); i++) {
+        int kind = picks[i];
+        xc::ColumnDefinition cd;
+        cd.Width(GridLengthHelper::Auto());
+        line.ColumnDefinitions().Append(cd);
+        auto label = DescribePick(kind).label;
+        auto button = DialogButton(label, false, [kind, commit] {
+            auto spec = g_dialogSpec;
+            if (!spec) return;
+            spec->picked = [commit](std::wstring const& path) {
+                commit(path);
+                RefillSettings();
+            };
+            BrowseForPath(spec, kind);
+        });
+        button.MinWidth(0);
+        button.IsEnabled(!g_dialogSpec || !g_dialogSpec->picking);
+        button.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
+        xc::Grid::SetColumn(button, (int)i + 1);
+        g_dialogBrowse.push_back(button);
+        line.Children().Append(button);
+    }
+    stack.Children().Append(line);
+    stack.Children().Append(error);
+    return stack;
+}
+
+
+// SETTINGS SUBMITTER
+// Submits the open settings page: commits typed text (FlushSettings),
+// closes the dialog and keeps every change (the page's `ok`).
+void SubmitSettings() {
+    auto spec = g_dialogSpec;
+    if (!spec || !spec->page || g_unloading) {
+        return;
+    }
+    FlushSettings();
+    auto page = spec->page;
+    CloseDialog(L"submitted");
+    if (page->ok) {
+        page->ok();
+    }
+}
+
+
+// SETTINGS CARD BUILDER
+// Builds the card for `spec`'s settings page: its title, the rows scrolling
+// under it with any preview fixed beside them or, in a narrow Start, above
+// them, then OK and Cancel.
+xc::Border BuildSettingsCard(DialogSpec const& spec) {
+    auto const& page = *spec.page;
+    double room = g_root ? g_root.ActualWidth() : 0;
+    bool beside = page.preview && (room <= 0 || room >= kSideBySideWidth);
+    xc::Border card;
+    card.MaxWidth(beside ? 800 : 540);
+    card.VerticalAlignment(VerticalAlignment::Center);
+    card.Margin(ThicknessHelper::FromUniformLength(24));
+    card.Padding(ThicknessHelper::FromLengths(24, 20, 24, 20));
+    card.Background(g_dark ? Brush(0xFF, 0x2B, 0x2B, 0x2B)
+                           : Brush(0xFF, 0xF9, 0xF9, 0xF9));
+    card.BorderBrush(g_dark ? Brush(0x33, 0xFF, 0xFF, 0xFF)
+                            : Brush(0x33, 0, 0, 0));
+    card.BorderThickness(ThicknessHelper::FromUniformLength(1));
+    card.CornerRadius(StyleCorners(kFrameRadius));
+    // As BuildDialogCard's: Tab stays in the card, and taps stay off the
+    // dim layer.
+    card.TabFocusNavigation(xi::KeyboardNavigationMode::Cycle);
+    card.Tapped([](auto&&, xi::TappedRoutedEventArgs const& e) {
+        e.Handled(true);
+    });
+
+    xc::Grid grid;
+    for (auto h : {GridLengthHelper::Auto(),
+                   GridLengthHelper::FromValueAndType(1, GridUnitType::Star),
+                   GridLengthHelper::Auto()}) {
+        xc::RowDefinition rd;
+        rd.Height(h);
+        grid.RowDefinitions().Append(rd);
+    }
+    xc::TextBlock title;
+    title.Text(spec.title);
+    title.FontSize(20);
+    title.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+    title.Margin(ThicknessHelper::FromLengths(0, 0, 0, 16));
+    grid.Children().Append(title);
+
+    // Only the rows scroll, so the preview stays in view.
+    xc::Grid body;
+    xc::Grid::SetRow(body, 1);
+    xc::ScrollViewer scroll;
+    scroll.VerticalScrollBarVisibility(xc::ScrollBarVisibility::Auto);
+    xc::StackPanel rows;
+    // Clear of the scroll bar, which shows over the rows' right edge.
+    rows.Margin(ThicknessHelper::FromLengths(0, 0, 16, 0));
+    scroll.Content(rows);
+    g_settingsRows = rows;
+    g_settingsScroll = scroll;
+    if (page.preview) {
+        xc::Viewbox preview;
+        // Shrunk to fit, never grown, so a Large tile fits as Start draws it.
+        preview.StretchDirection(xc::StretchDirection::DownOnly);
+        preview.VerticalAlignment(VerticalAlignment::Top);
+        auto size = GridLengthHelper::Auto();
+        if (beside) {
+            preview.Width(kPreviewSide);
+            preview.Margin(ThicknessHelper::FromLengths(0, 0, 16, 0));
+            xc::ColumnDefinition previewCol;
+            previewCol.Width(size);
+            body.ColumnDefinitions().Append(previewCol);
+            body.ColumnDefinitions().Append(xc::ColumnDefinition());
+            xc::Grid::SetColumn(scroll, 1);
+        } else {
+            preview.Height(kPreviewTop);
+            preview.Margin(ThicknessHelper::FromLengths(0, 0, 0, 12));
+            xc::RowDefinition previewRow;
+            previewRow.Height(size);
+            body.RowDefinitions().Append(previewRow);
+            body.RowDefinitions().Append(xc::RowDefinition());
+            xc::Grid::SetRow(scroll, 1);
+        }
+        g_settingsPreview = preview;
+        body.Children().Append(preview);
+        preview.Child(page.preview());
+    }
+    body.Children().Append(scroll);
+    grid.Children().Append(body);
+
+    xc::Grid buttons;
+    xc::Grid::SetRow(buttons, 2);
+    buttons.Margin(ThicknessHelper::FromLengths(0, 20, 0, 0));
+    for (auto w : {GridLengthHelper::FromValueAndType(1, GridUnitType::Star),
+                   GridLengthHelper::Auto(), GridLengthHelper::Auto()}) {
+        xc::ColumnDefinition cd;
+        cd.Width(w);
+        buttons.ColumnDefinitions().Append(cd);
+    }
+    auto ok = DialogButton(L"OK", true, [] { SubmitSettings(); });
+    xc::Grid::SetColumn(ok, 1);
+    buttons.Children().Append(ok);
+    auto cancel = DialogButton(L"Cancel", false, [] {
+        CancelDialog(L"cancelled");
+    });
+    cancel.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
+    xc::Grid::SetColumn(cancel, 2);
+    buttons.Children().Append(cancel);
+    grid.Children().Append(buttons);
+    g_dialogPrimary = ok;
+    card.Child(grid);
+    page.fill(rows);
+    return card;
+}
+
+
+// SETTINGS DIALOG SHOWER
+// Shows `page` in a settings dialog titled `title` (ShowDialog).
+void ShowSettings(std::wstring const& title,
+                  std::shared_ptr<SettingsPage> page) {
+    auto spec = std::make_shared<DialogSpec>();
+    spec->title = title;
+    spec->page = std::move(page);
+    ShowDialog(spec);
 }
 
 
@@ -16888,19 +17112,6 @@ void ApplyAppearance() {
 }
 
 
-// APPEARANCE CHOOSER
-// Chooses value `value` of kChoices[`choice`] from the tile area menu, saves
-// it, and applies it (ApplyAppearance); it holds until its Windhawk setting
-// next changes.
-void ChooseAppearance(int choice, int value) {
-    (g_layout.*kChoices[choice].field).value = value;
-    if (g_layoutLoaded) {
-        SaveLayout();
-    }
-    ApplyAppearance();
-}
-
-
 // THEME CHANGE HANDLER
 // Re-themes and redraws when Windows' mode, accent or Transparency effects
 // changes; UISettings raises this off the UI thread, so it hops onto Start's
@@ -16918,6 +17129,783 @@ void OnColorValuesChanged() {
             }
         });
     }
+}
+
+
+
+// =============================================================================
+// CUSTOMIZE DIALOGS
+// =============================================================================
+// Customize Start, from the tile area menu, and Customize Tile, from the tile
+// menu: settings rows (SETTINGS ROWS) whose changes show in Start at once.
+
+
+// APPEARANCE PREVIEWER
+// Previews value `value` of kChoices[`choice`] in Start without saving it
+// (ApplyAppearance), which also redraws the dialog in a new theme or style.
+void PreviewAppearance(int choice, int value) {
+    auto& c = g_layout.*kChoices[choice].field;
+    if (c.value != value) {
+        c.value = value;
+        ApplyAppearance();
+    }
+}
+
+
+// CUSTOMIZE START SHOWER
+// Shows the Customize Start dialog: Theme, Tile style, Background, Icon
+// style and Group columns, each previewed at once; OK saves them, each
+// holding until its Windhawk setting next changes (ReconcileAppearance,
+// ReconcileColumns), and Cancel puts them all back.
+void ShowCustomizeStart() {
+    std::vector<int> values;
+    for (auto const& spec : kChoices) {
+        values.push_back((g_layout.*spec.field).value);
+    }
+    int columns = g_layout.columns;
+    auto page = std::make_shared<SettingsPage>();
+    page->fill = [](xc::StackPanel const& rows) {
+        // Makes kChoices[`ci`]'s dropdown, which previews each pick.
+        auto choice = [](int ci) {
+            std::vector<std::wstring> names;
+            for (auto label : kChoices[ci].labels) {
+                if (label) names.push_back(label);
+            }
+            return SettingsDropdown(names, (g_layout.*kChoices[ci].field).value,
+                                    [ci](int v) { PreviewAppearance(ci, v); });
+        };
+        rows.Children().Append(RowCard(
+            L"Theme", L"Light or dark. Automatic follows Windows' app mode.",
+            choice(0)));
+        rows.Children().Append(RowCard(
+            L"Tile style",
+            L"Metro fills tiles with the accent color, with square corners. "
+            L"Fluent uses the theme's surface color, with rounded corners.",
+            choice(1)));
+        SettingsGroup(rows, L"background", L"Background",
+                      L"The material behind Start. Mica needs Windows 11, and "
+                      L"both it and Acrylic show as flat color while "
+                      L"Transparency effects is off.",
+                      choice(2), [](xc::StackPanel const&) {
+            // TODO: #49 appends its Background picture row here: name this
+            // parameter and append RowCard(..., kRowChild | kRowBelow),
+            // disabled unless Background is Picture.
+        });
+        rows.Children().Append(RowCard(
+            L"Icon style",
+            L"How icons are drawn on tiles and in the All apps list. Glass "
+            L"turns them white, so the tile's color shows through.",
+            choice(kIconStyleChoice)));
+        rows.Children().Append(RowCard(
+            L"Group columns",
+            L"How many group columns the tile area asks for. Start shows as "
+            L"many as fit on the screen.",
+            SettingsSlider(1, kMaxColumns, g_layout.columns, [](int n) {
+                g_layout.columns = n;
+                RedrawTiles();
+            })));
+    };
+    page->ok = [] {
+        if (g_layoutLoaded) SaveLayout();
+    };
+    page->cancel = [values, columns] {
+        bool appearance = false;
+        for (size_t ci = 0; ci < std::size(kChoices); ci++) {
+            auto& c = g_layout.*kChoices[ci].field;
+            appearance |= c.value != values[ci];
+            c.value = values[ci];
+        }
+        bool regroup = g_layout.columns != columns;
+        g_layout.columns = columns;
+        if (appearance) {
+            ApplyAppearance();
+        } else if (regroup) {
+            RedrawTiles();
+        }
+        // Saved too, in case anything saved the previewed values meanwhile.
+        if ((appearance || regroup) && g_layoutLoaded) SaveLayout();
+    };
+    ShowSettings(L"Customize Start", page);
+}
+
+
+// The tile a Customize Tile dialog edits: where it was last found, its id,
+// which an edit can change, its group's tiles as they were on opening, and
+// whether anything changed and whether OK or Cancel has ended the edit.
+struct TileEdit {
+    int gi = 0;
+    int ti = 0;
+    std::wstring id;
+    std::vector<Tile> before;
+    bool changed = false;
+    bool done = false;
+};
+
+
+// EDITED TILE FINDER
+// Finds the tile `e` edits at its place or else by its id, updating both;
+// null once it is unpinned.
+Tile* FindEditedTile(TileEdit& e) {
+    if (Tile* t = TileAt(e.gi, e.ti, e.id)) {
+        return t;
+    }
+    for (int gi = 0; gi < (int)g_layout.groups.size(); gi++) {
+        auto& tiles = g_layout.groups[gi].tiles;
+        for (int ti = 0; ti < (int)tiles.size(); ti++) {
+            if (tiles[ti].id == e.id) {
+                e.gi = gi;
+                e.ti = ti;
+                return &tiles[ti];
+            }
+        }
+    }
+    return nullptr;
+}
+
+
+// TILE EDIT PREVIEWER
+// Previews `edit` on the tile `e` edits without saving it, redrawing the
+// tiles and with them the dialog's preview (RefreshSettingsPage), and with
+// `refill` the rows too, for an edit that adds, removes or hides some; a
+// resize pushes the tiles after it, as Resize does.
+void PreviewTileEdit(std::shared_ptr<TileEdit> const& e,
+                     std::function<void(Tile&)> const& edit,
+                     bool refill = false) {
+    // A text box can still commit as it loses focus to OK or Cancel.
+    Tile* t = e->done ? nullptr : FindEditedTile(*e);
+    if (!t) {
+        return;
+    }
+    int size = t->size;
+    edit(*t);
+    e->id = t->id;
+    e->changed = true;
+    if (t->size != size) {
+        ArrangeTiles(g_layout.groups[e->gi].tiles, e->ti);
+    }
+    RedrawTiles();
+    if (refill) {
+        RunLater(RefillSettings);
+    }
+}
+
+
+// TILE PREVIEW BUILDER
+// Builds Customize Tile's preview of the tile `e` edits as BuildTile draws
+// it, live faces included, in a margin its shadow fits.
+FrameworkElement BuildTilePreview(TileEdit& e) {
+    xc::Grid pad;
+    pad.Padding(ThicknessHelper::FromUniformLength(12));
+    if (FindEditedTile(e)) {
+        pad.Children().Append(BuildTile(e.gi, e.ti, -1, true));
+    }
+    return pad;
+}
+
+
+// STATUS WORDER
+// Words a source's status (SourceStatus and its kin) as a settings row's
+// description: "none" as "Nothing detected", anything else capitalized.
+std::wstring StatusText(std::wstring s) {
+    if (s == L"none") {
+        return L"Nothing detected";
+    }
+    if (!s.empty()) {
+        s[0] = towupper(s[0]);
+    }
+    return s;
+}
+
+
+// BLANK SOURCE DROPPER
+// Drops a tile's feeds, calendars, notes and galleries that name nothing, as
+// Customize Tile's Add rows leave them until a path or address is typed.
+void DropBlankSources(Tile& t) {
+    std::erase_if(t.feeds,
+                  [](TileFeed const& f) { return BlankSource(f.url); });
+    std::erase_if(t.notes,
+                  [](TileNote const& n) { return BlankSource(n.path); });
+    std::erase_if(t.galleries,
+                  [](TileGallery const& x) { return BlankSource(x.path); });
+}
+
+
+// REPEAT GALLERY DROPPER
+// Drops a tile's galleries that repeat an earlier one's path, in any case.
+void DropRepeatGalleries(Tile& t) {
+    std::vector<TileGallery> kept;
+    for (auto const& x : t.galleries) {
+        bool repeat = std::any_of(kept.begin(), kept.end(),
+                                  [&](TileGallery const& k) {
+            return !_wcsicmp(k.path.c_str(), x.path.c_str());
+        });
+        if (!repeat) kept.push_back(x);
+    }
+    t.galleries = std::move(kept);
+}
+
+
+// TILE ROW FILLER
+// Fills Customize Tile's rows for the tile `e` edits: Appearance, then Live
+// tile content with only the sources that tile offers, each described by
+// what is detected for it now, and a group per gallery, notes source, feed
+// and calendar added, each kind with its Add row.
+void FillTileRows(std::shared_ptr<TileEdit> const& e,
+                  xc::StackPanel const& rows) {
+    Tile* found = FindEditedTile(*e);
+    if (!found) {
+        return;
+    }
+    // A copy, as an edit can move the tile it was read from.
+    Tile const tile = *found;
+    std::wstring const& id = tile.id;
+    bool steam = SteamAppId(id) != 0;
+    std::wstring folder = GalleryFolder(id);
+    bool picking = g_dialogSpec && g_dialogSpec->picking;
+    // Previews `f` on the tile, then with `refill` rebuilds the rows.
+    auto edit = [e](std::function<void(Tile&)> f, bool refill = false) {
+        PreviewTileEdit(e, f, refill);
+    };
+    // Makes a row's status from `word`, which words the tile as it is then.
+    auto status = [e](std::function<std::wstring(Tile const&)> word) {
+        return std::function<std::wstring()>([e, word] {
+            Tile* t = FindEditedTile(*e);
+            return t ? word(*t) : std::wstring();
+        });
+    };
+    // The Sort order dropdown's names, and the place of an order among them.
+    std::vector<std::wstring> orders;
+    for (int v : kGalleryOrderMenu) orders.push_back(kGalleryOrderNames[v]);
+    auto orderPlace = [](int order) {
+        auto it = std::find(std::begin(kGalleryOrderMenu),
+                            std::end(kGalleryOrderMenu), order);
+        return (int)(it - std::begin(kGalleryOrderMenu));
+    };
+    // Makes a child row that removes the source that `remove` takes off.
+    auto removeRow = [e](wchar_t const* label,
+                         std::function<void(Tile&)> remove) {
+        return RowCard(label, L"", DialogButton(L"Remove", false, [e, remove] {
+            PreviewTileEdit(e, remove, true);
+        }), kRowChild);
+    };
+    // Adds an Add row that appends a blank source with `add` and opens the
+    // group it gets, keyed `prefix` and its index.
+    auto addRow = [&](wchar_t const* label, wchar_t const* description,
+                      std::wstring prefix,
+                      std::function<size_t(Tile&)> add) {
+        rows.Children().Append(RowCard(label, description,
+            DialogButton(L"Add", false, [e, prefix, add] {
+                PreviewTileEdit(e, [&](Tile& t) {
+                    size_t i = add(t);
+                    if (auto spec = g_dialogSpec; spec && spec->page) {
+                        spec->page->open.insert(prefix + std::to_wstring(i));
+                    }
+                }, true);
+            })));
+    };
+
+    rows.Children().Append(SettingsHeading(L"Appearance", true));
+    auto resetName = DialogButton(L"Reset", false, [edit] {
+        edit([](Tile& t) { t.label.clear(); }, true);
+    });
+    resetName.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
+    resetName.VerticalAlignment(VerticalAlignment::Top);
+    resetName.Visibility(tile.label.empty() ? Visibility::Collapsed
+                                            : Visibility::Visible);
+    auto nameBox = SettingsTextBox(
+        TileName(tile), TileName(tile, false),
+        [e, weak = winrt::make_weak(resetName)](std::wstring const& text) {
+            std::wstring label = Trim(text);
+            PreviewTileEdit(e, [&](Tile& t) {
+                // Its own name is kept as none, so it follows the app's.
+                t.label = label == TileName(t, false) ? L"" : label;
+                if (auto reset = weak.get()) {
+                    reset.Visibility(t.label.empty() ? Visibility::Collapsed
+                                                     : Visibility::Visible);
+                }
+            });
+            return std::wstring();
+        },
+        kControlWidth, true);
+    xc::StackPanel nameControl;
+    nameControl.Orientation(xc::Orientation::Horizontal);
+    nameControl.Children().Append(nameBox);
+    nameControl.Children().Append(resetName);
+    SettingsGroup(rows, L"name", L"Name",
+                  L"The name on the tile's faces. Blank goes back to its own.",
+                  nameControl, [&](xc::StackPanel const& kids) {
+        kids.Children().Append(RowCard(
+            L"Show name",
+            L"Shows the name on the tile's faces. A Small tile shows none.",
+            SettingsCheck(tile.showName, [edit](bool on) {
+                edit([on](Tile& t) { t.showName = on; });
+            }),
+            kRowChild));
+    });
+
+    auto resetIcon = DialogButton(L"Reset", false, [edit] {
+        edit([](Tile& t) { t.image.clear(); }, true);
+    });
+    resetIcon.Margin(ThicknessHelper::FromLengths(8, 0, 0, 0));
+    resetIcon.IsEnabled(!tile.image.empty());
+    auto change = DialogButton(L"Change icon...", false, [e] {
+        auto spec = g_dialogSpec;
+        if (!spec) return;
+        spec->picked = [e](std::wstring const& path) {
+            PreviewTileEdit(e, [uri = IconUri(path)](Tile& t) {
+                t.image = uri;
+            });
+            RefillSettings();
+        };
+        BrowseForPath(spec, kPickIcon);
+    });
+    change.IsEnabled(!picking);
+    g_dialogBrowse.push_back(change);
+    xc::StackPanel iconControl;
+    iconControl.Orientation(xc::Orientation::Horizontal);
+    iconControl.Children().Append(change);
+    iconControl.Children().Append(resetIcon);
+    // A Steam tile's art and logo switches, off while a custom icon replaces
+    // both.
+    xc::CheckBox logo{nullptr};
+    xc::CheckBox art{nullptr};
+    std::vector<winrt::weak_ref<xc::CheckBox>> steamChecks;
+    if (steam) {
+        logo = SettingsCheck(tile.steamLogo, [edit](bool on) {
+            edit([on](Tile& t) {
+                t.steamLogo = on;
+                // The logo names the game, so the name swaps with it.
+                t.showName = DefaultShowName(t);
+            }, true);
+        });
+        art = SettingsCheck(tile.steamArt, [edit](bool on) {
+            edit([on](Tile& t) { t.steamArt = on; });
+        });
+        for (auto const& check : {logo, art}) {
+            check.IsEnabled(tile.image.empty());
+            steamChecks.push_back(winrt::make_weak(check));
+        }
+    }
+    auto iconBox = SettingsTextBox(
+        IconPath(tile.image), L"Image file path or http(s) URL",
+        [e, reset = winrt::make_weak(resetIcon),
+         steamChecks](std::wstring const& text) {
+            std::wstring uri = IconUri(text);
+            if (uri.empty() && !Trim(text).empty()) {
+                return std::wstring(L"Not an image file path or http(s) URL.");
+            }
+            PreviewTileEdit(e, [&](Tile& t) { t.image = uri; });
+            if (auto b = reset.get()) b.IsEnabled(!uri.empty());
+            for (auto const& weak : steamChecks) {
+                if (auto check = weak.get()) check.IsEnabled(uri.empty());
+            }
+            return std::wstring();
+        });
+    SettingsGroup(rows, L"icon", L"Icon",
+                  L"A custom icon in place of the app's own.", iconControl,
+                  [&](xc::StackPanel const& kids) {
+        kids.Children().Append(RowCard(
+            L"Custom icon",
+            L"An image file or http(s) URL: PNG, JPG, GIF, BMP or ICO. Blank "
+            L"goes back to the app's own icon.",
+            iconBox, kRowChild | kRowBelow));
+        kids.Children().Append(RowCard(
+            L"Size",
+            L"Large is halfway to Fit tile, which fills the face above the "
+            L"name.",
+            SettingsDropdown(NameList(kIconSizeNames), tile.iconSize,
+                             [edit](int v) {
+                edit([v](Tile& t) { t.iconSize = v; });
+            }),
+            kRowChild));
+        if (steam) {
+            kids.Children().Append(RowCard(
+                L"Show game logo",
+                L"The game's logo in place of the icon and name.", logo,
+                kRowChild));
+            kids.Children().Append(RowCard(
+                L"Show game art", L"The game's art filling the tile.", art,
+                kRowChild));
+        }
+    });
+    rows.Children().Append(RowCard(
+        L"Tile size", L"As Resize in the tile menu sets it.",
+        SettingsDropdown(NameList(kSizeNames), tile.size, [edit](int v) {
+            edit([v](Tile& t) { t.size = v; });
+        })));
+
+    rows.Children().Append(SettingsHeading(L"Live tile content sources"));
+    rows.Children().Append(RowCard(
+        L"Show live tile content",
+        L"Flips the tile through what the sources below detect.",
+        SettingsSwitch(tile.live, [edit](bool on) {
+            edit([on](Tile& t) { t.live = on; }, true);
+        })));
+    if (!tile.live) {
+        return;
+    }
+    int sources = TileSources(tile);
+    // Makes a switch for source `bit` from the sources the tile shows now,
+    // which fixes a default tile's choice from then on.
+    auto sourceSwitch = [&](int bit) {
+        return SettingsSwitch(sources & bit, [edit, bit](bool on) {
+            edit([bit, on](Tile& t) {
+                int now = TileSources(t);
+                t.sources = on ? now | bit : now & ~bit;
+            });
+        });
+    };
+    if (steam) {
+        // Adds Show and Hide for Steam source `bit`, described by its status.
+        auto addSteam = [&](wchar_t const* label, int bit) {
+            auto pick = SettingsDropdown(
+                {L"Show", L"Hide"}, sources & bit ? 0 : 1, [edit, bit](int v) {
+                    edit([bit, v](Tile& t) {
+                        int now = TileSources(t);
+                        t.sources = v == 0 ? now | bit : now & ~bit;
+                    });
+                });
+            rows.Children().Append(RowCard(
+                label, L"", pick, 0, status([bit](Tile const& t) {
+                    return StatusText(SteamStatus(t, bit));
+                })));
+        };
+        addSteam(L"Steam news", kSourceFeed);
+        addSteam(L"Steam play stats", kSourceStats);
+    } else if (!IsAppless(id)) {
+        // Adds a switch row for app source `bit`, described by its status.
+        auto addSource = [&](wchar_t const* label, int bit) {
+            rows.Children().Append(RowCard(
+                label, L"", sourceSwitch(bit), 0, status([bit](Tile const& t) {
+                    return StatusText(SourceStatus(t, bit));
+                })));
+        };
+        addSource(L"Now playing media", kSourceMedia);
+        addSource(L"Notifications", kSourceToasts);
+        addSource(L"Badge", kSourceBadge);
+        addSource(L"Windows 10 live tile content", kSourceTile);
+        SettingsGroup(rows, L"recent", L"Recent files", L"",
+                      sourceSwitch(kSourceRecent),
+                      [&](xc::StackPanel const& kids) {
+            kids.Children().Append(RowCard(
+                L"Number of recent files to show", L"",
+                SettingsSlider(1, kRecentMax, tile.recentCount, [edit](int n) {
+                    edit([n](Tile& t) { t.recentCount = n; });
+                }),
+                kRowChild));
+            kids.Children().Append(RowCard(
+                L"Show overlay",
+                L"The file's name over each thumbnail, as the File names on "
+                L"Recent files tiles setting has it until changed here.",
+                SettingsCheck(RecentNames(tile), [edit](bool on) {
+                    edit([on](Tile& t) { t.recentNames = on; });
+                }),
+                kRowChild));
+        }, status([](Tile const& t) {
+            return StatusText(SourceStatus(t, kSourceRecent));
+        }));
+    }
+
+    if (id.starts_with(L"rss:")) {
+        SettingsGroup(rows, L"own", L"RSS feed", L"",
+                      sourceSwitch(kSourceFeed),
+                      [&](xc::StackPanel const& kids) {
+            kids.Children().Append(RowCard(
+                L"Feed", L"The RSS or Atom feed this tile shows.",
+                SettingsTextBox(id.substr(4), L"RSS or Atom feed URL",
+                                [e](std::wstring const& text) {
+                    std::wstring url = FeedUrl(text);
+                    if (url.empty()) {
+                        return std::wstring(
+                            L"Type the address of an RSS or Atom feed.");
+                    }
+                    PreviewTileEdit(e, [&](Tile& t) { t.id = L"rss:" + url; });
+                    return std::wstring();
+                }),
+                kRowChild | kRowBelow));
+        }, status([](Tile const& t) {
+            std::wstring url = t.id.substr(4);
+            return FeedTitle(url) + L", " + FeedStatus(url);
+        }));
+    }
+    if (!folder.empty()) {
+        SettingsGroup(rows, L"own", L"Pictures", L"",
+                      sourceSwitch(kSourceFeed),
+                      [&](xc::StackPanel const& kids) {
+            kids.Children().Append(RowCard(
+                L"Folder", L"The picture folder this tile shows.",
+                SettingsTextBox(folder, L"Folder path",
+                                [e](std::wstring const& text) {
+                    std::wstring full = LocalPath(text);
+                    if (full.empty()) {
+                        return std::wstring(L"Type the full path of a folder.");
+                    }
+                    PreviewTileEdit(e, [&](Tile& t) {
+                        t.id = std::wstring(kGalleryPrefix) + full;
+                    });
+                    return std::wstring();
+                }, 0, false, {kPickFolder}),
+                kRowChild | kRowBelow));
+            kids.Children().Append(RowCard(
+                L"Include subfolders",
+                L"Also reads its subfolders, such as a camera roll's month "
+                L"folders.",
+                SettingsCheck(tile.gallerySubfolders, [edit](bool on) {
+                    edit([on](Tile& t) { t.gallerySubfolders = on; });
+                }),
+                kRowChild));
+            kids.Children().Append(RowCard(
+                L"Sort order", L"Dates sort newest first.",
+                SettingsDropdown(orders, orderPlace(tile.galleryOrder),
+                                 [edit](int i) {
+                    edit([i](Tile& t) {
+                        t.galleryOrder = kGalleryOrderMenu[i];
+                    });
+                }),
+                kRowChild));
+        }, status([](Tile const& t) {
+            return StatusText(GalleryStatus(FindGallery(t)));
+        }));
+    }
+
+    for (size_t i = 0; i < tile.galleries.size(); i++) {
+        TileGallery const& x = tile.galleries[i];
+        // Edits gallery `i`, the one this group shows.
+        auto mine = [e, i](std::function<void(TileGallery&)> f) {
+            PreviewTileEdit(e, [&](Tile& t) {
+                if (i < t.galleries.size()) f(t.galleries[i]);
+            });
+        };
+        SettingsGroup(rows, L"gallery" + std::to_wstring(i), L"Gallery", L"",
+                      SettingsSwitch(x.on, [mine](bool on) {
+                          mine([on](TileGallery& y) { y.on = on; });
+                      }),
+                      [&](xc::StackPanel const& kids) {
+            kids.Children().Append(RowCard(
+                L"File or folder", L"A picture, or a folder of pictures.",
+                SettingsTextBox(x.path, L"Picture or folder path",
+                                [mine](std::wstring const& text) {
+                    std::wstring full = LocalPath(text);
+                    if (full.empty() && !Trim(text).empty()) {
+                        return std::wstring(
+                            L"Type the full path of a picture or a folder.");
+                    }
+                    mine([&](TileGallery& y) { y.path = full; });
+                    return std::wstring();
+                }, 0, false, {kPickPicture, kPickFolder}),
+                kRowChild | kRowBelow));
+            kids.Children().Append(RowCard(
+                L"Include subfolders",
+                L"Also reads a folder's subfolders, such as a camera roll's "
+                L"month folders.",
+                SettingsCheck(x.subfolders, [mine](bool on) {
+                    mine([on](TileGallery& y) { y.subfolders = on; });
+                }),
+                kRowChild));
+            kids.Children().Append(RowCard(
+                L"Sort order", L"Dates sort newest first.",
+                SettingsDropdown(orders, orderPlace(x.order), [mine](int v) {
+                    mine([v](TileGallery& y) {
+                        y.order = kGalleryOrderMenu[v];
+                    });
+                }),
+                kRowChild));
+            kids.Children().Append(removeRow(
+                L"Remove this gallery", [i](Tile& t) {
+                    if (i < t.galleries.size()) {
+                        t.galleries.erase(t.galleries.begin() + i);
+                    }
+                }));
+        }, status([i](Tile const& t) {
+            if (i >= t.galleries.size()) return std::wstring();
+            auto const& y = t.galleries[i];
+            if (BlankSource(y.path)) return std::wstring(L"Nothing chosen yet");
+            return PathTitle(y.path) + L", " +
+                   GalleryStatus(FindGallery(y.path, y.subfolders, y.order, t));
+        }));
+    }
+    addRow(L"Add a gallery",
+           L"Pictures from a picture or a folder, after the feeds and "
+           L"calendars.",
+           L"gallery", [](Tile& t) {
+        t.galleries.push_back({});
+        return t.galleries.size() - 1;
+    });
+
+    for (size_t i = 0; i < tile.notes.size(); i++) {
+        TileNote const& n = tile.notes[i];
+        // Edits notes source `i`, the one this group shows.
+        auto mine = [e, i](std::function<void(TileNote&)> f) {
+            PreviewTileEdit(e, [&](Tile& t) {
+                if (i < t.notes.size()) f(t.notes[i]);
+            });
+        };
+        SettingsGroup(rows, L"notes" + std::to_wstring(i), L"Notes", L"",
+                      SettingsSwitch(n.on, [mine](bool on) {
+                          mine([on](TileNote& y) { y.on = on; });
+                      }),
+                      [&](xc::StackPanel const& kids) {
+            kids.Children().Append(RowCard(
+                L"File or folder",
+                L"A Markdown file, or a folder whose " +
+                    std::to_wstring(kNotesMax) +
+                    L" most recently changed notes show, newest first.",
+                SettingsTextBox(n.path, L"Markdown file or folder path",
+                                [mine](std::wstring const& text) {
+                    std::wstring full = LocalPath(text);
+                    if (full.empty() && !Trim(text).empty()) {
+                        return std::wstring(
+                            L"Type the full path of a Markdown file or a "
+                            L"folder.");
+                    }
+                    mine([&](TileNote& y) { y.path = full; });
+                    return std::wstring();
+                }, 0, false, {kPickNote, kPickNoteFolder}),
+                kRowChild | kRowBelow));
+            kids.Children().Append(RowCard(
+                L"Include subfolders",
+                L"Also reads a folder's subfolders, leaving out dot folders "
+                L"such as .obsidian.",
+                SettingsCheck(n.subfolders, [mine](bool on) {
+                    mine([on](TileNote& y) { y.subfolders = on; });
+                }),
+                kRowChild));
+            kids.Children().Append(removeRow(
+                L"Remove these notes", [i](Tile& t) {
+                    if (i < t.notes.size()) {
+                        t.notes.erase(t.notes.begin() + i);
+                    }
+                }));
+        }, status([i](Tile const& t) {
+            if (i >= t.notes.size()) return std::wstring();
+            auto const& y = t.notes[i];
+            if (BlankSource(y.path)) return std::wstring(L"Nothing chosen yet");
+            return PathTitle(y.path) + L", " + NotesStatus(y);
+        }));
+    }
+    addRow(L"Add notes",
+           L"Notes from a Markdown file or folder, after the feeds.",
+           L"notes", [](Tile& t) {
+        t.notes.push_back({});
+        return t.notes.size() - 1;
+    });
+
+    // Adds a group per feed, or with `calendar` per calendar, then its Add
+    // row.
+    auto addFeeds = [&](bool calendar) {
+        for (size_t i = 0; i < tile.feeds.size(); i++) {
+            TileFeed const& f = tile.feeds[i];
+            if (IsCalendar(f.url) != calendar) continue;
+            // Edits feed `i`, the one this group shows.
+            auto mine = [e, i](std::function<void(TileFeed&)> fn) {
+                PreviewTileEdit(e, [&](Tile& t) {
+                    if (i < t.feeds.size()) fn(t.feeds[i]);
+                });
+            };
+            SettingsGroup(rows, L"feed" + std::to_wstring(i),
+                          calendar ? L"Calendar" : L"RSS feed", L"",
+                          SettingsSwitch(f.on, [mine](bool on) {
+                              mine([on](TileFeed& y) { y.on = on; });
+                          }),
+                          [&](xc::StackPanel const& kids) {
+                kids.Children().Append(RowCard(
+                    calendar ? L"Calendar" : L"Feed",
+                    calendar ? L"An ICS calendar's https:// or webcal:// "
+                               L"address. Only its host is ever logged."
+                             : L"An RSS or Atom feed's address.",
+                    SettingsTextBox(
+                        calendar ? f.url.substr(4) : f.url,
+                        calendar ? L"https:// or webcal:// calendar URL"
+                                 : L"RSS or Atom feed URL",
+                        [mine, calendar](std::wstring const& text) {
+                            std::wstring url = calendar ? CalendarUrl(text)
+                                                        : FeedUrl(text);
+                            if (Trim(text).empty()) {
+                                url = calendar ? L"ics:" : L"";
+                            } else if (url.empty()) {
+                                return std::wstring(
+                                    calendar ? L"Type the https:// or "
+                                               L"webcal:// address of an ICS "
+                                               L"calendar."
+                                             : L"Type the address of an RSS "
+                                               L"or Atom feed.");
+                            }
+                            mine([&](TileFeed& y) { y.url = url; });
+                            return std::wstring();
+                        }),
+                    kRowChild | kRowBelow));
+                kids.Children().Append(removeRow(
+                    calendar ? L"Remove this calendar" : L"Remove this feed",
+                    [i](Tile& t) {
+                        if (i < t.feeds.size()) {
+                            t.feeds.erase(t.feeds.begin() + i);
+                        }
+                    }));
+            }, status([i](Tile const& t) {
+                if (i >= t.feeds.size()) return std::wstring();
+                auto const& y = t.feeds[i];
+                if (BlankSource(y.url)) return std::wstring(L"No address yet");
+                return FeedTitle(y.url) + L", " + FeedStatus(y.url);
+            }));
+        }
+        addRow(calendar ? L"Add a calendar" : L"Add an RSS feed",
+               calendar ? L"Upcoming events from an ICS calendar."
+                        : L"Headlines from an RSS or Atom feed.",
+               L"feed", [calendar](Tile& t) {
+            t.feeds.push_back({calendar ? L"ics:" : L"", true});
+            return t.feeds.size() - 1;
+        });
+    };
+    addFeeds(false);
+    addFeeds(true);
+}
+
+
+// CUSTOMIZE TILE SHOWER
+// Shows the Customize Tile dialog for the tile at `gi`, `ti` with `id`, its
+// preview beside the rows (FillTileRows), each change previewed at once; OK
+// saves the tile without sources left blank or repeated, and Cancel puts its
+// group back as it was.
+void ShowCustomizeTile(int gi, int ti, std::wstring const& id) {
+    if (!TileAt(gi, ti, id)) {
+        return;
+    }
+    auto e = std::make_shared<TileEdit>();
+    e->gi = gi;
+    e->ti = ti;
+    e->id = id;
+    e->before = g_layout.groups[gi].tiles;
+    auto page = std::make_shared<SettingsPage>();
+    page->fill = [e](xc::StackPanel const& rows) { FillTileRows(e, rows); };
+    page->preview = [e] { return BuildTilePreview(*e); };
+    // Both redraw even when nothing changed, which takes the preview's live
+    // faces off the flip timer.
+    page->ok = [e] {
+        e->done = true;
+        Tile* t = FindEditedTile(*e);
+        if (!t || !e->changed) {
+            RedrawTiles();
+            return;
+        }
+        DropBlankSources(*t);
+        DropRepeatFeeds(*t);
+        DropRepeatNotes(*t);
+        DropRepeatGalleries(*t);
+        Commit();
+    };
+    page->cancel = [e] {
+        e->done = true;
+        if (!e->changed) {
+            RedrawTiles();
+            return;
+        }
+        if (FindEditedTile(*e)) {
+            g_layout.groups[e->gi].tiles = e->before;
+        }
+        // Saved too, in case anything saved the previewed tile meanwhile.
+        Commit();
+    };
+    ShowSettings(L"Customize tile", page);
 }
 
 
@@ -17784,7 +18772,7 @@ void PinResize(ResizeState& st) {
 // THE RESIZER
 // Resizes Start for the pointer at `pos` in window DIPs: the height freely,
 // the width to the nearest whole group column count that fits, committed as
-// the tile area menu's column items do.
+// Customize Start's Group columns is.
 void ResizeTo(wf::Point pos) {
     auto const& grip = g_grips[g_resize.grip];
     // As the resize began, since placement keeps the still sides there.
@@ -18934,7 +19922,7 @@ void Remove() {
         g_dialogSpec = nullptr;
     }
     ForgetDialogCard();
-    g_previewTimer = nullptr;
+    g_settingsTimer = nullptr;
     g_dialog = nullptr;
     try {
         if (g_uiSettings) g_uiSettings.ColorValuesChanged(g_colorToken);
