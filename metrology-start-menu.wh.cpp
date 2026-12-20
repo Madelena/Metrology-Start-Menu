@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.7
+// @version         0.10.8
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -6570,27 +6570,50 @@ xc::Button BuildAccountButton(xc::MenuFlyout const& menu) {
 int g_railMenusOpen = 0;
 
 
+// Time after a rail menu opens in which a close is refused, as the click
+// that opened it also re-activates Start, which light-dismisses it.
+constexpr ULONGLONG kRailMenuGrace = 500;
+
+
 // RAIL MENU TRACKER
 // Tracks a rail menu's opening and closing in g_railMenusOpen, and logs both,
-// so a menu closed early shows in the log; `once` stops after one closing.
+// refusing a close within kRailMenuGrace; `once` stops after one closing.
 void TrackRailMenu(xc::Primitives::FlyoutBase const& menu, wchar_t const* name,
                    bool once) {
+    auto opening = std::make_shared<ULONGLONG>(0);
     auto opened = std::make_shared<ULONGLONG>(0);
-    auto closedToken = std::make_shared<winrt::event_token>();
-    auto openedToken = menu.Opened([opened, name](auto&&, auto&&) {
+    auto tokens = std::make_shared<std::array<winrt::event_token, 4>>();
+    (*tokens)[0] = menu.Opening([opening](auto&&, auto&&) {
+        *opening = GetTickCount64();
+    });
+    (*tokens)[1] = menu.Opened([opened, name](auto&&, auto&&) {
         *opened = GetTickCount64();
         g_railMenusOpen++;
         Log(L"[rail] %s menu opened", name);
     });
-    *closedToken = menu.Closed([opened, name, once, closedToken, openedToken](
+    (*tokens)[2] = menu.Closing(
+        [opening, name](auto&&,
+                        xc::Primitives::FlyoutBaseClosingEventArgs const& e) {
+            ULONGLONG age = GetTickCount64() - *opening;
+            if (*opening && age < kRailMenuGrace && !g_unloading &&
+                IsStartShown()) {
+                e.Cancel(true);
+                Log(L"[rail] %s menu kept open, asked to close after %llums",
+                    name, age);
+            }
+        });
+    (*tokens)[3] = menu.Closed([opened, opening, name, once, tokens](
                                    wf::IInspectable const& sender, auto&&) {
         g_railMenusOpen = std::max(0, g_railMenusOpen - 1);
         Log(L"[rail] %s menu closed after %llums", name,
             *opened ? GetTickCount64() - *opened : 0ULL);
+        *opening = 0;
         if (once) {
             auto flyout = sender.as<xc::Primitives::FlyoutBase>();
-            flyout.Opened(openedToken);
-            flyout.Closed(*closedToken);
+            flyout.Opening((*tokens)[0]);
+            flyout.Opened((*tokens)[1]);
+            flyout.Closing((*tokens)[2]);
+            flyout.Closed((*tokens)[3]);
         }
     });
 }
