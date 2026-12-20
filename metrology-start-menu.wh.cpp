@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.11
+// @version         0.12.12
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -11349,7 +11349,11 @@ UIElement BuildGroup(int gi) {
     name.Background(Brush(0, 0, 0, 0));
     name.BorderThickness(ThicknessHelper::FromUniformLength(0));
     name.FontSize(12);
-    name.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+    // Only as tall as its text, which TextBox's 32px minimum held to the top
+    // of the header, so it centers on the drag handle.
+    name.MinHeight(0);
+    name.VerticalAlignment(VerticalAlignment::Center);
+    name.VerticalContentAlignment(VerticalAlignment::Center);
     // A tab stop only once clicked, as Start focuses its first tab stop
     // whenever a click re-activates it, which showed the name as a box.
     name.IsTabStop(false);
