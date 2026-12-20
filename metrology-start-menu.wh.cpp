@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.15.0
+// @version         0.15.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -389,6 +389,13 @@ enum IconSize { kIconDefault, kIconLarge, kIconFit };
 constexpr wchar_t const* kIconSizeKeys[] = {L"default", L"large", L"fit"};
 constexpr wchar_t const* kIconSizeNames[] = {L"Default", L"Large", L"Fit tile"};
 
+// Values of Tile::iconFace, indexing the names layout.json and the Customize
+// Tile dialog's Show icon between content dropdown use for them.
+enum IconFace { kIconFaceAuto, kIconFaceAlways, kIconFaceNever };
+constexpr wchar_t const* kIconFaceKeys[] = {L"auto", L"always", L"never"};
+constexpr wchar_t const* kIconFaceNames[] = {L"Automatic", L"Always",
+                                             L"Never"};
+
 // Recent files faces a tile shows by default (Tile::recentCount), and the
 // most it can ask for, which is also how many the jump thread reads.
 constexpr int kRecentDefault = 5;
@@ -414,6 +421,7 @@ struct Tile {
     // The name on its faces (Show name); DefaultShowName gives its default.
     bool showName = true;
     int iconSize = kIconDefault;  // an IconSize
+    int iconFace = kIconFaceAuto;  // an IconFace, for its static face's flips
     bool steamArt = true;   // a Steam tile's game art (Show game art)
     bool steamLogo = true;  // its game logo, else icon and name (Show game logo)
     int recentCount = kRecentDefault;  // Recent files faces, 1 to kRecentMax
@@ -1271,6 +1279,10 @@ void SaveLayout() {
                 jt.SetNamedValue(L"iconSize", wj::JsonValue::CreateStringValue(
                                                   kIconSizeKeys[t.iconSize]));
             }
+            if (t.iconFace != kIconFaceAuto) {
+                jt.SetNamedValue(L"iconFace", wj::JsonValue::CreateStringValue(
+                                                  kIconFaceKeys[t.iconFace]));
+            }
             if (t.recentCount != kRecentDefault) {
                 jt.SetNamedValue(L"recentFiles",
                                  wj::JsonValue::CreateNumberValue(
@@ -1543,6 +1555,10 @@ bool LoadLayout() {
             std::wstring iconSize(jt.GetNamedString(L"iconSize", L""));
             for (int i = 0; i < (int)std::size(kIconSizeKeys); i++) {
                 if (iconSize == kIconSizeKeys[i]) t.iconSize = i;
+            }
+            std::wstring iconFace(jt.GetNamedString(L"iconFace", L""));
+            for (int i = 0; i < (int)std::size(kIconFaceKeys); i++) {
+                if (iconFace == kIconFaceKeys[i]) t.iconFace = i;
             }
             t.recentCount = std::clamp(
                 (int)jt.GetNamedNumber(L"recentFiles", kRecentDefault), 1,
@@ -12749,8 +12765,8 @@ FrameworkElement CalendarFace(
 // feed's headlines, a Steam game's news or a gallery tile's pictures first,
 // its calendars' events on one face, notes, its Play stats, then the static
 // face after any toast, recent file, added feed, calendar, note or Steam
-// face; empty means the tile stays static, as a Small Steam tile always
-// does.
+// face, or as the tile's iconFace forces; empty means the tile stays static,
+// as a Small Steam tile always does.
 std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrome,
                                              FrameworkElement const& iconFace,
                                              std::vector<std::wstring>& links,
@@ -12955,6 +12971,9 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     }
     // A Steam game's art is its own content, so it flips with the rest.
     withIcon |= steamApp && !faces.empty();
+    if (tile.iconFace != kIconFaceAuto) {
+        withIcon = tile.iconFace == kIconFaceAlways && !faces.empty();
+    }
     if (withIcon) {
         faces.push_back(iconFace);
     }
@@ -16398,16 +16417,49 @@ xc::TextBlock SettingsHeading(std::wstring const& text, bool first = false) {
 
 
 // SWITCH MAKER
-// Makes a settings switch, on when `on`, that hands each flip to `set`.
-xc::ToggleSwitch SettingsSwitch(bool on, std::function<void(bool)> set) {
+// Makes a settings switch, on when `on`, that hands each flip to `set`,
+// worded On or Off left of the knob, whose right edge is the switch's.
+xc::StackPanel SettingsSwitch(bool on, std::function<void(bool)> set) {
+    xc::StackPanel pair;
+    pair.Orientation(xc::Orientation::Horizontal);
+    xc::TextBlock state;
+    state.Text(on ? L"On" : L"Off");
+    state.VerticalAlignment(VerticalAlignment::Center);
+    state.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
+    pair.Children().Append(state);
     xc::ToggleSwitch toggle;
     toggle.IsOn(on);
-    toggle.OnContent(winrt::box_value(L"On"));
-    toggle.OffContent(winrt::box_value(L"Off"));
-    toggle.Toggled([set](wf::IInspectable const& sender, auto&&) {
-        set(sender.as<xc::ToggleSwitch>().IsOn());
+    // Its own wording sits right of the knob, behind a least width.
+    toggle.MinWidth(0);
+    toggle.OnContent(nullptr);
+    toggle.OffContent(nullptr);
+    toggle.Toggled([set, state](wf::IInspectable const& sender, auto&&) {
+        bool now = sender.as<xc::ToggleSwitch>().IsOn();
+        state.Text(now ? L"On" : L"Off");
+        set(now);
     });
-    return toggle;
+    // Its template still leaves room right of the knob, trimmed off here.
+    toggle.SizeChanged([](wf::IInspectable const& sender, auto&&) {
+        auto self = sender.as<xc::ToggleSwitch>();
+        std::vector<DependencyObject> queue{self};
+        for (size_t i = 0; i < queue.size(); i++) {
+            auto knob = queue[i].try_as<FrameworkElement>();
+            if (knob && knob.Name() == L"OuterBorder") {
+                auto at = knob.TransformToVisual(self).TransformPoint({0, 0});
+                double gap = self.ActualWidth() - at.X - knob.ActualWidth();
+                if (gap > 0) {
+                    self.Margin(ThicknessHelper::FromLengths(0, 0, -gap, 0));
+                }
+                return;
+            }
+            int n = xm::VisualTreeHelper::GetChildrenCount(queue[i]);
+            for (int c = 0; c < n; c++) {
+                queue.push_back(xm::VisualTreeHelper::GetChild(queue[i], c));
+            }
+        }
+    });
+    pair.Children().Append(toggle);
+    return pair;
 }
 
 
@@ -16687,14 +16739,17 @@ xc::Border BuildSettingsCard(DialogSpec const& spec) {
     g_settingsRows = rows;
     g_settingsScroll = scroll;
     if (page.preview) {
+        xc::StackPanel pane;
+        pane.Children().Append(SettingsHeading(L"Preview", true));
         xc::Viewbox preview;
         // Shrunk to fit, never grown, so a Large tile fits as Start draws it.
         preview.StretchDirection(xc::StretchDirection::DownOnly);
         preview.VerticalAlignment(VerticalAlignment::Top);
+        pane.Children().Append(preview);
         auto size = GridLengthHelper::Auto();
         if (beside) {
             preview.Width(kPreviewSide);
-            preview.Margin(ThicknessHelper::FromLengths(0, 0, 16, 0));
+            pane.Margin(ThicknessHelper::FromLengths(0, 0, 16, 0));
             xc::ColumnDefinition previewCol;
             previewCol.Width(size);
             body.ColumnDefinitions().Append(previewCol);
@@ -16702,7 +16757,7 @@ xc::Border BuildSettingsCard(DialogSpec const& spec) {
             xc::Grid::SetColumn(scroll, 1);
         } else {
             preview.Height(kPreviewTop);
-            preview.Margin(ThicknessHelper::FromLengths(0, 0, 0, 12));
+            pane.Margin(ThicknessHelper::FromLengths(0, 0, 0, 12));
             xc::RowDefinition previewRow;
             previewRow.Height(size);
             body.RowDefinitions().Append(previewRow);
@@ -16710,7 +16765,7 @@ xc::Border BuildSettingsCard(DialogSpec const& spec) {
             xc::Grid::SetRow(scroll, 1);
         }
         g_settingsPreview = preview;
-        body.Children().Append(preview);
+        body.Children().Append(pane);
         preview.Child(page.preview());
     }
     body.Children().Append(scroll);
@@ -18093,6 +18148,14 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
     if (!tile.live) {
         return;
     }
+    rows.Children().Append(RowCard(
+        L"Show icon between content",
+        L"Whether the tile flips back to its icon and name. Automatic does "
+        L"after content that is not the app's own.",
+        SettingsDropdown(NameList(kIconFaceNames), tile.iconFace,
+                         [edit](int v) {
+            edit([v](Tile& t) { t.iconFace = v; });
+        })));
     int sources = TileSources(tile);
     // Makes a switch for source `bit` from the sources the tile shows now,
     // which fixes a default tile's choice from then on.
@@ -18264,7 +18327,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                 }),
                 kRowChild));
             kids.Children().Append(removeRow(
-                L"Remove this gallery", [i](Tile& t) {
+                L"Remove this gallery source", [i](Tile& t) {
                     if (i < t.galleries.size()) {
                         t.galleries.erase(t.galleries.begin() + i);
                     }
@@ -18324,7 +18387,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                 }),
                 kRowChild));
             kids.Children().Append(removeRow(
-                L"Remove these notes", [i](Tile& t) {
+                L"Remove this note source", [i](Tile& t) {
                     if (i < t.notes.size()) {
                         t.notes.erase(t.notes.begin() + i);
                     }
@@ -18388,7 +18451,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                         }),
                     kRowChild | kRowBelow));
                 kids.Children().Append(removeRow(
-                    calendar ? L"Remove this calendar" : L"Remove this feed",
+                    calendar ? L"Remove this calendar source"
+                             : L"Remove this RSS source",
                     [i](Tile& t) {
                         if (i < t.feeds.size()) {
                             t.feeds.erase(t.feeds.begin() + i);
