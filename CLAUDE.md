@@ -31,7 +31,9 @@ Tail mod log.
   until `install.ps1` changes too. Keep it that way: it is what stops a deploy
   from injecting into elevated processes.
 - Installing restarts Windhawk, which restarts Start. The mod re-injects every
-  2s, so Start shows the mod within a few seconds.
+  2s, so Start shows the mod within a few seconds. Windhawk does not inject
+  into a running SearchHost, so end `SearchHost.exe` after a deploy; Windows
+  restarts it.
 - Verify after a deploy:
   - `(Get-ItemProperty HKLM:\SOFTWARE\Windhawk\Engine\Mods\metrology-start-menu).Version`
   - `(Get-Process StartMenuExperienceHost).Modules | ? ModuleName -like 'metrology*'`
