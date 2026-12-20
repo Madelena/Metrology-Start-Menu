@@ -83,12 +83,6 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
   #! $min: 1
   #! $max: 20
-- recentFileNames: "off"
-  $name: File names on Recent files tiles
-  $description: Shows each file's name over its thumbnail on a live tile's Recent files faces. Default is Off.
-  $options:
-    - "off": "Off"
-    - "on": "On"
 - mediumTilesAcross: "3"
   $name: Tiles per group
   $description: How many Medium tiles fit across a group. Changing it keeps every tile, flowing them in reading order into the wider or narrower groups. Default is 3 Medium tiles.
@@ -419,9 +413,8 @@ struct Tile {
     bool steamArt = true;   // a Steam tile's game art (Show game art)
     bool steamLogo = true;  // its game logo, else icon and name (Show game logo)
     int recentCount = kRecentDefault;  // Recent files faces, 1 to kRecentMax
-    // File names over them (Show overlay): 0 or 1, or -1 to follow the
-    // recentFileNames setting (RecentNames).
-    int recentNames = -1;
+    bool recentShade = true;   // the shade over them (Show overlay)
+    bool recentNames = false;  // file names over them (Show file name)
     // Unix seconds since its app went missing, 0 while installed; see
     // ReconcileMissingTiles.
     int64_t missingSince = 0;
@@ -479,7 +472,6 @@ struct Settings {
     std::atomic<int> flipSec;
     std::atomic<int> tileAnimation;  // a TileAnimation
     std::atomic<int> toasts;
-    std::atomic<bool> recentNames;
     std::atomic<int> theme;
     std::atomic<int> tileStyle;
     std::atomic<int> background;
@@ -761,7 +753,10 @@ xc::Viewbox g_settingsPreview{nullptr};
 xc::Button g_dialogPrimary{nullptr};
 std::vector<std::pair<xc::TextBlock, std::function<std::wstring()>>>
     g_settingsStatuses;
-std::vector<std::function<void()>> g_settingsFlush;
+std::vector<std::function<xc::TextBox()>> g_settingsFlush;
+// Each settings group's child rows and what opens them (RevealSettingsBox).
+std::vector<std::pair<winrt::weak_ref<xc::StackPanel>, std::function<void()>>>
+    g_settingsGroups;
 // Waits for typing to pause before a live text box commits (FlushSettings).
 DispatcherTimer g_settingsTimer{nullptr};
 // A dropdown's open list, drawn over the dialog (ShowDropList), and the
@@ -800,7 +795,7 @@ void PadTileArea();
 void ShowDialog(std::shared_ptr<DialogSpec> const& spec);
 xc::Border BuildSettingsCard(DialogSpec const& spec);
 void RefreshSettingsPage();
-void FlushSettings();
+xc::TextBox FlushSettings();
 void CloseDropList(bool refocus);
 void ShowCustomizeStart();
 void ShowCustomizeTile(int gi, int ti, std::wstring const& id);
@@ -1244,10 +1239,13 @@ void SaveLayout() {
                                  wj::JsonValue::CreateNumberValue(
                                      t.recentCount));
             }
-            if (t.recentNames >= 0) {
+            if (!t.recentShade) {
+                jt.SetNamedValue(L"recentShade",
+                                 wj::JsonValue::CreateBooleanValue(false));
+            }
+            if (t.recentNames) {
                 jt.SetNamedValue(L"recentNames",
-                                 wj::JsonValue::CreateBooleanValue(
-                                     t.recentNames != 0));
+                                 wj::JsonValue::CreateBooleanValue(true));
             }
             if (t.missingSince) {
                 jt.SetNamedValue(L"missingSince", wj::JsonValue::CreateNumberValue(
@@ -1490,9 +1488,8 @@ bool LoadLayout() {
             t.recentCount = std::clamp(
                 (int)jt.GetNamedNumber(L"recentFiles", kRecentDefault), 1,
                 kRecentMax);
-            if (jt.HasKey(L"recentNames")) {
-                t.recentNames = jt.GetNamedBoolean(L"recentNames", false);
-            }
+            t.recentShade = jt.GetNamedBoolean(L"recentShade", true);
+            t.recentNames = jt.GetNamedBoolean(L"recentNames", false);
             for (auto const& fv : jt.GetNamedArray(L"feeds", wj::JsonArray())) {
                 auto jf = fv.GetObject();
                 std::wstring url(jf.GetNamedString(L"url", L""));
@@ -11551,8 +11548,6 @@ NowPlayingMap g_nowPlaying;
 // The recentToasts setting the tiles last rendered with, so ApplySettings can
 // tell when a change needs a redraw.
 int g_toastsRendered = 0;
-// The recentFileNames setting the tiles last rendered with, likewise.
-bool g_recentNamesRendered = false;
 // The steamNewsDays setting the tiles last rendered with, likewise.
 int g_newsDaysRendered = 0;
 // The liveTileAnimation setting the tiles last rendered with, likewise.
@@ -12262,21 +12257,13 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 }
 
 
-// RECENT NAMES CHECKER
-// Checks whether a tile's Recent files faces show file names: its own Show
-// overlay choice, else the recentFileNames setting.
-bool RecentNames(Tile const& tile) {
-    return tile.recentNames < 0 ? g_settings.recentNames.load()
-                                : tile.recentNames != 0;
-}
-
-
 // RECENT FILE FACE MAKER
 // Makes a Recent files face as a feed tile draws a headline: the file's
-// thumbnail filling it under a 45% shade, black, or the accent in Metro, and
-// its name at the top when `named` (RecentNames).
+// thumbnail filling it, under a 45% shade, black, or the accent in Metro,
+// while `tile`'s Show overlay is on, and its name at the top while its Show
+// file name is.
 xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
-                        bool named) {
+                        Tile const& tile) {
     xc::Grid face;
     xc::Image img{nullptr};
     if (!thumb.image.bgra.empty()) {
@@ -12292,18 +12279,20 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
     if (img) {
         face.Children().Append(img);
     }
-    // FaceFrame's shade at the 45% a feed headline uses.
-    auto color = wui::ColorHelper::FromArgb(0, 0, 0, 0);
-    if (g_layout.tileStyle.value == kMetro) {
-        color = TileFill().as<xm::SolidColorBrush>().Color();
+    if (tile.recentShade) {
+        // FaceFrame's shade at the 45% a feed headline uses.
+        auto color = wui::ColorHelper::FromArgb(0, 0, 0, 0);
+        if (g_layout.tileStyle.value == kMetro) {
+            color = TileFill().as<xm::SolidColorBrush>().Color();
+        }
+        color.A = 45 * 255 / 100;
+        xc::Grid shade;
+        shade.Background(xm::SolidColorBrush(color));
+        face.Children().Append(shade);
     }
-    color.A = 45 * 255 / 100;
-    xc::Grid shade;
-    shade.Background(xm::SolidColorBrush(color));
-    face.Children().Append(shade);
     face.RequestedTheme(ElementTheme::Dark);
     AddBranding(face, chrome, true, true);
-    if (!named) {
+    if (!tile.recentNames) {
         return face;
     }
     auto stack = ContentStack(true);
@@ -12842,7 +12831,7 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         }
         thumbs.resize(std::min(thumbs.size(), (size_t)tile.recentCount));
         for (auto const& thumb : thumbs) {
-            faces.push_back(RecentFileFace(*thumb, chrome, RecentNames(tile)));
+            faces.push_back(RecentFileFace(*thumb, chrome, tile));
             withIcon = true;
         }
     }
@@ -14921,7 +14910,6 @@ void RenderTiles() {
     DetachTileCallbacks();
     g_chromes.clear();
     g_toastsRendered = g_settings.toasts;
-    g_recentNamesRendered = g_settings.recentNames;
     g_newsDaysRendered = g_settings.steamNewsDays;
     g_animationRendered = g_settings.tileAnimation;
     HWND wnd = FindStartWindow();
@@ -15174,6 +15162,7 @@ void ForgetDialogCard() {
     g_dialogPrimary = nullptr;
     g_settingsStatuses.clear();
     g_settingsFlush.clear();
+    g_settingsGroups.clear();
     g_dropLayer = nullptr;
     g_dropAnchor = nullptr;
     g_dialogBox = nullptr;
@@ -15958,11 +15947,17 @@ bool IsInside(DependencyObject el, DependencyObject const& root) {
 
 // SETTINGS FLUSHER
 // Flushes the open settings page's text boxes, each committing any text
-// typed since it last committed.
-void FlushSettings() {
+// typed since it last committed, and returns the first whose commit refused
+// its text, null when none did.
+xc::TextBox FlushSettings() {
     // Copied, in case a commit replaces the list.
     auto flush = g_settingsFlush;
-    for (auto const& f : flush) f();
+    xc::TextBox refused{nullptr};
+    for (auto const& f : flush) {
+        auto box = f();
+        if (box && !refused) refused = box;
+    }
+    return refused;
 }
 
 
@@ -16133,6 +16128,7 @@ void RefillSettings() {
     CloseDropList(false);
     g_settingsStatuses.clear();
     g_settingsFlush.clear();
+    g_settingsGroups.clear();
     g_dialogBrowse.clear();
     g_settingsRows.Children().Clear();
     spec->page->fill(g_settingsRows);
@@ -16287,6 +16283,7 @@ void SettingsGroup(xc::StackPanel const& rows, std::wstring const& key,
         }
     };
     chevron.Click([toggle](auto&&, auto&&) { toggle(); });
+    g_settingsGroups.emplace_back(winrt::make_weak(kids), toggle);
     header.Tapped([toggle, weakControl = winrt::make_weak(control),
                    weakChevron = winrt::make_weak(chevron)](
                       auto&&, xi::TappedRoutedEventArgs const& e) {
@@ -16445,18 +16442,21 @@ xc::StackPanel SettingsTextBox(
     error.Visibility(Visibility::Collapsed);
     if (width > 0) error.MaxWidth(width);
     auto last = std::make_shared<std::wstring>(text);
-    // Commits `now` unless it is what was last committed, showing any error.
+    // Commits `now` unless it is what was last committed, showing any error;
+    // false when `commit` refused it.
     auto run = [commit, last](std::wstring const& now,
                               xc::TextBlock const& err) {
-        if (now == *last) return;
+        if (now == *last) return true;
         std::wstring problem = commit(now);
         if (problem.empty()) *last = now;
         err.Text(problem);
         err.Visibility(problem.empty() ? Visibility::Collapsed
                                        : Visibility::Visible);
+        return problem.empty();
     };
-    g_settingsFlush.push_back([run, box, error] {
-        run(std::wstring(box.Text()), error);
+    g_settingsFlush.push_back([run, box, error]() -> xc::TextBox {
+        if (run(std::wstring(box.Text()), error)) return nullptr;
+        return box;
     });
     box.LostFocus([run, weak = winrt::make_weak(error)](
                       wf::IInspectable const& sender, auto&&) {
@@ -16504,15 +16504,40 @@ xc::StackPanel SettingsTextBox(
 }
 
 
+// SETTINGS BOX REVEALER
+// Reveals a settings text box, opening each group it sits in, and focuses it.
+void RevealSettingsBox(xc::TextBox const& box) {
+    for (DependencyObject el = box; el;) {
+        for (auto const& [weak, open] : g_settingsGroups) {
+            auto kids = weak.get();
+            if (kids && DependencyObject(kids) == el &&
+                kids.Visibility() == Visibility::Collapsed) {
+                open();
+            }
+        }
+        auto fe = el.try_as<FrameworkElement>();
+        el = fe ? fe.Parent() : nullptr;
+    }
+    // Once laid out, as a box in a group that was shut takes no focus.
+    RunLater([weak = winrt::make_weak(box)] {
+        if (auto b = weak.get()) b.Focus(FocusState::Programmatic);
+    });
+}
+
+
 // SETTINGS SUBMITTER
-// Submits the open settings page: commits typed text (FlushSettings),
-// closes the dialog and keeps every change (the page's `ok`).
+// Submits the open settings page: commits typed text (FlushSettings), then
+// closes the dialog and keeps every change (the page's `ok`), unless a text
+// box refused its text, which stays open and focused with its error.
 void SubmitSettings() {
     auto spec = g_dialogSpec;
     if (!spec || !spec->page || g_unloading) {
         return;
     }
-    FlushSettings();
+    if (auto refused = FlushSettings()) {
+        RevealSettingsBox(refused);
+        return;
+    }
     auto page = spec->page;
     CloseDialog(L"submitted");
     if (page->ok) {
@@ -17156,13 +17181,16 @@ void PreviewAppearance(int choice, int value) {
 // Shows the Customize Start dialog: Theme, Tile style, Background, Icon
 // style and Group columns, each previewed at once; OK saves them, each
 // holding until its Windhawk setting next changes (ReconcileAppearance,
-// ReconcileColumns), and Cancel puts them all back.
+// ReconcileColumns), and Cancel puts back each whose setting has not changed
+// since the dialog opened.
 void ShowCustomizeStart() {
-    std::vector<int> values;
+    // Each choice's value and last-seen setting on opening, then the columns'.
+    std::vector<Choice> before;
     for (auto const& spec : kChoices) {
-        values.push_back((g_layout.*spec.field).value);
+        before.push_back(g_layout.*spec.field);
     }
     int columns = g_layout.columns;
+    int columnsSetting = g_layout.columnsSetting;
     auto page = std::make_shared<SettingsPage>();
     page->fill = [](xc::StackPanel const& rows) {
         // Makes kChoices[`ci`]'s dropdown, which previews each pick.
@@ -17208,15 +17236,21 @@ void ShowCustomizeStart() {
     page->ok = [] {
         if (g_layoutLoaded) SaveLayout();
     };
-    page->cancel = [values, columns] {
+    page->cancel = [before, columns, columnsSetting] {
         bool appearance = false;
-        for (size_t ci = 0; ci < std::size(kChoices); ci++) {
+        for (int ci = 0; ci < (int)std::size(kChoices); ci++) {
             auto& c = g_layout.*kChoices[ci].field;
-            appearance |= c.value != values[ci];
-            c.value = values[ci];
+            // A setting changed meanwhile has won (ReconcileAppearance), and
+            // full screen has no row here to have previewed.
+            if (ci == kFullScreenChoice || c.seen != before[ci].seen) continue;
+            appearance |= c.value != before[ci].value;
+            c.value = before[ci].value;
         }
-        bool regroup = g_layout.columns != columns;
-        g_layout.columns = columns;
+        bool regroup = false;
+        if (g_layout.columnsSetting == columnsSetting) {
+            regroup = g_layout.columns != columns;
+            g_layout.columns = columns;
+        }
         if (appearance) {
             ApplyAppearance();
         } else if (regroup) {
@@ -17230,22 +17264,29 @@ void ShowCustomizeStart() {
 
 
 // The tile a Customize Tile dialog edits: where it was last found, its id,
-// which an edit can change, its group's tiles as they were on opening, and
-// whether anything changed and whether OK or Cancel has ended the edit.
+// which an edit can change, and whether it was found among missing tiles;
+// its place, its group's tiles and the grid's width as they were on opening;
+// and whether anything changed and whether OK or Cancel has ended the edit.
 struct TileEdit {
     int gi = 0;
     int ti = 0;
     std::wstring id;
+    bool hidden = false;
+    int beforeGi = 0;
+    int beforeTi = 0;
     std::vector<Tile> before;
+    int cells = 0;
     bool changed = false;
     bool done = false;
 };
 
 
 // EDITED TILE FINDER
-// Finds the tile `e` edits at its place or else by its id, updating both;
-// null once it is unpinned.
-Tile* FindEditedTile(TileEdit& e) {
+// Finds the tile `e` edits at its place or else by its id, updating both,
+// and with `hidden` also among missing tiles (ReconcileMissingTiles); null
+// once it is unpinned.
+Tile* FindEditedTile(TileEdit& e, bool hidden = false) {
+    e.hidden = false;
     if (Tile* t = TileAt(e.gi, e.ti, e.id)) {
         return t;
     }
@@ -17259,7 +17300,48 @@ Tile* FindEditedTile(TileEdit& e) {
             }
         }
     }
+    for (int gi = 0; hidden && gi < (int)g_layout.groups.size(); gi++) {
+        auto& missing = g_layout.groups[gi].missing;
+        for (int ti = 0; ti < (int)missing.size(); ti++) {
+            if (missing[ti].id == e.id) {
+                e.gi = gi;
+                e.ti = ti;
+                e.hidden = true;
+                return &missing[ti];
+            }
+        }
+    }
     return nullptr;
+}
+
+
+// EDITED TILE RESTORER
+// Restores the tile `e` edits, found at `t`, as it was on opening: its whole
+// group, tiles a resize pushed included, while the group holds the same
+// tiles on the same grid, else only the tile itself, at its cell now.
+void RestoreEditedTile(TileEdit const& e, Tile& t) {
+    auto& tiles = g_layout.groups[e.gi].tiles;
+    bool same = !e.hidden && e.gi == e.beforeGi && e.ti == e.beforeTi &&
+                g_grid.cells == e.cells && tiles.size() == e.before.size();
+    for (size_t i = 0; same && i < tiles.size(); i++) {
+        // The edited tile's own id is one an edit can change.
+        same = (int)i == e.ti || tiles[i].id == e.before[i].id;
+    }
+    if (same) {
+        tiles = e.before;
+        return;
+    }
+    int size = t.size;
+    int row = t.row;
+    int col = t.col;
+    int64_t missingSince = t.missingSince;
+    t = e.before[e.beforeTi];
+    t.row = row;
+    t.col = col;
+    t.missingSince = missingSince;
+    if (!e.hidden && t.size != size) {
+        ArrangeTiles(tiles, e.ti);
+    }
 }
 
 
@@ -17594,10 +17676,14 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                 }),
                 kRowChild));
             kids.Children().Append(RowCard(
-                L"Show overlay",
-                L"The file's name over each thumbnail, as the File names on "
-                L"Recent files tiles setting has it until changed here.",
-                SettingsCheck(RecentNames(tile), [edit](bool on) {
+                L"Show overlay", L"A shade over each thumbnail.",
+                SettingsCheck(tile.recentShade, [edit](bool on) {
+                    edit([on](Tile& t) { t.recentShade = on; });
+                }),
+                kRowChild));
+            kids.Children().Append(RowCard(
+                L"Show file name", L"The file's name over each thumbnail.",
+                SettingsCheck(tile.recentNames, [edit](bool on) {
                     edit([on](Tile& t) { t.recentNames = on; });
                 }),
                 kRowChild));
@@ -17864,8 +17950,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
 // CUSTOMIZE TILE SHOWER
 // Shows the Customize Tile dialog for the tile at `gi`, `ti` with `id`, its
 // preview beside the rows (FillTileRows), each change previewed at once; OK
-// saves the tile without sources left blank or repeated, and Cancel puts its
-// group back as it was.
+// saves the tile without sources left blank or repeated, and Cancel puts it
+// back as it was (RestoreEditedTile).
 void ShowCustomizeTile(int gi, int ti, std::wstring const& id) {
     if (!TileAt(gi, ti, id)) {
         return;
@@ -17874,7 +17960,10 @@ void ShowCustomizeTile(int gi, int ti, std::wstring const& id) {
     e->gi = gi;
     e->ti = ti;
     e->id = id;
+    e->beforeGi = gi;
+    e->beforeTi = ti;
     e->before = g_layout.groups[gi].tiles;
+    e->cells = g_grid.cells;
     auto page = std::make_shared<SettingsPage>();
     page->fill = [e](xc::StackPanel const& rows) { FillTileRows(e, rows); };
     page->preview = [e] { return BuildTilePreview(*e); };
@@ -17882,7 +17971,7 @@ void ShowCustomizeTile(int gi, int ti, std::wstring const& id) {
     // faces off the flip timer.
     page->ok = [e] {
         e->done = true;
-        Tile* t = FindEditedTile(*e);
+        Tile* t = FindEditedTile(*e, true);
         if (!t || !e->changed) {
             RedrawTiles();
             return;
@@ -17899,8 +17988,8 @@ void ShowCustomizeTile(int gi, int ti, std::wstring const& id) {
             RedrawTiles();
             return;
         }
-        if (FindEditedTile(*e)) {
-            g_layout.groups[e->gi].tiles = e->before;
+        if (Tile* t = FindEditedTile(*e, true)) {
+            RestoreEditedTile(*e, *t);
         }
         // Saved too, in case anything saved the previewed tile meanwhile.
         Commit();
@@ -20089,9 +20178,6 @@ void LoadSettings() {
     g_settings.groupGap = number(L"groupGap", 24, 8, 96);
     g_settings.fullScreenScale = number(L"fullScreenTileScale", 125, 100, 200);
     g_settings.fullAppColumns = number(L"fullScreenAppColumns", 3, 1, 6);
-    PCWSTR recentNames = Wh_GetStringSetting(L"recentFileNames");
-    g_settings.recentNames = wcscmp(recentNames, L"on") == 0;
-    Wh_FreeStringSetting(recentNames);
     // A missing or unknown value reads as its first, default, name.
     for (auto const& spec : kChoices) {
         PCWSTR value = Wh_GetStringSetting(spec.key);
@@ -20164,7 +20250,6 @@ void ApplySettings() {
     if (look) {
         ApplyAppearance();
     } else if (columns || g_settings.toasts != g_toastsRendered ||
-               g_settings.recentNames != g_recentNamesRendered ||
                g_settings.steamNewsDays != g_newsDaysRendered ||
                g_settings.tileAnimation != g_animationRendered ||
                GridFromSettings() != g_grid) {
