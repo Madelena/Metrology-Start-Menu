@@ -347,10 +347,23 @@ constexpr int kSourceMedia = 16;  // its player's track (Now playing)
 constexpr int kSourceRecent = 32; // thumbnails of its recent files (Jump List)
 constexpr int kSourceStats = 64;  // a Steam game's Play stats
 
+// The most lines a feed face's headline takes over a description, a Large
+// face's room for it (BuildLiveFaces).
+constexpr int kHeadlineLinesMax = 6;
+
+// How a feed's headline faces look, its options in Customize tile.
+struct FeedLook {
+    bool picture = true;       // the item's picture as the background
+    bool description = false;  // its description under the headline
+    int headlineLines = 0;     // the headline's cap over it, 0 for Auto
+    bool operator==(FeedLook const&) const = default;
+};
+
 // A feed added to a tile, shown on it while `on`.
 struct TileFeed {
     std::wstring url;
     bool on = true;
+    FeedLook look;
 };
 
 // A Markdown file or folder of notes added to a tile, shown on it while `on`.
@@ -427,6 +440,7 @@ struct Tile {
     int recentCount = kRecentDefault;  // Recent files faces, 1 to kRecentMax
     bool recentShade = true;   // the shade over them (Show overlay)
     bool recentNames = false;  // file names over them (Show file name)
+    FeedLook feedLook;  // an RSS tile's own feed's
     // Unix seconds since its app went missing, 0 while installed; see
     // ReconcileMissingTiles.
     int64_t missingSince = 0;
@@ -1023,6 +1037,38 @@ bool DefaultShowName(Tile const& t) {
 }
 
 
+// FEED LOOK WRITER
+// Writes into `j` the options of `look` that differ from their defaults.
+void WriteFeedLook(wj::JsonObject const& j, FeedLook const& look) {
+    FeedLook const plain;
+    if (look.picture != plain.picture) {
+        j.SetNamedValue(L"showPicture",
+                        wj::JsonValue::CreateBooleanValue(look.picture));
+    }
+    if (look.description != plain.description) {
+        j.SetNamedValue(L"showDescription",
+                        wj::JsonValue::CreateBooleanValue(look.description));
+    }
+    if (look.headlineLines != plain.headlineLines) {
+        j.SetNamedValue(L"headlineLines",
+                        wj::JsonValue::CreateNumberValue(look.headlineLines));
+    }
+}
+
+
+// FEED LOOK READER
+// Reads a FeedLook from `j`, giving each missing option its default.
+FeedLook ReadFeedLook(wj::JsonObject const& j) {
+    FeedLook look;
+    look.picture = j.GetNamedBoolean(L"showPicture", look.picture);
+    look.description = j.GetNamedBoolean(L"showDescription", look.description);
+    look.headlineLines = std::clamp(
+        (int)j.GetNamedNumber(L"headlineLines", look.headlineLines), 0,
+        kHeadlineLinesMax);
+    return look;
+}
+
+
 // NEW TILE MAKER
 // Makes a new tile for app or feed `id` at `size`, with its DefaultShowName.
 Tile NewTile(std::wstring const& id, int size = 1) {
@@ -1296,6 +1342,11 @@ void SaveLayout() {
                 jt.SetNamedValue(L"recentNames",
                                  wj::JsonValue::CreateBooleanValue(true));
             }
+            if (t.feedLook != FeedLook{}) {
+                wj::JsonObject jl;
+                WriteFeedLook(jl, t.feedLook);
+                jt.SetNamedValue(L"feedLook", jl);
+            }
             if (t.missingSince) {
                 jt.SetNamedValue(L"missingSince", wj::JsonValue::CreateNumberValue(
                                                       (double)t.missingSince));
@@ -1307,6 +1358,7 @@ void SaveLayout() {
                     wj::JsonObject jf;
                     jf.SetNamedValue(L"url", wj::JsonValue::CreateStringValue(f.url));
                     jf.SetNamedValue(L"on", wj::JsonValue::CreateBooleanValue(f.on));
+                    WriteFeedLook(jf, f.look);
                     jfeeds.Append(jf);
                 }
                 jt.SetNamedValue(L"feeds", jfeeds);
@@ -1565,11 +1617,14 @@ bool LoadLayout() {
                 kRecentMax);
             t.recentShade = jt.GetNamedBoolean(L"recentShade", true);
             t.recentNames = jt.GetNamedBoolean(L"recentNames", false);
+            t.feedLook = ReadFeedLook(
+                jt.GetNamedObject(L"feedLook", wj::JsonObject()));
             for (auto const& fv : jt.GetNamedArray(L"feeds", wj::JsonArray())) {
                 auto jf = fv.GetObject();
                 std::wstring url(jf.GetNamedString(L"url", L""));
                 if (!url.empty()) {
-                    t.feeds.push_back({url, jf.GetNamedBoolean(L"on", true)});
+                    t.feeds.push_back({url, jf.GetNamedBoolean(L"on", true),
+                                       ReadFeedLook(jf)});
                 }
             }
             for (auto const& nv : jt.GetNamedArray(L"notes", wj::JsonArray())) {
@@ -6027,8 +6082,13 @@ struct AppLive {
     std::vector<LiveToast> toasts;
 };
 
+// The most characters of a feed item's description kept, more than a Large
+// face shows.
+constexpr size_t kDescriptionMax = 600;
+
+// A feed's item as FetchFeed reads it, its description as plain text.
 struct FeedItem {
-    std::wstring title, link, image;
+    std::wstring title, link, image, description;
     int64_t published = 0;  // Unix seconds, 0 when the feed gave no date
 };
 
@@ -6518,6 +6578,162 @@ std::wstring ChildValue(wx::IXmlNode const& parent, wchar_t const* local,
 }
 
 
+// TAG STRIPPER
+// Strips the HTML tags from `html`, a space for any but an inline one, and
+// drops comments, scripts and styles whole.
+std::wstring StripTags(std::wstring const& html) {
+    static constexpr wchar_t const* kInline[] = {
+        L"a", L"abbr", L"b", L"cite", L"code", L"em", L"font", L"i",
+        L"mark", L"q", L"s", L"small", L"span", L"strong", L"sub", L"sup",
+        L"u"};
+    std::wstring lower = html;
+    for (auto& c : lower) c = towlower(c);
+    std::wstring out;
+    size_t n = html.size();
+    for (size_t i = 0; i < n;) {
+        wchar_t next = i + 1 < n ? html[i + 1] : 0;
+        bool tag = html[i] == L'<' && (iswalpha(next) || next == L'/' ||
+                                       next == L'!' || next == L'?');
+        size_t end = tag ? html.find(L'>', i) : std::wstring::npos;
+        // A "<" that opens no tag, such as "a <b" in text, stays.
+        if (end == std::wstring::npos) {
+            out += html[i++];
+            continue;
+        }
+        if (lower.compare(i, 4, L"<!--") == 0) {
+            size_t close = lower.find(L"-->", i + 4);
+            i = close == std::wstring::npos ? n : close + 3;
+            out += L' ';
+            continue;
+        }
+        size_t s = i + (next == L'/' ? 2 : 1);
+        size_t e = s;
+        while (e < end && iswalnum(lower[e])) e++;
+        std::wstring name = lower.substr(s, e - s);
+        i = end + 1;
+        if (next != L'/' && (name == L"script" || name == L"style")) {
+            size_t close = lower.find(L"</" + name, i);
+            if (close != std::wstring::npos) close = lower.find(L'>', close);
+            i = close == std::wstring::npos ? n : close + 1;
+        }
+        bool inlineTag =
+            std::any_of(std::begin(kInline), std::end(kInline),
+                        [&](wchar_t const* k) { return name == k; });
+        if (!inlineTag) out += L' ';
+    }
+    return out;
+}
+
+
+// ENTITY DECODER
+// Decodes the HTML entities in `text`, the common named ones and numeric
+// ones, leaving any it does not know as they are.
+std::wstring DecodeEntities(std::wstring const& text) {
+    static constexpr std::pair<wchar_t const*, wchar_t> kNamed[] = {
+        {L"amp", L'&'},          {L"lt", L'<'},           {L"gt", L'>'},
+        {L"quot", L'"'},         {L"apos", L'\''},       {L"nbsp", L' '},
+        {L"hellip", L'\u2026'},  {L"mdash", L'\u2014'},   {L"ndash", L'\u2013'},
+        {L"lsquo", L'\u2018'},   {L"rsquo", L'\u2019'},   {L"ldquo", L'\u201C'},
+        {L"rdquo", L'\u201D'},   {L"laquo", L'\u00AB'},   {L"raquo", L'\u00BB'},
+        {L"copy", L'\u00A9'},    {L"reg", L'\u00AE'},     {L"trade", L'\u2122'},
+        {L"middot", L'\u00B7'},  {L"bull", L'\u2022'}};
+    std::wstring out;
+    for (size_t i = 0; i < text.size(); i++) {
+        size_t semi = text[i] == L'&' ? text.find(L';', i + 1)
+                                      : std::wstring::npos;
+        // Entities are short, so a far ";" means a lone "&".
+        if (semi == std::wstring::npos || semi - i > 10) {
+            out += text[i];
+            continue;
+        }
+        std::wstring name = text.substr(i + 1, semi - i - 1);
+        unsigned long code = 0;
+        if (name.size() > 1 && name[0] == L'#') {
+            bool hex = name[1] == L'x' || name[1] == L'X';
+            std::wstring digits = name.substr(hex ? 2 : 1);
+            wchar_t* end = nullptr;
+            if (!digits.empty() && iswxdigit(digits[0])) {
+                code = wcstoul(digits.c_str(), &end, hex ? 16 : 10);
+            }
+            if (!end || *end || code > 0x10FFFF ||
+                (code >= 0xD800 && code <= 0xDFFF)) {
+                code = 0;
+            }
+        } else {
+            for (auto [key, c] : kNamed) {
+                if (name == key) code = c;
+            }
+        }
+        if (!code) {
+            out += text[i];
+            continue;
+        }
+        // A numeric no-break space collapses as a space does.
+        if (code == 0xA0) code = L' ';
+        if (code > 0xFFFF) {
+            code -= 0x10000;
+            out += (wchar_t)(0xD800 + (code >> 10));
+            out += (wchar_t)(0xDC00 + (code & 0x3FF));
+        } else {
+            out += (wchar_t)code;
+        }
+        i = semi;
+    }
+    return out;
+}
+
+
+// HTML TO TEXT CONVERTER
+// Converts a feed's HTML to plain text: tags stripped (StripTags), entities
+// decoded (DecodeEntities) and whitespace collapsed.
+std::wstring HtmlToText(std::wstring const& html) {
+    std::wstring text = DecodeEntities(StripTags(html));
+    // A double-escaped feed's tags show only once decoded.
+    std::wstring again = StripTags(text);
+    if (again != text) text = DecodeEntities(again);
+    std::wstring out;
+    for (wchar_t c : text) {
+        bool space = iswspace(c) || c == 0xA0;
+        if (!space) {
+            out += c;
+        } else if (!out.empty() && out.back() != L' ') {
+            out += L' ';
+        }
+    }
+    if (!out.empty() && out.back() == L' ') out.pop_back();
+    return out;
+}
+
+
+// FEED DESCRIPTION READER
+// Reads a feed item's description as plain text (HtmlToText), cut to
+// kDescriptionMax: RSS's description, else content:encoded, or Atom's
+// summary, else content.
+std::wstring FeedDescription(wx::IXmlNode const& item, bool atom) {
+    wchar_t const* names[] = {atom ? L"summary" : L"description",
+                              atom ? L"content" : L"encoded"};
+    std::wstring text;
+    for (auto local : names) {
+        // The first with text, as an empty media:content shares the name.
+        for (auto const& c : item.ChildNodes()) {
+            if (!text.empty()) break;
+            if (c.NodeType() != wx::NodeType::ElementNode) continue;
+            auto name = std::wstring(c.NodeName());
+            auto colon = name.find(L':');
+            if (colon != std::wstring::npos) name = name.substr(colon + 1);
+            if (name == local) text = HtmlToText(std::wstring(c.InnerText()));
+        }
+    }
+    if (text.size() > kDescriptionMax) {
+        size_t cut = kDescriptionMax;
+        // Not between the halves of a surrogate pair.
+        if (text[cut - 1] >= 0xD800 && text[cut - 1] <= 0xDBFF) cut--;
+        text.resize(cut);
+    }
+    return text;
+}
+
+
 // FEED DATE PARSER
 // Parses an RSS or Atom item's date to Unix seconds, 0 when unreadable; a
 // zone named by letters, such as EST, counts as UTC.
@@ -6593,8 +6809,9 @@ int64_t SteamNewsMaxAge() {
 
 
 // FEED FETCHER
-// Fetches and parses an RSS or Atom feed into its title and newest 5 items;
-// the returned feed has no items and no `parsed` time when either step fails.
+// Fetches and parses an RSS or Atom feed into its title and newest 5 items,
+// each with its description (FeedDescription); the returned feed has no
+// items and no `parsed` time when either step fails.
 Feed FetchFeed(std::wstring const& url) {
     Feed feed;
     feed.fetched = GetTickCount64();
@@ -6632,6 +6849,7 @@ Feed FetchFeed(std::wstring const& url) {
             std::wstring date = atom ? ChildValue(c, L"published") : ChildValue(c, L"pubDate");
             if (date.empty()) date = ChildValue(c, atom ? L"updated" : L"date");
             item.published = FeedDate(date);
+            item.description = FeedDescription(c, atom);
             feed.items.push_back(std::move(item));
             if (feed.items.size() >= 5) break;
         }
@@ -12299,6 +12517,56 @@ xc::StackPanel ContentStack(bool roomForBranding) {
 }
 
 
+// A feed face's description has lines this tall, this far below the headline.
+constexpr double kDescriptionLine = 16;
+constexpr double kDescriptionGap = 2;
+
+
+// DESCRIPTION BODY MAKER
+// Makes a feed face's text with a description, in ContentStack's margins:
+// `headline`, its lines already capped, over `description` in captionSubtle,
+// trimmed with an ellipsis to the whole lines left under it.
+xc::Grid DescriptionBody(xc::TextBlock const& headline,
+                         std::wstring const& description,
+                         bool roomForBranding) {
+    xc::Grid body;
+    double bottom = roomForBranding ? kBrandRoom : 6;
+    body.Margin(ThicknessHelper::FromLengths(8, 6, 8, bottom));
+    xc::RowDefinition top, rest;
+    top.Height(GridLengthHelper::Auto());
+    rest.Height(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
+    body.RowDefinitions().Append(top);
+    body.RowDefinitions().Append(rest);
+    body.Children().Append(headline);
+    xc::TextBlock text;
+    text.Text(description);
+    StyleText(text, L"captionSubtle");
+    text.TextWrapping(TextWrapping::WrapWholeWords);
+    text.TextTrimming(TextTrimming::CharacterEllipsis);
+    // A fixed line height, so the lines that fit can be counted.
+    text.LineStackingStrategy(LineStackingStrategy::BlockLineHeight);
+    text.LineHeight(kDescriptionLine);
+    text.Margin(ThicknessHelper::FromLengths(0, kDescriptionGap, 0, 0));
+    // Hidden until its room is known, so no cut-off line shows first.
+    text.Visibility(Visibility::Collapsed);
+    // Fills the star row, so its size is the room the headline leaves.
+    xc::Border room;
+    xc::Grid::SetRow(room, 1);
+    room.Child(text);
+    room.SizeChanged([weak = winrt::make_weak(text)](
+                         auto&&, SizeChangedEventArgs const& e) {
+        auto t = weak.get();
+        if (!t || g_unloading) return;
+        int lines = (int)((e.NewSize().Height - kDescriptionGap) /
+                          kDescriptionLine);
+        t.MaxLines(std::max(lines, 1));
+        t.Visibility(lines > 0 ? Visibility::Visible : Visibility::Collapsed);
+    });
+    body.Children().Append(room);
+    return body;
+}
+
+
 // NOW PLAYING FACE MAKER
 // Makes a tile's Now playing face: the album art darkened under the title,
 // the artist and, on Large, the album, or those alone without art; with
@@ -12762,7 +13030,8 @@ FrameworkElement CalendarFace(
 // switched on, filling toastFace (-1 for none), toastFaces and per-face links:
 // the track Now playing, tile notifications for its size (each after its peek
 // image), recent toasts (on Large, one face listing 3), recent files, each
-// feed's headlines, a Steam game's news or a gallery tile's pictures first,
+// feed's headlines as its FeedLook says (with the RSS tile's own feedLook
+// first), a Steam game's news or a gallery tile's pictures first,
 // its calendars' events on one face, notes, its Play stats, then the static
 // face after any toast, recent file, added feed, calendar, note or Steam
 // face, or as the tile's iconFace forces; empty means the tile stays static,
@@ -12785,22 +13054,36 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     bool withIcon = false;
 
     // Adds a face per headline of feed `url` at most `maxAge` seconds old,
-    // with its link at the same index.
-    auto addFeed = [&](std::wstring const& url, int64_t maxAge) {
+    // drawn as `look` says, with its link at the same index.
+    auto addFeed = [&](std::wstring const& url, int64_t maxAge,
+                       FeedLook const& look) {
         auto it = g_live.feeds.find(url);
         if (it == g_live.feeds.end()) return;
+        // A Small face has no room for the options, so it ignores them.
+        bool small = tile.size == 0;
+        // The lines a headline fits on the face, which caps every headline.
+        int room = tile.size == 3 ? kHeadlineLinesMax : 3;
         for (auto const& item : it->second.items) {
             if (!FeedItemFresh(item, maxAge)) continue;
-            auto face = FaceFrame(item.image, 45, chrome, true, true);
-            auto stack = ContentStack(branded);
+            bool picture = look.picture || small;
+            auto face = FaceFrame(picture ? item.image : std::wstring(), 45,
+                                  chrome, true, true);
             xc::TextBlock t;
             t.Text(item.title);
             StyleText(t, tile.size == 3 ? L"largeHeading" : L"base");
             t.TextWrapping(TextWrapping::WrapWholeWords);
             t.TextTrimming(TextTrimming::CharacterEllipsis);
-            t.MaxLines(tile.size == 3 ? 6 : tile.size == 0 ? 0 : 3);
-            stack.Children().Append(t);
-            face.Children().Append(stack);
+            if (!small && look.description && !item.description.empty()) {
+                int cap = look.headlineLines;
+                t.MaxLines(cap > 0 ? std::min(cap, room) : room);
+                face.Children().Append(
+                    DescriptionBody(t, item.description, branded));
+            } else {
+                t.MaxLines(small ? 0 : room);
+                auto stack = ContentStack(branded);
+                stack.Children().Append(t);
+                face.Children().Append(stack);
+            }
             links.resize(faces.size());
             faces.push_back(face);
             links.push_back(item.link);
@@ -12915,18 +13198,18 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
 
     if (sources & kSourceFeed) {
         if (steamApp) {
-            addFeed(SteamNewsUrl(steamApp), SteamNewsMaxAge());
+            addFeed(SteamNewsUrl(steamApp), SteamNewsMaxAge(), FeedLook{});
         } else if (auto gallery = FindGallery(tile)) {
             for (auto const& image : gallery->images) {
                 faces.push_back(GalleryFace(image, chrome));
             }
         } else if (tile.id.starts_with(L"rss:")) {
-            addFeed(tile.id.substr(4), 0);
+            addFeed(tile.id.substr(4), 0, tile.feedLook);
         }
     }
     for (auto const& feed : tile.feeds) {
         size_t before = faces.size();
-        if (feed.on) addFeed(feed.url, 0);
+        if (feed.on) addFeed(feed.url, 0, feed.look);
         withIcon |= faces.size() > before;
     }
     // A Small tile has no room for an event, as for a toast.
@@ -16556,6 +16839,92 @@ xc::StackPanel SettingsSlider(int min, int max, int value,
 }
 
 
+// NUMBER BOX MAKER
+// Makes a settings number box from `min` to `max` at `value`, with up and
+// down buttons, that hands each change to `set`; at `min` it is empty and
+// shows `none`, and cleared text counts as `min`.
+xc::StackPanel SettingsNumberBox(int min, int max, int value,
+                                 std::wstring const& none,
+                                 std::function<void(int)> set) {
+    xc::StackPanel panel;
+    panel.Orientation(xc::Orientation::Horizontal);
+    xc::TextBox box;
+    box.Width(64);
+    box.PlaceholderText(none);
+    box.CornerRadius(StyleCorners());
+    box.VerticalAlignment(VerticalAlignment::Center);
+    panel.Children().Append(box);
+    auto now = std::make_shared<int>(value);
+    // Shows `n`, or nothing at `min`, leaving text that already says it.
+    auto show = [min](xc::TextBox const& b, int n) {
+        winrt::hstring text =
+            n == min ? winrt::hstring() : winrt::to_hstring(n);
+        if (b.Text() != text) b.Text(text);
+    };
+    show(box, value);
+    // Moves to `n`, kept in range, handing it to `set` if it changed.
+    auto go = [min, max, now, set, show](xc::TextBox const& b, int n) {
+        n = std::clamp(n, min, max);
+        show(b, n);
+        if (n == *now) return;
+        *now = n;
+        set(n);
+    };
+    // Takes the typed number; text that is no number puts the last one back.
+    auto commit = [go, now, min, max](xc::TextBox const& b) {
+        std::wstring text = Trim(std::wstring(b.Text()));
+        wchar_t* end = nullptr;
+        long n = text.empty() ? min : wcstol(text.c_str(), &end, 10);
+        bool number = text.empty() || (end && !*end);
+        go(b, number ? (int)std::clamp<long>(n, min, max) : *now);
+    };
+    box.LostFocus([commit](wf::IInspectable const& sender, auto&&) {
+        commit(sender.as<xc::TextBox>());
+    });
+    box.KeyDown([commit, go, now](wf::IInspectable const& sender,
+                                  xi::KeyRoutedEventArgs const& e) {
+        using winrt::Windows::System::VirtualKey;
+        auto b = sender.as<xc::TextBox>();
+        if (e.Key() == VirtualKey::Enter) {
+            commit(b);
+        } else if (e.Key() == VirtualKey::Up || e.Key() == VirtualKey::Down) {
+            commit(b);
+            go(b, *now + (e.Key() == VirtualKey::Up ? 1 : -1));
+        } else {
+            return;
+        }
+        e.Handled(true);
+    });
+    g_settingsFlush.push_back(
+        [commit, weak = winrt::make_weak(box)]() -> xc::TextBox {
+            if (auto b = weak.get()) commit(b);
+            return nullptr;
+        });
+    // Adds a button that steps the number by `step`.
+    auto spin = [&](wchar_t const* glyph, int step) {
+        xc::Button button;
+        button.Content(Glyph(glyph, 12));
+        button.Width(32);
+        button.Height(32);
+        button.Padding(ThicknessHelper::FromUniformLength(0));
+        button.Margin(ThicknessHelper::FromLengths(4, 0, 0, 0));
+        button.CornerRadius(StyleCorners());
+        button.VerticalAlignment(VerticalAlignment::Center);
+        button.Click([commit, go, now, step, weak = winrt::make_weak(box)](
+                         auto&&, auto&&) {
+            auto b = weak.get();
+            if (!b) return;
+            commit(b);
+            go(b, *now + step);
+        });
+        panel.Children().Append(button);
+    };
+    spin(L"\uE70E", 1);
+    spin(L"\uE70D", -1);
+    return panel;
+}
+
+
 // SETTINGS TEXT BOX MAKER
 // Makes a settings text box showing `text`, `width` wide or stretched when
 // 0, with a Browse button per PickKind in `picks`, that hands its text to
@@ -17957,7 +18326,8 @@ void DropRepeatGalleries(Tile& t) {
 // Fills Customize Tile's rows for the tile `e` edits: Appearance, then Live
 // tile content with only the sources that tile offers, each described by
 // what is detected for it now, and a group per gallery, notes source, feed
-// and calendar added, each kind with its Add row.
+// and calendar added, each kind with its Add row; an RSS feed's groups have
+// its FeedLook's rows.
 void FillTileRows(std::shared_ptr<TileEdit> const& e,
                   xc::StackPanel const& rows) {
     Tile* found = FindEditedTile(*e);
@@ -18220,6 +18590,47 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         }));
     }
 
+    // Adds the child rows of a feed's FeedLook `look`, each change handed to
+    // `change` to apply.
+    auto addLook = [](xc::StackPanel const& kids, FeedLook const& look,
+                      std::function<void(std::function<void(FeedLook&)>)>
+                          change) {
+        kids.Children().Append(RowCard(
+            L"Show picture as background",
+            L"The item's picture behind its headline, under a shade.",
+            SettingsCheck(look.picture, [change](bool on) {
+                change([on](FeedLook& l) { l.picture = on; });
+            }),
+            kRowChild));
+        auto lines = RowCard(
+            L"Headline lines",
+            L"The most lines a headline takes over its description. Auto "
+            L"takes the lines it needs.",
+            SettingsNumberBox(0, kHeadlineLinesMax, look.headlineLines,
+                              L"Auto", [change](int n) {
+                change([n](FeedLook& l) { l.headlineLines = n; });
+            }),
+            kRowChild);
+        // Usable only while Show description is on.
+        auto usable = [weak = winrt::make_weak(lines)](bool on) {
+            if (auto row = weak.get()) {
+                row.Opacity(on ? 1.0 : 0.4);
+                row.IsHitTestVisible(on);
+            }
+        };
+        usable(look.description);
+        kids.Children().Append(RowCard(
+            L"Show description",
+            L"The item's summary under its headline, on Medium and larger "
+            L"tiles.",
+            SettingsCheck(look.description, [change, usable](bool on) {
+                change([on](FeedLook& l) { l.description = on; });
+                usable(on);
+            }),
+            kRowChild));
+        kids.Children().Append(lines);
+    };
+
     if (id.starts_with(L"rss:")) {
         SettingsGroup(rows, L"own", L"RSS feed", L"",
                       sourceSwitch(kSourceFeed),
@@ -18237,6 +18648,9 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                     return std::wstring();
                 }),
                 kRowChild | kRowBelow));
+            addLook(kids, tile.feedLook, [e](auto fn) {
+                PreviewTileEdit(e, [&](Tile& t) { fn(t.feedLook); });
+            });
         }, status([](Tile const& t) {
             std::wstring url = t.id.substr(4);
             return FeedTitle(url) + L", " + FeedStatus(url);
@@ -18443,6 +18857,11 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                             return std::wstring();
                         }),
                     kRowChild | kRowBelow));
+                if (!calendar) {
+                    addLook(kids, f.look, [mine](auto fn) {
+                        mine([&](TileFeed& y) { fn(y.look); });
+                    });
+                }
                 kids.Children().Append(removeRow(
                     calendar ? L"Remove this calendar source"
                              : L"Remove this RSS source",
