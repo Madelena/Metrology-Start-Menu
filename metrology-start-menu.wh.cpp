@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.14.0
+// @version         0.14.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -357,6 +357,7 @@ struct TileFeed {
 struct TileNote {
     std::wstring path;
     bool on = true;
+    bool subfolders = false;  // a folder's subfolders read too
 };
 
 // Values of Tile::galleryOrder, indexing the names layout.json and the Order
@@ -389,6 +390,7 @@ struct Tile {
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
     std::vector<TileNote> notes;
     int galleryOrder = kOrderName;  // a gallery tile's GalleryOrder
+    bool gallerySubfolders = false;  // its folder's subfolders read too
     // The name on its faces (Show name); DefaultShowName gives its default.
     bool showName = true;
     int iconSize = kIconDefault;  // an IconSize
@@ -1190,9 +1192,18 @@ void SaveLayout() {
                                      wj::JsonValue::CreateStringValue(n.path));
                     jn.SetNamedValue(L"on",
                                      wj::JsonValue::CreateBooleanValue(n.on));
+                    if (n.subfolders) {
+                        jn.SetNamedValue(
+                            L"subfolders",
+                            wj::JsonValue::CreateBooleanValue(true));
+                    }
                     jnotes.Append(jn);
                 }
                 jt.SetNamedValue(L"notes", jnotes);
+            }
+            if (t.gallerySubfolders) {
+                jt.SetNamedValue(L"gallerySubfolders",
+                                 wj::JsonValue::CreateBooleanValue(true));
             }
             if (t.galleryOrder != kOrderName) {
                 jt.SetNamedValue(L"galleryOrder",
@@ -1383,9 +1394,13 @@ bool LoadLayout() {
                 auto jn = nv.GetObject();
                 std::wstring path(jn.GetNamedString(L"path", L""));
                 if (!path.empty()) {
-                    t.notes.push_back({path, jn.GetNamedBoolean(L"on", true)});
+                    t.notes.push_back(
+                        {path, jn.GetNamedBoolean(L"on", true),
+                         jn.GetNamedBoolean(L"subfolders", false)});
                 }
             }
+            t.gallerySubfolders =
+                jt.GetNamedBoolean(L"gallerySubfolders", false);
             std::wstring order(jt.GetNamedString(L"galleryOrder", L""));
             for (int i = 0; i < (int)std::size(kGalleryOrderKeys); i++) {
                 if (order == kGalleryOrderKeys[i]) t.galleryOrder = i;
@@ -7124,12 +7139,14 @@ struct FilesSnapshot {
 };
 
 // A source a tile reads, as PublishFileSources lists them: a gallery tile's
-// folder, in its GalleryOrder with thumbnails `px` square, or a notes path.
+// folder, in its GalleryOrder with thumbnails `px` square, or a notes path,
+// with `deep` for a folder's subfolders too.
 struct FileSource {
     bool gallery = false;
     std::wstring path;
     int order = kOrderName;
     int px = 0;
+    bool deep = false;
     bool operator==(FileSource const&) const = default;
 };
 
@@ -7137,6 +7154,7 @@ struct FileSource {
 struct FileState {
     bool read = false;
     std::wstring dir;      // the folder watched for it
+    bool deep = false;     // watched with its subfolders
     std::wstring listing;  // its files' paths, times and sizes (SignListing)
     ULONGLONG shuffledAt = 0;
     // Thumbnails by path and time, null for a picture that has none.
@@ -7169,6 +7187,10 @@ constexpr size_t kNoteLinesMax = 40;
 // and the longest a burst of changes can put that off.
 constexpr ULONGLONG kFilesQuietMs = 300;
 constexpr ULONGLONG kFilesMaxWaitMs = 2000;
+// How deep a folder with its subfolders is listed, and the most files listed,
+// enough for years of a camera roll in month folders.
+constexpr int kListDepth = 8;
+constexpr size_t kListMax = 50000;
 // FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS: a cloud file that is not on disk.
 constexpr DWORD kRecallOnAccess = 0x00400000;
 
@@ -7184,9 +7206,20 @@ std::thread g_filesThread;
 
 
 // GALLERY KEY BUILDER
-// Builds the FilesSnapshot key of a gallery's folder read in `order` at `px`.
-std::wstring GalleryKey(std::wstring const& folder, int order, int px) {
-    return folder + L"|" + std::to_wstring(order) + L"|" + std::to_wstring(px);
+// Builds the FilesSnapshot key of a gallery's folder read in `order` at `px`,
+// with its subfolders when `deep`.
+std::wstring GalleryKey(std::wstring const& folder, bool deep, int order,
+                        int px) {
+    return folder + (deep ? L"|deep|" : L"|") + std::to_wstring(order) + L"|" +
+           std::to_wstring(px);
+}
+
+
+// NOTES KEY BUILDER
+// Builds the FilesSnapshot key of a notes source at `path`, read with its
+// subfolders when `deep`.
+std::wstring NotesKey(std::wstring const& path, bool deep) {
+    return deep ? path + L"|deep" : path;
 }
 
 
@@ -7217,11 +7250,13 @@ std::wstring PathTitle(std::wstring const& path) {
 
 
 // FOLDER LISTER
-// Lists the files of `exts` types directly in `folder` into `files`, leaving
-// out hidden and system ones; false when the folder cannot be listed.
+// Lists the files of `exts` types in `folder`, and with `deep` in its
+// subfolders, into `files`, leaving out hidden and system ones; false when
+// the folder cannot be listed.
 template <size_t N>
 bool ListFolder(std::wstring const& folder, wchar_t const* const (&exts)[N],
-                std::vector<FoundFile>& files) {
+                std::vector<FoundFile>& files, bool deep = false,
+                int depth = 0) {
     std::wstring base = folder;
     if (!base.empty() && base.back() != L'\\') base += L'\\';
     WIN32_FIND_DATAW fd;
@@ -7231,33 +7266,65 @@ bool ListFolder(std::wstring const& folder, wchar_t const* const (&exts)[N],
     if (h == INVALID_HANDLE_VALUE) {
         return false;
     }
-    constexpr DWORD kSkip = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_HIDDEN |
-                            FILE_ATTRIBUTE_SYSTEM;
+    constexpr DWORD kSkip = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+    std::vector<std::wstring> subfolders;
     do {
-        if ((fd.dwFileAttributes & kSkip) ||
-            !HasExtension(fd.cFileName, exts)) {
+        DWORD attrs = fd.dwFileAttributes;
+        if (attrs & kSkip) {
             continue;
+        }
+        if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
+            // Dot folders, such as a vault's .obsidian, and links, which can
+            // loop, are left out.
+            if (deep && depth < kListDepth && fd.cFileName[0] != L'.' &&
+                !(attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+                subfolders.push_back(base + fd.cFileName);
+            }
+            continue;
+        }
+        if (!HasExtension(fd.cFileName, exts)) {
+            continue;
+        }
+        if (files.size() >= kListMax) {
+            break;
         }
         files.push_back({base + fd.cFileName, fd.cFileName,
                          Ticks(fd.ftLastWriteTime),
                          ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow,
-                         fd.dwFileAttributes});
+                         attrs});
     } while (!g_unloading && FindNextFileW(h, &fd));
     FindClose(h);
+    for (auto const& sub : subfolders) {
+        if (g_unloading || files.size() >= kListMax) break;
+        ListFolder(sub, exts, files, true, depth + 1);
+    }
     return true;
 }
 
 
 // LISTING SIGNER
-// Signs a listing with its files' paths, times and sizes, so a read can tell
-// whether anything in it changed; `found` false signs a missing folder.
+// Signs a listing with a hash of its files' paths, times and sizes, so a read
+// can tell whether anything in it changed; `found` false signs a missing
+// folder.
+// A hash, not the text, since a deep listing can hold kListMax files.
 std::wstring SignListing(std::vector<FoundFile> const& files, bool found) {
-    std::wstring sig = found ? L"" : L"?";
-    for (auto const& f : files) {
-        sig += f.path + L"|" + std::to_wstring(f.time) + L"|" +
-               std::to_wstring(f.size) + L"\n";
+    if (!found) {
+        return L"?";
     }
-    return sig;
+    // FNV-1a, 64-bit.
+    uint64_t hash = 14695981039346656037ULL;
+    auto mix = [&](void const* data, size_t bytes) {
+        auto p = static_cast<unsigned char const*>(data);
+        for (size_t i = 0; i < bytes; i++) {
+            hash = (hash ^ p[i]) * 1099511628211ULL;
+        }
+    };
+    for (auto const& f : files) {
+        mix(f.path.data(), f.path.size() * sizeof(wchar_t));
+        mix(&f.time, sizeof f.time);
+        mix(&f.size, sizeof f.size);
+    }
+    return std::to_wstring(files.size()) + L":" + std::to_wstring(hash);
 }
 
 
@@ -7290,8 +7357,9 @@ std::shared_ptr<JumpThumb const> ReadPicture(FoundFile const& f, int px,
 // since `st`'s last read and a shuffled pick is not due again.
 std::optional<Gallery> ReadGallery(FileSource const& s, FileState& st, HDC dc) {
     st.dir = s.path;
+    st.deep = s.deep;
     std::vector<FoundFile> files;
-    bool listed = ListFolder(s.path, kGalleryTypes, files);
+    bool listed = ListFolder(s.path, kGalleryTypes, files, s.deep);
     std::wstring listing = SignListing(files, listed);
     ULONGLONG now = GetTickCount64();
     bool reshuffle =
@@ -7314,9 +7382,10 @@ std::optional<Gallery> ReadGallery(FileSource const& s, FileState& st, HDC dc) {
             return a.time > b.time;
         });
     } else {
-        // Explorer's order, so "2.jpg" comes before "10.jpg".
+        // Explorer's order, so "2.jpg" comes before "10.jpg", by path so a
+        // subfolder's pictures stay together.
         std::sort(files.begin(), files.end(), [](auto const& a, auto const& b) {
-            return StrCmpLogicalW(a.name.c_str(), b.name.c_str()) < 0;
+            return StrCmpLogicalW(a.path.c_str(), b.path.c_str()) < 0;
         });
     }
     std::map<std::wstring, std::shared_ptr<JumpThumb const>> kept;
@@ -7669,15 +7738,17 @@ std::optional<std::wstring> ReadNoteText(std::wstring const& path) {
 
 // NOTES READER
 // Reads a notes source, a Markdown file or the kNotesMax most recently changed
-// Markdown files directly in a folder, newest first; nullopt when its files,
-// their times and sizes match `st`'s last read.
-std::optional<NoteSet> ReadNotes(std::wstring const& path, FileState& st) {
+// Markdown files in a folder, and with `deep` its subfolders, newest first;
+// nullopt when its files, their times and sizes match `st`'s last read.
+std::optional<NoteSet> ReadNotes(std::wstring const& path, bool deep,
+                                 FileState& st) {
     std::vector<FoundFile> files;
     WIN32_FILE_ATTRIBUTE_DATA a{};
     bool found = GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a);
     if (found && (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
         st.dir = path;
-        found = ListFolder(path, kNoteTypes, files);
+        st.deep = deep;
+        found = ListFolder(path, kNoteTypes, files, deep);
         std::stable_sort(files.begin(), files.end(),
                          [](auto const& x, auto const& y) {
             return x.time > y.time;
@@ -7719,7 +7790,8 @@ std::optional<NoteSet> ReadNotes(std::wstring const& path, FileState& st) {
 // FILE SOURCE NAMER
 // Names a source for the files thread's state: its GalleryKey, or its path.
 std::wstring SourceKey(FileSource const& s) {
-    return s.gallery ? GalleryKey(s.path, s.order, s.px) : L"notes|" + s.path;
+    return s.gallery ? GalleryKey(s.path, s.deep, s.order, s.px)
+                     : L"notes|" + NotesKey(s.path, s.deep);
 }
 
 
@@ -7729,8 +7801,8 @@ std::wstring SourceKey(FileSource const& s) {
 bool ReadFileSource(FileSource const& s, FileState& st, FilesSnapshot& snap,
                     HDC& dc) {
     if (!s.gallery) {
-        auto set = ReadNotes(s.path, st);
-        if (set) snap.notes[s.path] = std::move(*set);
+        auto set = ReadNotes(s.path, s.deep, st);
+        if (set) snap.notes[NotesKey(s.path, s.deep)] = std::move(*set);
         return set.has_value();
     }
     if (!dc) dc = GetDC(nullptr);
@@ -7840,9 +7912,13 @@ void RunFilesThread() {
                     RunFromWindowThread(wnd, ApplyPendingFiles);
                 }
             }
+            // Watch keys: a folder, ending in "*" when watched with its
+            // subfolders.
             std::set<std::wstring> dirs;
             for (auto const& [key, st] : states) {
-                if (!st.dir.empty()) dirs.insert(Lower(st.dir));
+                if (!st.dir.empty()) {
+                    dirs.insert(Lower(st.dir) + (st.deep ? L"*" : L""));
+                }
             }
             for (auto it = watches.begin(); it != watches.end();) {
                 if (dirs.contains(it->first)) {
@@ -7859,11 +7935,14 @@ void RunFilesThread() {
                     watches.size() >= MAXIMUM_WAIT_OBJECTS - 2) {
                     continue;
                 }
+                bool deep = dir.ends_with(L'*');
+                std::wstring path = deep ? dir.substr(0, dir.size() - 1) : dir;
                 HANDLE h = FindFirstChangeNotificationW(
-                    dir.c_str(), FALSE,
+                    path.c_str(), deep,
                     FILE_NOTIFY_CHANGE_FILE_NAME |
                         FILE_NOTIFY_CHANGE_LAST_WRITE |
-                        FILE_NOTIFY_CHANGE_SIZE);
+                        FILE_NOTIFY_CHANGE_SIZE |
+                        (deep ? FILE_NOTIFY_CHANGE_DIR_NAME : 0));
                 if (h != INVALID_HANDLE_VALUE) watches[dir] = h;
             }
             std::vector<HANDLE> waits{g_filesWake};
@@ -7890,6 +7969,8 @@ void RunFilesThread() {
                     FindCloseChangeNotification(waits[index]);
                     watches.erase(dir);
                 }
+                // Sources match a changed folder by its path (FileState::dir).
+                if (dir.ends_with(L'*')) dir.pop_back();
                 ULONGLONG t = GetTickCount64();
                 if (dirty.empty()) dirtyFirst = t;
                 dirty.insert(dir);
@@ -11517,12 +11598,14 @@ Gallery const* FindGallery(Tile const& tile) {
         return nullptr;
     }
     auto it = g_files.galleries.find(
-        GalleryKey(folder, tile.galleryOrder, GalleryPx(tile)));
+        GalleryKey(folder, tile.gallerySubfolders, tile.galleryOrder,
+                   GalleryPx(tile)));
     if (it != g_files.galleries.end()) {
         return &it->second;
     }
     // The key up to its side, which comes last.
-    std::wstring stem = GalleryKey(folder, tile.galleryOrder, 0);
+    std::wstring stem =
+        GalleryKey(folder, tile.gallerySubfolders, tile.galleryOrder, 0);
     stem.pop_back();
     for (auto const& [key, gallery] : g_files.galleries) {
         if (key.starts_with(stem)) return &gallery;
@@ -11547,10 +11630,13 @@ void PublishFileSources() {
             // Pictures are read only while they would show.
             std::wstring folder = GalleryFolder(t.id);
             if (!folder.empty() && t.live && (TileSources(t) & kSourceFeed)) {
-                add({true, folder, t.galleryOrder, GalleryPx(t)});
+                add({true, folder, t.galleryOrder, GalleryPx(t),
+                     t.gallerySubfolders});
             }
             // Notes switched off too, since the menu shows their status.
-            for (auto const& n : t.notes) add({false, n.path});
+            for (auto const& n : t.notes) {
+                add({false, n.path, kOrderName, 0, n.subfolders});
+            }
         }
     }
     {
@@ -12615,7 +12701,7 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     }
     // Notes are not the tile's own content either; Small has no room for one.
     for (auto const& n : tile.notes) {
-        auto set = g_files.notes.find(n.path);
+        auto set = g_files.notes.find(NotesKey(n.path, n.subfolders));
         if (!n.on || tile.size == 0 || set == g_files.notes.end()) continue;
         for (auto const& note : set->second.notes) {
             faces.push_back(NoteFace(note, tile, chrome));
@@ -13875,10 +13961,10 @@ std::wstring GalleryStatus(Tile const& tile) {
 
 
 // NOTES STATUS DESCRIBER
-// Describes what g_files holds now for the notes source at `path`, as
+// Describes what g_files holds now for notes source `source`, as
 // BuildSourcesMenu shows it.
-std::wstring NotesStatus(std::wstring const& path) {
-    auto it = g_files.notes.find(path);
+std::wstring NotesStatus(TileNote const& source) {
+    auto it = g_files.notes.find(NotesKey(source.path, source.subfolders));
     if (it == g_files.notes.end()) return L"not read yet";
     if (it->second.missing) return L"not found";
     size_t n = it->second.notes.size();
@@ -14119,7 +14205,7 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
     auto addNotes = [&](TileNote const& n) {
         std::wstring path = n.path;
         xc::MenuFlyoutSubItem notes;
-        notes.Text(PathTitle(path) + L" (" + NotesStatus(path) + L")");
+        notes.Text(PathTitle(path) + L" (" + NotesStatus(n) + L")");
         if (n.on) notes.Icon(Glyph(L"\uE73E"));
         xc::ToggleMenuFlyoutItem show;
         show.Text(L"Show on tile");
@@ -14132,6 +14218,20 @@ xc::MenuFlyoutSubItem BuildSourcesMenu(int gi, int ti, Tile const& tile) {
             });
         });
         notes.Items().Append(show);
+        // A single note has no subfolders to read.
+        if (!HasExtension(path, kNoteTypes)) {
+            xc::ToggleMenuFlyoutItem deep;
+            deep.Text(L"Include subfolders");
+            deep.IsChecked(n.subfolders);
+            deep.Click([gi, ti, id, path](auto&&, auto&&) {
+                EditTile(gi, ti, id, [&](Tile& t) {
+                    for (auto& x : t.notes) {
+                        if (x.path == path) x.subfolders = !x.subfolders;
+                    }
+                });
+            });
+            notes.Items().Append(deep);
+        }
         notes.Items().Append(MenuItem(L"Edit notes...", [gi, ti, id, path] {
             ShowPathDialog(L"Edit notes", path, L"Save", true,
                            [gi, ti, id, path](std::wstring const& changed) {
@@ -14224,6 +14324,15 @@ void AddGalleryItems(xc::MenuFlyout const& menu, int gi, int ti,
         order.Items().Append(item);
     }
     menu.Items().Append(order);
+    xc::ToggleMenuFlyoutItem deep;
+    deep.Text(L"Include subfolders");
+    deep.IsChecked(tile.gallerySubfolders);
+    deep.Click([gi, ti, id](auto&&, auto&&) {
+        EditTile(gi, ti, id, [](Tile& t) {
+            t.gallerySubfolders = !t.gallerySubfolders;
+        });
+    });
+    menu.Items().Append(deep);
 }
 
 
