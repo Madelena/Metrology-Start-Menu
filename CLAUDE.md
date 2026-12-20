@@ -56,8 +56,8 @@ A mod cannot write its own Windhawk settings, so a setting that a right-click
 menu also changes can disagree with the menu. The menu choice is saved in
 layout.json with the setting value last seen, and wins until the setting
 next changes. `ReconcileColumns` applies this to the group column count, and
-`ReconcileAppearance` to the theme, tile style, background and full screen
-mode, which, having no older menu choice to keep, take the setting the first
+`ReconcileAppearance` to the theme, tile style, background, full screen
+mode and icon style, which, having no older menu choice to keep, take the setting the first
 time they see it; give any new one the same rule. `ReconcileAllApps` keeps
 the hamburger button in step with Windows' own All apps option, which the
 button also writes, by the `ReconcileColumns` rule: a layout saved before

@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.17
+// @version         0.13.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -29,8 +29,9 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   the top of the list, as in Windows 10. Start policies are ignored.
 - Tile sizes, live tiles, group columns and RSS tiles are changed from the
   right-click menus in Start.
-- Group columns, the refresh, poll and flip intervals and recent toasts are
-  also on this mod's Settings tab.
+- Group columns, the refresh, poll and flip intervals, the live tile
+  animation (Windows 10's slide or Windows Phone's 3D flip) and recent
+  toasts are also on this mod's Settings tab.
 - Start opens at the Start button by default, as in Windows 10. The Settings
   tab can leave it where Windows 11 puts its own Start, or fix it to a side
   or corner of the screen, with padding from the edges.
@@ -68,6 +69,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default is 6.
   #! $min: 2
   #! $max: 60
+- liveTileAnimation: slide
+  $name: Live tile animation
+  $description: How a live tile moves to its next face. Slide pushes the next face up into place, as Windows 10 did. 3D flip turns the tile over like a card, as Windows Phone did. Default is Slide.
+  $options:
+    - slide: Slide
+    - flip: 3D flip
 - recentToasts: 5
   $name: Recent toasts per live tile
   $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
@@ -118,6 +125,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $options:
     - metro: Metro
     - fluent: Fluent
+- iconStyle: color
+  $name: Icon style
+  $description: Glass turns the icons on tiles, custom icons and Steam logos included, and in the All apps list white, with each icon's brightness as its opacity, so that the tile's color shows through its darker parts; in Metro, All apps icons sit on accent-colored squares. Best with the Metro tile style. A choice made in the tile area menu holds until this value next changes. Default is Color.
+  $options:
+    - color: Color
+    - glass: Glass
 - background: acrylic
   $name: Background
   $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. Both show as flat color while Windows' Transparency effects is off. A choice made in the tile area menu holds until this value next changes. Default is Acrylic.
@@ -226,6 +239,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <winrt/Windows.Foundation.Numerics.h>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Graphics.Effects.h>
+#include <winrt/Windows.Graphics.Imaging.h>
 #include <winrt/Windows.Management.Deployment.h>
 #include <winrt/Windows.Media.Control.h>
 #include <winrt/Windows.Storage.Pickers.h>
@@ -264,6 +278,7 @@ namespace wx = winrt::Windows::Data::Xml::Dom;
 namespace xa = winrt::Windows::UI::Xaml::Media::Animation;
 namespace wc = winrt::Windows::UI::Composition;
 namespace wss = winrt::Windows::Storage::Streams;
+namespace wgi = winrt::Windows::Graphics::Imaging;
 namespace mc = winrt::Windows::Media::Control;
 
 
@@ -300,6 +315,10 @@ constexpr int kIconPx = 96;
 // Sides an icon is fetched again at, the largest also the cap, so that
 // nearby sizes share one bitmap.
 constexpr int kBigIconPx[] = {128, 192, 256};
+// Sides a custom icon is decoded at in glass (GlassCustomIcon), likewise.
+constexpr int kGlassUriPx[] = {32, 64, 128, 256, 512};
+// How long a custom icon that may load later waits to be tried again in glass.
+constexpr ULONGLONG kGlassRetryMs = 60000;
 
 // Tile sizes in cells, indexed by Tile::size.
 constexpr int kSpanCols[] = {1, 2, 4, 4};  // Small, Medium, Wide, Large
@@ -373,6 +392,7 @@ enum ThemeChoice { kAutomatic, kLight, kDark };
 enum TileStyle { kMetro, kFluent };
 enum Backdrop { kAcrylic, kMica, kFlat };
 enum FullScreen { kWindowed, kFullScreen };
+enum IconStyle { kColorIcons, kGlassIcons };
 
 // An appearance value in effect, set by a tile area menu choice or by its
 // Windhawk setting, and the setting value last seen, -1 for never; see
@@ -396,6 +416,7 @@ struct Layout {
     Choice tileStyle;
     Choice background;
     Choice fullScreen;
+    Choice iconStyle;
     std::vector<Group> groups;
 };
 
@@ -407,12 +428,14 @@ struct Settings {
     std::atomic<int> steamNewsDays;
     std::atomic<int> pollSec;
     std::atomic<int> flipSec;
+    std::atomic<int> tileAnimation;  // a TileAnimation
     std::atomic<int> toasts;
     std::atomic<bool> recentNames;
     std::atomic<int> theme;
     std::atomic<int> tileStyle;
     std::atomic<int> background;
     std::atomic<int> fullScreen;
+    std::atomic<int> iconStyle;
     std::atomic<int> fullScreenScale; // percent
     std::atomic<int> fullAppColumns;
     std::atomic<int> groupCells;
@@ -430,6 +453,8 @@ struct Settings {
 enum StartPosition { kPosStartButton, kPosWindows, kPosFixed };
 enum FixedAcross { kAcrossLeft, kAcrossCenter, kAcrossRight };
 enum FixedUpDown { kUpDownBottom, kUpDownMiddle, kUpDownTop };
+// Values of the Live tile animation setting (Flip).
+enum TileAnimation { kAnimSlide, kAnimFlip };
 
 // One appearance choice: its Windhawk setting, also its layout.json key; the
 // names of its values in both, default first; their menu labels; and where
@@ -452,10 +477,13 @@ const ChoiceSpec kChoices[] = {
      &Settings::background},
     {L"fullScreen", L"Full screen", {L"off", L"on", nullptr},
      {L"Off", L"On", nullptr}, &Layout::fullScreen, &Settings::fullScreen},
+    {L"iconStyle", L"Icon style", {L"color", L"glass", nullptr},
+     {L"Color", L"Glass", nullptr}, &Layout::iconStyle, &Settings::iconStyle},
 };
 // The kChoices entry set only by its Windhawk setting, which the tile area
 // menu leaves out.
 constexpr int kFullScreenChoice = 3;
+constexpr int kIconStyleChoice = 4;
 
 // The tile grid's sizes in px, defaulting to Windows 10's: a 48px Small tile
 // on a 52px cell, 6 cells a group.
@@ -510,6 +538,15 @@ Layout g_layout;
 // Set once g_layout holds a loaded or seeded layout, so saving cannot
 // overwrite layout.json with the empty one Inject starts from.
 bool g_layoutLoaded = false;
+
+
+// GLASS ICONS TESTER
+// Tests whether icons show in glass, as the Icon style choice in effect says.
+bool GlassIcons() {
+    return g_layout.iconStyle.value == kGlassIcons;
+}
+
+
 // Windows' ShowAllAppsSection as ApplyPendingStart last applied it, -1 before
 // the first read (ReconcileAllApps).
 int g_allAppsWindows = -1;
@@ -521,6 +558,25 @@ std::map<std::wstring, xm::Imaging::WriteableBitmap> g_icons;
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_bigIcons;
 std::set<std::wstring> g_bigIconsAsked;
 std::vector<std::pair<std::wstring, int>> g_bigIconQueue;
+// Glass copies of g_icons and g_bigIcons under their keys, made only for
+// icons AppImage draws in glass; the keys asked, the queue, the Images
+// waiting, and the generation ForgetGlass bumps to drop a batch in flight.
+std::map<std::wstring, xm::Imaging::WriteableBitmap> g_glassIcons;
+std::set<std::wstring> g_glassAsked;
+std::vector<std::pair<std::wstring, xm::Imaging::WriteableBitmap>> g_glassQueue;
+std::vector<std::pair<std::wstring, xc::Image>> g_glassWaiting;
+int g_glassGeneration = 0;
+// Custom icons decoded in glass, keyed "uri@side" (BigIconKey), null for one
+// that failed; the keys asked; and the queue of URIs and sides.
+std::map<std::wstring, xm::Imaging::WriteableBitmap> g_glassUris;
+std::set<std::wstring> g_glassUrisAsked;
+std::vector<std::pair<std::wstring, int>> g_glassUriQueue;
+// Keys that failed in a way that may pass, by the tick they are tried again.
+std::map<std::wstring, ULONGLONG> g_glassUriRetry;
+// GlassIcons as the app list last rendered (ApplyAppearance).
+bool g_glassRendered = false;
+// The squares behind glass All apps icons, recolored by ApplyTheme.
+xm::SolidColorBrush g_plateBrush{nullptr};
 // Physical pixels per XAML pixel, read when the tiles render.
 double g_iconScale = 1;
 std::map<std::wstring, std::wstring> g_names;
@@ -672,6 +728,8 @@ double CompanionRoom();
 void ToggleCompanion();
 void UpdateCompanionButton();
 std::string HttpGet(std::wstring const& url, DWORD* status = nullptr);
+std::wstring IconPath(std::wstring const& uri);
+void PreviewIcon(bool force);
 uint64_t Ticks(FILETIME const& ft);
 void AddSteamGames(std::vector<AppEntry>& apps,
                    std::set<std::wstring> const* known, HDC dc);
@@ -1120,9 +1178,10 @@ bool ReconcileColumns() {
 
 
 // APPEARANCE RECONCILER
-// Reconciles g_layout's theme, tile style, background and full screen mode
-// with their Windhawk settings, each of which wins only when it changed since
-// last seen; returns true when any value or last-seen setting changed.
+// Reconciles g_layout's theme, tile style, background, full screen mode and
+// icon style with their Windhawk settings, each of which wins only when it
+// changed since last seen; returns true when any value or last-seen setting
+// changed.
 // Unlike ReconcileColumns, a never-seen setting wins, since layouts saved
 // before these settings existed hold no menu choice to keep.
 bool ReconcileAppearance() {
@@ -5928,6 +5987,22 @@ xc::FontIcon Glyph(wchar_t const* glyph, double size = 16) {
 }
 
 
+// PIXEL GLAZER
+// Glazes `size` bytes of premultiplied BGRA in place into glass: white, with
+// each pixel's luminance as its opacity.
+//
+// Example: opaque blue, B 215 G 120 R 0 A 255, has luminance 0.7152 * 120 +
+// 0.0722 * 215, about 101, so it becomes B G R A 101 101 101 101.
+void GlazePixels(uint8_t* bgra, size_t size) {
+    for (size_t i = 0; i + 3 < size; i += 4) {
+        // Premultiplied white is its alpha in every channel.
+        uint8_t lum = (uint8_t)((722 * bgra[i] + 7152 * bgra[i + 1] +
+                                 2126 * bgra[i + 2] + 5000) / 10000);
+        bgra[i] = bgra[i + 1] = bgra[i + 2] = bgra[i + 3] = lum;
+    }
+}
+
+
 // ICON BITMAP MAKER
 // Makes a bitmap from the pixels ReadIcon read into `app`.
 xm::Imaging::WriteableBitmap IconBitmap(AppEntry const& app) {
@@ -6009,11 +6084,367 @@ void FetchBigIcons() {
 }
 
 
+// SIDE PICKER
+// Picks the smallest of `sides` that is at least `need`, else the largest.
+template <size_t N>
+int PickSide(int need, int const (&sides)[N]) {
+    for (int side : sides) {
+        if (side >= need) return side;
+    }
+    return sides[N - 1];
+}
+
+
+// BACKGROUND RUNNER
+// Runs `work` on a thread of its own in the MTA, then `done` on the UI thread
+// at low priority, unless the mod unloads first.
+void RunInBackground(std::function<void()> work, std::function<void()> done) {
+    auto dispatcher = g_dispatcher;
+    if (g_unloading || !dispatcher) {
+        return;
+    }
+    std::thread([work = std::move(work), done = std::move(done),
+                 dispatcher]() mutable {
+        // An exception escaping a std::thread would end Start.
+        try {
+            HRESULT init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            // Uninitializes last, after every WinRT call and release below.
+            struct ComScope {
+                bool on;
+                ~ComScope() {
+                    if (on) CoUninitialize();
+                }
+            } com{SUCCEEDED(init)};
+            // Moved to a local so it is released inside the apartment.
+            auto disp = std::move(dispatcher);
+            work();
+            if (g_unloading) {
+                return;
+            }
+            disp.RunAsync(wui::Core::CoreDispatcherPriority::Low,
+                          [done = std::move(done)] {
+                              if (!g_unloading && g_injected) done();
+                          });
+        } catch (...) {
+            if (!g_unloading) {
+                Log(L"[icons] background thread threw");
+            }
+        }
+    }).detach();
+}
+
+
+// GLASS FORGETTER
+// Forgets every glass app icon, made, asked or waiting, so that AppImage asks
+// again; with `uris`, every glass custom icon too.
+void ForgetGlass(bool uris) {
+    g_glassIcons.clear();
+    g_glassAsked.clear();
+    g_glassQueue.clear();
+    g_glassWaiting.clear();
+    g_glassGeneration++;
+    if (uris) {
+        g_glassUris.clear();
+        g_glassUrisAsked.clear();
+        g_glassUriQueue.clear();
+        g_glassUriRetry.clear();
+    }
+}
+
+
+// GLASS ICON MAKER
+// Makes glass copies (GlazePixels) of the queued icons off the UI thread,
+// then adds them to g_glassIcons and shows them in the Images waiting.
+void MakeGlassIcons() {
+    if (g_glassQueue.empty()) {
+        return;
+    }
+    // Copied here, as a bitmap's pixels are read on the UI thread only.
+    auto icons = std::make_shared<std::vector<AppEntry>>();
+    for (auto const& [key, bmp] : g_glassQueue) {
+        AppEntry icon;
+        icon.id = key;
+        icon.w = bmp.PixelWidth();
+        icon.h = bmp.PixelHeight();
+        auto pixels = bmp.PixelBuffer();
+        icon.bgra.assign(pixels.data(), pixels.data() + pixels.Length());
+        icons->push_back(std::move(icon));
+    }
+    g_glassQueue.clear();
+    int generation = g_glassGeneration;
+    RunInBackground(
+        [icons] {
+            for (auto& icon : *icons) {
+                GlazePixels(icon.bgra.data(), icon.bgra.size());
+            }
+        },
+        [icons, generation] {
+            if (generation != g_glassGeneration) {
+                return;
+            }
+            for (auto const& icon : *icons) {
+                g_glassIcons.insert_or_assign(icon.id, IconBitmap(icon));
+                g_glassAsked.erase(icon.id);
+            }
+            std::erase_if(g_glassWaiting, [](auto const& waiting) {
+                auto it = g_glassIcons.find(waiting.first);
+                if (it == g_glassIcons.end()) return false;
+                waiting.second.Source(it->second);
+                return true;
+            });
+        });
+}
+
+
+// GLASS ICON SHOWER
+// Shows icon `key`'s glass copy in `img`, or leaves `img` empty and queues
+// one made from `source` (MakeGlassIcons), which fills `img` once made.
+void ShowGlassIcon(xc::Image const& img, std::wstring const& key,
+                   xm::Imaging::WriteableBitmap const& source) {
+    if (auto it = g_glassIcons.find(key); it != g_glassIcons.end()) {
+        img.Source(it->second);
+        return;
+    }
+    g_glassWaiting.emplace_back(key, img);
+    if (g_glassAsked.insert(key).second) {
+        // Made once the render that asked has finished, all in one batch.
+        if (g_glassQueue.empty() && g_dispatcher) {
+            g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low,
+                                  [] { MakeGlassIcons(); });
+        }
+        g_glassQueue.emplace_back(key, source);
+    }
+}
+
+
+// ICON DECODER
+// Decodes the image at web or file URI `uri` into `icon` as premultiplied
+// BGRA within `px` square, from an .ico its largest frame; false when it
+// cannot, with `retry` set when that may pass, as with no network or a file
+// not there. Blocks, so never call it on the UI thread.
+bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
+    retry = false;
+    std::string bytes;
+    if (uri.starts_with(L"http")) {
+        DWORD status = 0;
+        bytes = HttpGet(uri, &status);
+        if (status < 200 || status >= 300) {
+            // 0 is no answer at all, such as no network yet at sign-in.
+            retry = status == 0 || status == 408 || status == 429 ||
+                    status >= 500;
+            return false;
+        }
+    } else {
+        HANDLE h = CreateFileW(IconPath(uri).c_str(), GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                               OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            // The file may yet appear, or its drive be mounted.
+            retry = true;
+            return false;
+        }
+        LARGE_INTEGER size{};
+        // HttpGet's own cap on a download.
+        if (GetFileSizeEx(h, &size) && size.QuadPart < 4 * 1024 * 1024) {
+            bytes.resize((size_t)size.QuadPart);
+            DWORD read = 0;
+            ReadFile(h, bytes.data(), (DWORD)bytes.size(), &read, nullptr);
+            bytes.resize(read);
+        }
+        CloseHandle(h);
+    }
+    if (bytes.empty()) {
+        return false;
+    }
+    wss::InMemoryRandomAccessStream stream;
+    wss::DataWriter writer(stream);
+    auto first = (uint8_t const*)bytes.data();
+    writer.WriteBytes(
+        winrt::array_view<uint8_t const>(first, first + bytes.size()));
+    writer.StoreAsync().get();
+    writer.DetachStream();
+    stream.Seek(0);
+    auto decoder = wgi::BitmapDecoder::CreateAsync(stream).get();
+    auto frame = decoder.GetFrameAsync(0).get();
+    // An .ico holds a frame per size, often the smallest first.
+    if (decoder.DecoderInformation().CodecId() ==
+        wgi::BitmapDecoder::IcoDecoderId()) {
+        for (uint32_t i = 1; i < decoder.FrameCount(); i++) {
+            auto next = decoder.GetFrameAsync(i).get();
+            if (next.PixelWidth() > frame.PixelWidth()) frame = next;
+        }
+    }
+    uint32_t w = frame.PixelWidth(), h = frame.PixelHeight();
+    if (!w || !h) {
+        return false;
+    }
+    double scale = std::min(1.0, (double)px / std::max(w, h));
+    wgi::BitmapTransform transform;
+    transform.ScaledWidth(std::max(1u, (uint32_t)std::lround(w * scale)));
+    transform.ScaledHeight(std::max(1u, (uint32_t)std::lround(h * scale)));
+    transform.InterpolationMode(wgi::BitmapInterpolationMode::Fant);
+    auto data = frame.GetPixelDataAsync(
+                        wgi::BitmapPixelFormat::Bgra8,
+                        wgi::BitmapAlphaMode::Premultiplied, transform,
+                        wgi::ExifOrientationMode::IgnoreExifOrientation,
+                        wgi::ColorManagementMode::ColorManageToSRgb)
+                    .get();
+    auto pixels = data.DetachPixelData();
+    icon.w = (int)transform.ScaledWidth();
+    icon.h = (int)transform.ScaledHeight();
+    if (pixels.size() != (size_t)icon.w * icon.h * 4) {
+        return false;
+    }
+    icon.bgra.assign(pixels.begin(), pixels.end());
+    return true;
+}
+
+
+// GLASS URI DECODER
+// Decodes the queued custom icons (DecodeIcon) and glazes them off the UI
+// thread, then adds them to g_glassUris and redraws the tiles and Change
+// icon's preview.
+void DecodeGlassUris() {
+    if (g_glassUriQueue.empty()) {
+        return;
+    }
+    auto queue = std::move(g_glassUriQueue);
+    g_glassUriQueue.clear();
+    auto icons = std::make_shared<std::vector<AppEntry>>();
+    auto retry = std::make_shared<std::set<std::wstring>>();
+    RunInBackground(
+        [queue, icons, retry] {
+            for (auto const& [uri, px] : queue) {
+                if (g_unloading) break;
+                AppEntry icon;
+                icon.id = BigIconKey(uri, px);
+                bool again = false;
+                try {
+                    if (DecodeIcon(uri, px, icon, again)) {
+                        GlazePixels(icon.bgra.data(), icon.bgra.size());
+                    }
+                } catch (...) {
+                    icon.bgra.clear();
+                }
+                if (icon.bgra.empty()) {
+                    Log(L"[icons] no glass icon from %s%s", uri.c_str(),
+                        again ? L" yet" : L"");
+                    if (again) retry->insert(icon.id);
+                }
+                icons->push_back(std::move(icon));
+            }
+        },
+        [icons, retry] {
+            // Turned off since, when ForgetGlass has emptied g_glassUris.
+            if (!GlassIcons()) {
+                return;
+            }
+            bool made = false;
+            for (auto const& icon : *icons) {
+                g_glassUrisAsked.erase(icon.id);
+                if (retry->contains(icon.id)) {
+                    g_glassUriRetry[icon.id] = GetTickCount64() + kGlassRetryMs;
+                    continue;
+                }
+                g_glassUris.insert_or_assign(
+                    icon.id, icon.bgra.empty()
+                                 ? xm::Imaging::WriteableBitmap{nullptr}
+                                 : IconBitmap(icon));
+                made = made || !icon.bgra.empty();
+            }
+            // A failure leaves the app icon that is already drawn.
+            if (made) {
+                RedrawTiles();
+            }
+            // Only for the image previewed, so new typing still waits a pause.
+            std::wstring previewed = g_previewUri + L"@";
+            if (g_previewImage && !g_previewUri.empty() &&
+                std::any_of(icons->begin(), icons->end(), [&](auto const& i) {
+                    return i.id.starts_with(previewed);
+                })) {
+                PreviewIcon(true);
+            }
+        });
+}
+
+
+// GLASS BITMAP GETTER
+// Gets custom icon `uri` decoded in glass for `side` XAML pixels square, or
+// null while it decodes (DecodeGlassUris) and when it cannot, then with
+// `failed` set.
+xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
+                                            double side,
+                                            bool* failed = nullptr) {
+    if (failed) {
+        *failed = false;
+    }
+    int px = PickSide((int)std::ceil(side * g_iconScale), kGlassUriPx);
+    std::wstring key = BigIconKey(uri, px);
+    if (auto it = g_glassUris.find(key); it != g_glassUris.end()) {
+        if (failed) *failed = !it->second;
+        return it->second;
+    }
+    if (auto it = g_glassUriRetry.find(key); it != g_glassUriRetry.end()) {
+        if (GetTickCount64() < it->second) {
+            if (failed) *failed = true;
+            return nullptr;
+        }
+        g_glassUriRetry.erase(it);
+    }
+    if (g_glassUrisAsked.insert(key).second) {
+        if (g_glassUriQueue.empty() && g_dispatcher) {
+            g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low,
+                                  [] { DecodeGlassUris(); });
+        }
+        g_glassUriQueue.emplace_back(uri, px);
+    }
+    return nullptr;
+}
+
+
+// GLASS CUSTOM ICON MAKER
+// Makes custom icon `uri` in glass, `w` by `h`, fitted whole or with `fill`
+// cropped to fill (to a circle when `circle`), or returns `appIcon` while
+// it decodes and when it cannot (GlassUriBitmap).
+FrameworkElement GlassCustomIcon(FrameworkElement const& appIcon,
+                                 std::wstring const& uri, double w, double h,
+                                 bool fill = false, bool circle = false) {
+    if (!(uri.starts_with(L"http") || uri.starts_with(L"file:"))) {
+        return appIcon;
+    }
+    auto bitmap = GlassUriBitmap(uri, std::max(w, h));
+    if (!bitmap) {
+        return appIcon;
+    }
+    if (fill) {
+        xm::ImageBrush brush;
+        brush.ImageSource(bitmap);
+        brush.Stretch(xm::Stretch::UniformToFill);
+        // A Border, since its CornerRadius crops the brush and Clip cannot.
+        xc::Border image;
+        image.Width(w);
+        image.Height(h);
+        image.CornerRadius(
+            CornerRadiusHelper::FromUniformRadius(circle ? w / 2 : 0));
+        image.Background(brush);
+        return image;
+    }
+    xc::Image img;
+    img.Width(w);
+    img.Height(h);
+    img.Stretch(xm::Stretch::Uniform);
+    img.Source(bitmap);
+    return img;
+}
+
+
 // APP IMAGE MAKER
-// Makes an Image showing the app's icon, empty until icons have loaded.
+// Makes an Image showing the app's icon, empty until icons have loaded, in
+// glass (ShowGlassIcon) with `glass` while the glassIcons setting is on.
 // Past kIconPx physical pixels, with `sharpen`, it shows the icon stretched
 // while a sharper one is fetched once (FetchBigIcons) for the tiles' redraw.
-xc::Image AppImage(std::wstring const& id, double size, bool sharpen = false) {
+xc::Image AppImage(std::wstring const& id, double size, bool sharpen = false,
+                   bool glass = false) {
     xc::Image img;
     img.Width(size);
     img.Height(size);
@@ -6021,29 +6452,29 @@ xc::Image AppImage(std::wstring const& id, double size, bool sharpen = false) {
     if (it == g_icons.end()) {
         return img;
     }
-    img.Source(it->second);
+    std::wstring key = id;
+    auto source = it->second;
     int need = (int)std::ceil(size * g_iconScale);
     // A Steam game's art covers its icon, and most have no AppsFolder item.
-    if (!sharpen || need <= kIconPx || SteamAppId(id)) {
-        return img;
-    }
-    int px = kBigIconPx[std::size(kBigIconPx) - 1];
-    for (int side : kBigIconPx) {
-        if (side >= need) {
-            px = side;
-            break;
+    if (sharpen && need > kIconPx && !SteamAppId(id)) {
+        int px = PickSide(need, kBigIconPx);
+        std::wstring big = BigIconKey(id, px);
+        if (auto found = g_bigIcons.find(big); found != g_bigIcons.end()) {
+            key = big;
+            source = found->second;
+        } else if (g_bigIconsAsked.insert(big).second) {
+            // Fetched once the render that asked has finished, in one batch.
+            if (g_bigIconQueue.empty() && g_dispatcher) {
+                g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low,
+                                      [] { FetchBigIcons(); });
+            }
+            g_bigIconQueue.emplace_back(id, px);
         }
     }
-    std::wstring key = BigIconKey(id, px);
-    if (auto big = g_bigIcons.find(key); big != g_bigIcons.end()) {
-        img.Source(big->second);
-    } else if (g_bigIconsAsked.insert(key).second) {
-        // Fetched once the render that asked has finished, all in one batch.
-        if (g_bigIconQueue.empty() && g_dispatcher) {
-            g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low,
-                                  [] { FetchBigIcons(); });
-        }
-        g_bigIconQueue.emplace_back(id, px);
+    if (glass && GlassIcons()) {
+        ShowGlassIcon(img, key, source);
+    } else {
+        img.Source(source);
     }
     return img;
 }
@@ -6250,6 +6681,16 @@ void AddElevation(xc::Grid const& tile) {
 }
 
 
+// METRO FILL READER
+// Reads a Metro tile's fill: Windows' darker accent, slightly translucent.
+wui::Color MetroFill() {
+    auto accent = wui::ViewManagement::UISettings().GetColorValue(
+        wui::ViewManagement::UIColorType::AccentDark1);
+    accent.A = 0xE6;
+    return accent;
+}
+
+
 // TILE FILL MAKER
 // Makes a tile's fill for the tile style and theme: the accent in Metro, the
 // theme's surface color in Fluent; hover lights it from above (AddReveal).
@@ -6258,10 +6699,7 @@ xm::Brush TileFill() {
         // Translucent, so the backdrop shows through as it does around tiles.
         return g_dark ? Brush(0x1F, 0xFF, 0xFF, 0xFF) : Brush(0xB3, 0xFF, 0xFF, 0xFF);
     }
-    auto accent = wui::ViewManagement::UISettings().GetColorValue(
-        wui::ViewManagement::UIColorType::AccentDark1);
-    accent.A = 0xE6;
-    return xm::SolidColorBrush(accent);
+    return xm::SolidColorBrush(MetroFill());
 }
 
 
@@ -6284,6 +6722,8 @@ void ScheduleRender() {
 // a drag whose source is gone never ends.
 bool g_dragActive = false;
 bool g_renderPending = false;
+// Set when the All apps list must render again once the drag ends.
+bool g_listPending = false;
 // When the drag began, or for a touch or pen drag its latest drag event
 // (TrackDragHover), as one may scroll slowly; OnFlipTick times it out.
 ULONGLONG g_dragStartTick = 0;
@@ -6678,6 +7118,10 @@ void FinishDrag(wchar_t const* how) {
     g_pendingForget.clear();
     for (auto const& id : forget) {
         ForgetApp(id);
+    }
+    if (g_listPending) {
+        g_listPending = false;
+        RenderAppList();
     }
     if (g_renderPending) {
         g_renderPending = false;
@@ -8283,9 +8727,25 @@ UIElement BuildAppRow(AppEntry const& app) {
     row.ColumnDefinitions().Append(c0);
     row.ColumnDefinitions().Append(xc::ColumnDefinition());
 
-    auto img = AppImage(app.id, 28);
-    img.HorizontalAlignment(HorizontalAlignment::Left);
-    row.Children().Append(img);
+    // Metro only: a Fluent list keeps bare glass icons.
+    bool plated = GlassIcons() && g_layout.tileStyle.value == kMetro;
+    auto img = AppImage(app.id, plated ? 24 : 28, false, true);
+    FrameworkElement icon = img;
+    if (plated) {
+        // On the Metro fill, as Windows 10's list drew app icons, since white
+        // icons would vanish on the light theme's list.
+        if (!g_plateBrush) g_plateBrush = xm::SolidColorBrush(MetroFill());
+        xc::Border plate;
+        plate.Width(32);
+        plate.Height(32);
+        plate.Background(g_plateBrush);
+        img.HorizontalAlignment(HorizontalAlignment::Center);
+        img.VerticalAlignment(VerticalAlignment::Center);
+        plate.Child(img);
+        icon = plate;
+    }
+    icon.HorizontalAlignment(HorizontalAlignment::Left);
+    row.Children().Append(icon);
     xc::TextBlock name;
     name.Text(app.name);
     name.VerticalAlignment(VerticalAlignment::Center);
@@ -8430,6 +8890,7 @@ void RenderAppList() {
     if (!g_appList) {
         return;
     }
+    g_glassRendered = GlassIcons();
     g_appList.Children().Clear();
     g_letterHeaders.clear();
     ForgetReveal(g_listReveal);
@@ -8864,6 +9325,13 @@ struct FlipState {
     xa::Storyboard sb{nullptr};  // the last flip's slide, stopped by the next
     winrt::event_token slid{};   // sb's Completed handler
     std::weak_ptr<TileChrome> chrome;  // whose badge follows the faces
+    // A 3D flip, not a slide, fixed when the faces are attached since only
+    // then are they set up for it (AttachLiveFaces).
+    bool turn = false;
+    std::vector<wc::Visual> visuals;  // each face's, turned by a 3D flip
+    wc::CompositionScopedBatch turnBatch{nullptr};  // the last 3D flip's
+    winrt::event_token turned{};  // turnBatch's Completed handler
+    bool turning = false;         // turnBatch has not completed yet
 };
 
 LiveSnapshot g_live;
@@ -8876,6 +9344,8 @@ int g_toastsRendered = 0;
 bool g_recentNamesRendered = false;
 // The steamNewsDays setting the tiles last rendered with, likewise.
 int g_newsDaysRendered = 0;
+// The liveTileAnimation setting the tiles last rendered with, likewise.
+int g_animationRendered = kAnimSlide;
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 // Tile elements that only an image-load handler reaches, held strongly (see
@@ -8888,10 +9358,27 @@ DispatcherTimer g_flipTimer{nullptr};
 int g_flipCount = 0;
 
 
+// TURN STOPPER
+// Stops a live tile's 3D flip and lays every face flat, revoking the flip's
+// completion so it cannot hide a face later; does nothing for a slide.
+void StopTurn(FlipState& flip) {
+    if (flip.turnBatch) {
+        flip.turnBatch.Completed(flip.turned);
+        flip.turnBatch = nullptr;
+    }
+    flip.turning = false;
+    for (auto const& visual : flip.visuals) {
+        // A stopped animation leaves its last value behind, not the base one.
+        visual.StopAnimation(L"RotationAngleInDegrees");
+        visual.RotationAngleInDegrees(0);
+    }
+}
+
+
 // TILE CALLBACK DETACHER
-// Detaches the callbacks tiles leave with XAML, stopping each flip's slide and
-// revoking its and the image-load handlers, then forgets flips, held tiles and
-// Reveal lights (ForgetReveal).
+// Detaches the callbacks tiles leave with XAML, stopping each flip's slide or
+// 3D flip and revoking its and the image-load handlers, then forgets flips,
+// held tiles and Reveal lights (ForgetReveal).
 //
 // A slide begun while Start is hidden finishes on its next opening, which
 // crashed Start whenever the mod version that began it had been unloaded since.
@@ -8904,6 +9391,8 @@ void DetachTileCallbacks() {
                 flip->sb.Stop();
                 flip->sb.Completed(flip->slid);
             }
+            running += flip->turning;
+            StopTurn(*flip);
         }
         for (auto const& revoke : g_imageRevokes) {
             revoke();
@@ -8912,7 +9401,7 @@ void DetachTileCallbacks() {
         Log(L"[live] detaching tile callbacks threw");
     }
     if (running) {
-        Log(L"[live] stopped %d running slides", running);
+        Log(L"[live] stopped %d running flips", running);
     }
     g_flips.clear();
     g_imageRevokes.clear();
@@ -9256,7 +9745,8 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
 // TILE ICON MAKER
 // Makes a tile's icon `size` square, the app's icon or an RSS tile's feed
 // glyph at `glyphSize`, overlaid by the tile's custom icon once that loads,
-// fitted to `boxW` by `boxH` when given (Fit tile), else to `size` square.
+// fitted to `boxW` by `boxH` when given (Fit tile), else to `size` square;
+// both in glass while the glassIcons setting is on (GlassCustomIcon).
 FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize,
                           double boxW = 0, double boxH = 0) {
     FrameworkElement icon{nullptr};
@@ -9270,7 +9760,12 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
         box.Children().Append(g);
         icon = box;
     } else {
-        icon = AppImage(chrome.id, size, true);
+        icon = AppImage(chrome.id, size, true, true);
+    }
+    if (GlassIcons()) {
+        return boxW > 0 ? GlassCustomIcon(icon, chrome.image, boxW,
+                                          boxH > 0 ? boxH : boxW)
+                        : GlassCustomIcon(icon, chrome.image, size, size);
     }
     return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH)
                     : OverlayLogo(icon, chrome.image, false, size, true);
@@ -9280,8 +9775,8 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
 // BRANDING ADDER
 // Adds a branding row, the name then the small TileIcon at the bottom right
 // (left of any badge), to `face` on Medium and larger tiles, registered with
-// `chrome`; `logoSrc` overlays that icon (OverlayLogo). The name is left out
-// while the tile's Show name is off.
+// `chrome`; `logoSrc` overlays that icon (OverlayLogo), or replaces it in
+// glass (GlassCustomIcon). The name is left out while Show name is off.
 void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
                  std::wstring const& logoSrc = {}, bool logoCircle = false) {
     name = name && chrome.showName;
@@ -9298,7 +9793,11 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
     row.ColumnDefinitions().Append(nameCol);
     row.ColumnDefinitions().Append(logoCol);
     if (logo) {
-        auto icon = OverlayLogo(TileIcon(chrome, kBrandLogo, 12), logoSrc, logoCircle);
+        auto appLogo = TileIcon(chrome, kBrandLogo, 12);
+        auto icon = GlassIcons()
+                        ? GlassCustomIcon(appLogo, logoSrc, kBrandLogo,
+                                          kBrandLogo, true, logoCircle)
+                        : OverlayLogo(appLogo, logoSrc, logoCircle);
         icon.VerticalAlignment(VerticalAlignment::Center);
         icon.Margin(ThicknessHelper::FromLengths(name ? 8 : 0, 0, 0, 0));
         xc::Grid::SetColumn(icon, 1);
@@ -9536,6 +10035,21 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
         base = hero;
     }
     auto img = UriImage(logo, xm::Stretch::Uniform);
+    // In glass the logo waits for its decode (DecodeGlassUris redraws), on
+    // the icon face, and is left out if it cannot be decoded.
+    bool glassLogo = img && GlassIcons();
+    if (glassLogo) {
+        bool failed = false;
+        auto bitmap = GlassUriBitmap(logo, std::max(w, h), &failed);
+        if (!bitmap && !failed) {
+            return iconFace;
+        }
+        img = bitmap ? xc::Image() : nullptr;
+        if (img) {
+            img.Stretch(xm::Stretch::Uniform);
+            img.Source(bitmap);
+        }
+    }
     if (base.empty() && !img) {
         return iconFace;
     }
@@ -9571,13 +10085,16 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
         if (img) {
             img.Margin(ThicknessHelper::FromUniformLength(std::min(w, h) * 0.12));
             art.Children().Append(img);
-            if (!watched) watched = img.Source().as<xm::Imaging::BitmapImage>();
+            if (!watched) {
+                watched = img.Source().try_as<xm::Imaging::BitmapImage>();
+            }
         }
         if (!keepIcon) {
             AddBranding(art, chrome, true, false);
         }
-        // Transparent rather than collapsed, so that the images still load.
-        art.Opacity(0);
+        // Transparent rather than collapsed, so that the images still load;
+        // a glass logo alone is decoded already, so shows at once.
+        art.Opacity(watched ? 0 : 1);
         xc::Grid face;
         if (keepIcon) {
             face.Children().Append(art);
@@ -9588,6 +10105,10 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
         }
         g_held.push_back(art);
         g_held.push_back(iconFace);
+        if (!watched) {
+            iconFace.Opacity(0);
+            return face;
+        }
         auto opened = watched.ImageOpened(
             [weakArt = winrt::make_weak(art),
              weakIcon = winrt::make_weak(iconFace), keepIcon](auto&&, auto&&) {
@@ -9913,19 +10434,72 @@ void UpdateBadges() {
 }
 
 
+// FACE TURNER
+// Turns a live tile over from face `prev` to its current one in 3D, as a
+// Windows Phone tile flipped: top edge away, like a card, in 700ms.
+// Each face is rotated on its own visual, so the tile's tilt (AddTilt) on the
+// visual above still combines with it.
+void TurnFaces(std::shared_ptr<FlipState> const& flip, int prev) {
+    auto old = flip->visuals[prev];
+    auto now = flip->visuals[flip->current];
+    auto compositor = old.Compositor();
+    // Cubic halves of 350ms each, which meet edge-on at the same speed.
+    auto easeIn = compositor.CreateCubicBezierEasingFunction({0.32f, 0},
+                                                             {0.67f, 0});
+    auto easeOut = compositor.CreateCubicBezierEasingFunction({0.33f, 1},
+                                                              {0.68f, 1});
+    auto away = compositor.CreateScalarKeyFrameAnimation();
+    away.InsertKeyFrame(0, 0);
+    away.InsertKeyFrame(0.5f, 90, easeIn);
+    away.InsertKeyFrame(1, 90);
+    // The new face waits edge-on, with its top toward the viewer.
+    auto in = compositor.CreateScalarKeyFrameAnimation();
+    in.InsertKeyFrame(0, -90);
+    in.InsertKeyFrame(0.5f, -90);
+    in.InsertKeyFrame(1, 0, easeOut);
+    away.Duration(std::chrono::milliseconds(700));
+    in.Duration(std::chrono::milliseconds(700));
+    // Before the first frame, which may draw the face before the animation.
+    now.RotationAngleInDegrees(-90);
+    auto batch =
+        compositor.CreateScopedBatch(wc::CompositionBatchTypes::Animation);
+    old.StartAnimation(L"RotationAngleInDegrees", away);
+    now.StartAnimation(L"RotationAngleInDegrees", in);
+    batch.End();
+    std::weak_ptr<FlipState> weak = flip;
+    flip->turned = batch.Completed([weak, prev](auto&&, auto&&) {
+        auto f = weak.lock();
+        if (!f) {
+            return;
+        }
+        f->turning = false;
+        if (f->current == prev) {
+            Log(L"[live] stale flip completion ignored");
+            return;
+        }
+        f->faces[prev].Visibility(Visibility::Collapsed);
+        f->visuals[prev].RotationAngleInDegrees(0);
+    });
+    flip->turnBatch = batch;
+    flip->turning = true;
+}
+
+
 // FACE FLIPPER
-// Flips a live tile to its next face: the old face slides up and out while
-// the new one slides up into place.
+// Flips a live tile to its next face, by the Live tile animation it was
+// attached with: a slide, the old face up and out as the new one slides up
+// into place, or a 3D flip (TurnFaces).
 void Flip(std::shared_ptr<FlipState> const& flip) {
     if (flip->faces.size() < 2) {
         return;
     }
-    // Stop the last slide and set visibility here, so a slide that finishes
+    // Stop the last flip and set visibility here, so a flip that finishes
     // late (such as one started while Start was hidden) cannot hide the
     // current face.
     if (flip->sb) {
         flip->sb.Stop();
     }
+    StopTurn(*flip);
     int prev = flip->current;
     flip->current = (prev + 1) % (int)flip->faces.size();
     for (int i = 0; i < (int)flip->faces.size(); i++) {
@@ -9937,6 +10511,18 @@ void Flip(std::shared_ptr<FlipState> const& flip) {
     if (auto c = flip->chrome.lock()) {
         c->shown = winrt::make_weak(now);
         MatchBadge(*c);
+    }
+    flip->flippedAt = GetTickCount64();
+    g_flipCount++;
+    if (flip->turn) {
+        try {
+            TurnFaces(flip, prev);
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[live] 3D flip failed: %08X", e.code().value);
+            StopTurn(*flip);
+            flip->faces[prev].Visibility(Visibility::Collapsed);
+        }
+        return;
     }
 
     xa::Storyboard sb;
@@ -9968,9 +10554,7 @@ void Flip(std::shared_ptr<FlipState> const& flip) {
         f->faces[prev].Visibility(Visibility::Collapsed);
     });
     flip->sb = sb;
-    flip->flippedAt = GetTickCount64();
     sb.Begin();
-    g_flipCount++;
 }
 
 
@@ -10020,18 +10604,22 @@ void SettleFlips() {
                        std::to_wstring(nth + 1) + L"/" +
                        std::to_wstring(flip->toastFaces);
         }
+        // A 700ms flip still running well past its length means its clock
+        // stalled while Start was hidden; a recent one proves nothing.
+        ULONGLONG age = now - flip->flippedAt;
+        bool running = flip->turning ||
+                       (flip->sb &&
+                        flip->sb.GetCurrentState() == xa::ClockState::Active);
+        if (age > 700 && running) {
+            frozen++;
+            oldest = (std::max)(oldest, age);
+        }
         if (flip->sb) {
-            // A 700ms slide still Active well past its length means its clock
-            // stalled while Start was hidden; a recent one proves nothing.
-            ULONGLONG age = now - flip->flippedAt;
-            if (age > 700 && flip->sb.GetCurrentState() == xa::ClockState::Active) {
-                frozen++;
-                oldest = (std::max)(oldest, age);
-            }
             // Stopping also returns each face's slide offset to 0.
             flip->sb.Stop();
             flip->sb = nullptr;
         }
+        StopTurn(*flip);
         for (int i = 0; i < (int)flip->faces.size(); i++) {
             flip->faces[i].Visibility(i == flip->current ? Visibility::Visible
                                                          : Visibility::Collapsed);
@@ -10044,7 +10632,7 @@ void SettleFlips() {
     }
     // TODO: drop the counts after "oldest", and g_flipCount, once a toast
     // face is confirmed on screen when this line says one is showing.
-    Log(L"[live] open: %zu live tiles, %d slides frozen, oldest %llums; %d "
+    Log(L"[live] open: %zu live tiles, %d flips frozen, oldest %llums; %d "
         L"live app tiles, %d with tile faces, %d with toast faces (%d in all), "
         L"on one now: %s; %d flips since the last open",
         g_flips.size(), frozen, oldest, liveApps, tileFaced, toasted, toastFaces,
@@ -10087,12 +10675,65 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
     if (faces.empty()) {
         host.Children().Append(iconFace);
     } else {
-        for (size_t i = 0; i < faces.size(); i++) {
-            faces[i].RenderTransform(xm::TranslateTransform());
-            faces[i].Visibility(i == 0 ? Visibility::Visible : Visibility::Collapsed);
-            host.Children().Append(faces[i]);
-        }
         flip = std::make_shared<FlipState>();
+        flip->turn = g_animationRendered == kAnimFlip;
+        namespace wfn = winrt::Windows::Foundation::Numerics;
+        wfn::float3 centre{(float)w / 2, (float)h / 2, 0};
+        // From 3 tile heights away: steep enough to read as 3D, and a turning
+        // face widens past the clip by at most 1/5.
+        wfn::float4x4 depth = wfn::float4x4::identity();
+        depth.m34 = -1.0f / (3 * (float)h);
+        // The faces' parent: the host, or for a 3D flip a stage inside it.
+        xc::Panel parent = host;
+        try {
+            if (flip->turn) {
+                // Perspective on an unclipped parent, not on each face, whose
+                // own TransformMatrix may apply before its rotation, nor on
+                // the clipped host, which might flatten the faces first.
+                xc::Grid stage;
+                Hosting::ElementCompositionPreview::GetElementVisual(stage)
+                    .TransformMatrix(wfn::make_float4x4_translation(-centre) *
+                                     depth *
+                                     wfn::make_float4x4_translation(centre));
+                host.Children().Append(stage);
+                parent = stage;
+            }
+            for (size_t i = 0; flip->turn && i < faces.size(); i++) {
+                auto visual = Hosting::ElementCompositionPreview::
+                    GetElementVisual(faces[i]);
+                visual.CenterPoint(centre);
+                visual.RotationAxis({1, 0, 0});
+                flip->visuals.push_back(visual);
+            }
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[live] setting up a 3D flip failed: %08X", e.code().value);
+            StopTurn(*flip);
+            flip->visuals.clear();
+            flip->turn = false;
+        }
+        if (flip->turn) {
+            // Each face carries the tile's fill, so the whole tile turns over
+            // with no flat card left behind; the tile keeps a clear fill for
+            // hit-testing.
+            auto fill = tileRoot.Background();
+            tileRoot.Background(Brush(0, 0, 0, 0));
+            for (auto const& face : faces) {
+                if (auto panel = face.try_as<xc::Panel>();
+                    panel && !panel.Background()) {
+                    panel.Background(fill);
+                } else if (auto border = face.try_as<xc::Border>();
+                           border && !border.Background()) {
+                    border.Background(fill);
+                }
+            }
+        }
+        for (size_t i = 0; i < faces.size(); i++) {
+            if (!flip->turn) {
+                faces[i].RenderTransform(xm::TranslateTransform());
+            }
+            faces[i].Visibility(i == 0 ? Visibility::Visible : Visibility::Collapsed);
+            parent.Children().Append(faces[i]);
+        }
         flip->host = winrt::make_weak(host);
         flip->toastFace = toastFace;
         flip->toastFaces = toastFaces;
@@ -11787,6 +12428,7 @@ void RenderTiles() {
     g_toastsRendered = g_settings.toasts;
     g_recentNamesRendered = g_settings.recentNames;
     g_newsDaysRendered = g_settings.steamNewsDays;
+    g_animationRendered = g_settings.tileAnimation;
     HWND wnd = FindStartWindow();
     UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
     g_iconScale = (dpi ? dpi : GetDpiForSystem()) / 96.0;
@@ -12082,8 +12724,9 @@ void ResetDialog() {
 
 // ICON PREVIEWER
 // Previews the image the typed text names over the tile's own icon once it
-// loads, and says when the text names no image or the image fails to load;
-// `force` reloads an unchanged text.
+// loads, in glass while the glassIcons setting is on (GlassUriBitmap), and
+// says when the text names no image or the image fails to load; `force`
+// reloads an unchanged text.
 void PreviewIcon(bool force = false) {
     if (!g_previewImage || !g_previewIcon || !g_dialogBox) {
         return;
@@ -12102,6 +12745,18 @@ void PreviewIcon(bool force = false) {
                         ? L"Not an image file path or http(s) URL."
                         : L"");
     if (uri.empty()) {
+        return;
+    }
+    if (GlassIcons()) {
+        // DecodeGlassUris calls back here once the decode is done.
+        bool failed = false;
+        if (auto bitmap = GlassUriBitmap(uri, kPreviewIcon, &failed)) {
+            g_previewImage.Source(bitmap);
+            g_previewImage.Opacity(1);
+            g_previewIcon.Opacity(0);
+        } else if (failed) {
+            ShowDialogError(L"This image could not be loaded.");
+        }
         return;
     }
     try {
@@ -13132,6 +13787,9 @@ void ApplyTheme() {
         acrylic.FallbackColor(tint);
         g_root.Background(acrylic);
     }
+    if (g_plateBrush) {
+        g_plateBrush.Color(MetroFill());
+    }
     RoundFrame();
     RestyleReveal();
     RedrawDialog();
@@ -13173,18 +13831,34 @@ void ApplyScreenMode() {
 
 
 // APPEARANCE APPLIER
-// Applies a theme, tile style, background or full screen change at once,
-// without restarting Start: re-themes the root and redraws the tiles.
+// Applies a theme, tile style, background, full screen or icon style change
+// at once, without restarting Start: re-themes the root and redraws the
+// tiles, and the list where glass icons change it.
 void ApplyAppearance() {
-    Log(L"[theme] theme %s, tiles %s, background %s, full screen %s",
+    Log(L"[theme] theme %s, tiles %s, background %s, full screen %s, "
+        L"icons %s",
         kChoices[0].names[g_layout.theme.value],
         kChoices[1].names[g_layout.tileStyle.value],
         kChoices[2].names[g_layout.background.value],
-        kChoices[kFullScreenChoice].names[g_layout.fullScreen.value]);
+        kChoices[kFullScreenChoice].names[g_layout.fullScreen.value],
+        kChoices[kIconStyleChoice].names[g_layout.iconStyle.value]);
     // First, as the frame's corners follow it (RoundFrame).
     ApplyScreenMode();
     ApplyTheme();
+    bool glass = GlassIcons();
+    if (glass != g_glassRendered) {
+        ForgetGlass(true);
+    }
     RedrawTiles();
+    // The list's glass icon squares follow the tile style too (BuildAppRow).
+    if (glass || g_glassRendered) {
+        // App rows are drag sources, so a drag leaves it to FinishDrag.
+        if (g_dragActive) {
+            g_listPending = true;
+        } else {
+            RenderAppList();
+        }
+    }
 }
 
 
@@ -14846,6 +15520,11 @@ void ApplyPendingApps() {
         std::wstring id = key.substr(0, key.rfind(L'@'));
         return reread.contains(id) || !g_names.contains(id);
     });
+    // Glass copies of icons read again are stale too; the redraw below asks
+    // for them again.
+    if (!reread.empty()) {
+        ForgetGlass(false);
+    }
     Log(L"[apps] %zu apps, %zu icons, %zu Steam games", g_apps.size(),
         g_icons.size(), g_steamGames.size());
     if (g_layout.groups.empty() && !LoadLayout()) {
@@ -15264,6 +15943,8 @@ void Remove() {
     g_bigIcons.clear();
     g_bigIconsAsked.clear();
     g_bigIconQueue.clear();
+    ForgetGlass(true);
+    g_plateBrush = nullptr;
     for (auto& theme : g_shadows) theme[0] = theme[1] = nullptr;
     g_root = nullptr;
     g_dragSource = nullptr;
@@ -15418,14 +16099,17 @@ void LoadSettings() {
     g_settings.position = option(L"startPosition", {L"startButton", L"windows", L"fixed"});
     g_settings.across = option(L"horizontalPosition", {L"left", L"center", L"right"});
     g_settings.upDown = option(L"verticalPosition", {L"bottom", L"middle", L"top"});
+    g_settings.tileAnimation =
+        option(L"liveTileAnimation", {L"slide", L"flip"});
     // 0 is both the default and what a missing value reads.
     g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
     Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
-        L"%ds, %d toasts, theme %s, tiles %s, background %s, %d "
+        L"%ds by %s, %d toasts, theme %s, tiles %s, background %s, %d "
         L"cells a group, %dpx tiles %dpx apart, columns %dpx apart, groups "
         L"%dpx apart",
         g_settings.columns.load(), g_settings.feedRefreshMin.load(),
         g_settings.pollSec.load(), g_settings.flipSec.load(),
+        g_settings.tileAnimation == kAnimFlip ? L"3D flip" : L"slide",
         g_settings.toasts.load(),
         kChoices[0].names[g_settings.theme.load()],
         kChoices[1].names[g_settings.tileStyle.load()],
@@ -15434,19 +16118,21 @@ void LoadSettings() {
         g_settings.tileGap.load(), g_settings.columnGap.load(),
         g_settings.groupGap.load());
     Log(L"[settings] position %d (across %d, up and down %d), edge padding %dpx, "
-        L"full screen %s at %d%%",
+        L"full screen %s at %d%%, icon style %s",
         g_settings.position.load(), g_settings.across.load(),
         g_settings.upDown.load(), g_settings.edgePadding.load(),
         kChoices[kFullScreenChoice].names[g_settings.fullScreen.load()],
-        g_settings.fullScreenScale.load());
+        g_settings.fullScreenScale.load(),
+        kChoices[kIconStyleChoice].names[g_settings.iconStyle.load()]);
 }
 
 
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: re-themes for a new theme,
 // tile style, background or full screen mode, redraws the tiles for those, a
-// new column count, tile grid, toast count or Steam news age, pulls each live tile's next flip
-// within the new interval, and places Start again (ApplyPlacement).
+// new column count, tile grid, toast count, Steam news age or live tile
+// animation, pulls each live tile's next flip within the new interval, and
+// places Start again (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
@@ -15463,6 +16149,7 @@ void ApplySettings() {
     } else if (columns || g_settings.toasts != g_toastsRendered ||
                g_settings.recentNames != g_recentNamesRendered ||
                g_settings.steamNewsDays != g_newsDaysRendered ||
+               g_settings.tileAnimation != g_animationRendered ||
                GridFromSettings() != g_grid) {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();
