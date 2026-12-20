@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.3
+// @version         0.10.4
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -1702,6 +1702,13 @@ struct IPinnableSurface : ::IInspectable {
 // IPinnableSurface's IID, as HKCR\Interface names it.
 constexpr GUID kIidPinnableSurface = {
     0x1223AEA2, 0x547B, 0x4D03, {0x9E, 0x6C, 0x38, 0x8A, 0x43, 0x07, 0xA0, 0x7E}};
+// The class's activation factory, which hands out the one surface rather than
+// activating new ones (RoActivateInstance answers E_NOTIMPL).
+struct IPinnableSurfaceFactory : ::IInspectable {
+    virtual HRESULT __stdcall GetCurrent(IPinnableSurface** surface) = 0;
+};
+constexpr GUID kIidPinnableSurfaceFactory = {
+    0xF27684E4, 0xE634, 0x4807, {0xBE, 0x9A, 0x48, 0x38, 0x38, 0x1F, 0xCB, 0xFC}};
 // Where Explorer keeps the taskbar's pins, watched for changes made elsewhere.
 constexpr wchar_t kTaskbandKey[] =
     L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Taskband";
@@ -1739,12 +1746,15 @@ std::atomic<bool> g_taskbarChanged{false};
 // with the reason logged, when this Windows lacks the class or interface.
 winrt::com_ptr<IPinnableSurface> ActivatePinSurface() {
     winrt::com_ptr<IPinnableSurface> surface;
-    winrt::com_ptr<::IInspectable> inspectable;
+    winrt::com_ptr<IPinnableSurfaceFactory> factory;
     winrt::hstring cls{L"Windows.Internal.ApplicationModel.TaskbarPinnableSurface"};
-    HRESULT hr = RoActivateInstance(static_cast<HSTRING>(winrt::get_abi(cls)),
-                                    inspectable.put());
+    HRESULT hr = RoGetActivationFactory(static_cast<HSTRING>(winrt::get_abi(cls)),
+                                        kIidPinnableSurfaceFactory, factory.put_void());
     if (SUCCEEDED(hr)) {
-        hr = inspectable->QueryInterface(kIidPinnableSurface, surface.put_void());
+        hr = factory->GetCurrent(surface.put());
+    }
+    if (SUCCEEDED(hr) && !surface) {
+        hr = E_POINTER;
     }
     Log(L"[taskbar] pin surface %s: 0x%08X",
         surface ? L"ready" : L"unavailable, taskbar items hidden", (unsigned)hr);
