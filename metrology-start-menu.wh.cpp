@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.15
+// @version         0.12.16
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -8171,17 +8171,23 @@ constexpr wchar_t kSectionRecent = 1;
 constexpr wchar_t kSectionFrequent = 2;
 // The jump grid's cells, filled again on each opening (FillJumpGrid).
 xc::VariableSizedWrapGrid g_jumpLetters{nullptr};
+// The All apps list's opacity behind the jump grid, which has no backdrop.
+constexpr double kJumpListOpacity = 0.15;
 void FillJumpGrid();
 
 
 // JUMP OVERLAY TOGGLER
-// Shows or hides the letter grid that jumps to a section of the list, dimming
-// the Reveal of the list it covers, or its own as it hides.
+// Shows or hides the letter grid that jumps to a section of the list, fading
+// the list it covers to kJumpListOpacity and dimming that list's Reveal, or
+// its own as it hides.
 void ShowJumpOverlay(bool show) {
     if (show && g_jumpLetters) {
         FillJumpGrid();
     }
     DimRevealIn(show ? g_listReveal : g_jumpReveal, false);
+    if (g_appScroll) {
+        g_appScroll.Opacity(show ? kJumpListOpacity : 1);
+    }
     if (g_jumpOverlay) {
         g_jumpOverlay.Visibility(show ? Visibility::Visible
                                       : Visibility::Collapsed);
@@ -8246,8 +8252,8 @@ void FillJumpGrid() {
 // FillJumpGrid fills on each opening.
 xc::Grid BuildJumpOverlay() {
     xc::Grid overlay;
-    overlay.Background(g_dark ? Brush(0xF0, 0x1F, 0x1F, 0x1F)
-                              : Brush(0xF0, 0xE6, 0xE6, 0xE6));
+    // Clear, as the list fades instead, but still taking the dismissing tap.
+    overlay.Background(Brush(0, 0, 0, 0));
     overlay.Visibility(Visibility::Collapsed);
 
     g_jumpLetters = xc::VariableSizedWrapGrid();
@@ -13122,10 +13128,6 @@ void ApplyTheme() {
         g_root.Background(acrylic);
     }
     RoundFrame();
-    if (g_jumpOverlay) {
-        g_jumpOverlay.Background(g_dark ? Brush(0xF0, 0x1F, 0x1F, 0x1F)
-                                        : Brush(0xF0, 0xE6, 0xE6, 0xE6));
-    }
     RestyleReveal();
     RedrawDialog();
 }
