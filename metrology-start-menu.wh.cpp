@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.9
+// @version         0.10.10
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -1686,7 +1686,8 @@ wchar_t LetterOf(std::wstring const& name) {
 // TASKBAR PINS
 // =============================================================================
 // Pins apps to the taskbar and unpins them for the app menus, on a thread of
-// its own, through the internal class Start's own Pin to taskbar uses.
+// its own, through the internal class Start's own Pin to taskbar uses, or for
+// desktop apps, which that class refuses, through the helper it calls.
 
 // TaskbarPinnableSurface's interface, undocumented, as the public symbols of
 // build 26100 give it after IInspectable's six slots; a null tile means the
@@ -1777,6 +1778,48 @@ void MarkTaskbarChanged() {
 }
 
 
+// TaskbarPinHelper's functions in the pin surface's DLL, which take the app's
+// shell item; null until ResolvePinHelper finds them.
+using PinHelperSet = HRESULT (*)(IShellItem* item, bool pin, int caller, bool);
+using PinHelperRead = HRESULT (*)(IShellItem* item, bool* result);
+PinHelperSet g_setTaskbarPin = nullptr;
+PinHelperRead g_canPinToTaskbar = nullptr;
+PinHelperRead g_isPinnedToTaskbar = nullptr;
+// The PINNEDLISTMODIFYCALLER the pin surface passes for itself.
+constexpr int kPinCallerSurface = 0x1C;
+
+
+// PIN HELPER RESOLVER
+// Resolves TaskbarPinHelper's functions in windows.internal.shell.broker.dll
+// from its public symbols, once; returns whether all three were found.
+bool ResolvePinHelper() {
+    static int resolved = -1;
+    if (resolved >= 0) {
+        return resolved == 1;
+    }
+    HMODULE broker = GetModuleHandleW(L"windows.internal.shell.broker.dll");
+    WindhawkUtils::SYMBOL_HOOK hooks[] = {
+        {{L"?SetTaskbarPin@TaskbarPinHelper@@YAJPEAUIShellItem@@_N"
+          L"W4PINNEDLISTMODIFYCALLER@@1@Z"},
+         &g_setTaskbarPin},
+        {{L"?CanPinToTaskbar@TaskbarPinHelper@@YAJPEAUIShellItem@@PEA_N@Z"},
+         &g_canPinToTaskbar},
+        {{L"?IsPinnedToTaskbar@TaskbarPinHelper@@YAJPEAUIShellItem@@PEA_N@Z"},
+         &g_isPinnedToTaskbar},
+    };
+    WH_HOOK_SYMBOLS_OPTIONS options{sizeof(options)};
+    options.noUndecoratedSymbols = TRUE;
+    bool found = broker &&
+                 WindhawkUtils::HookSymbols(broker, hooks, ARRAYSIZE(hooks),
+                                            &options) &&
+                 g_setTaskbarPin && g_canPinToTaskbar && g_isPinnedToTaskbar;
+    resolved = found ? 1 : 0;
+    Log(L"[taskbar] pin helper %s",
+        found ? L"found" : L"not found, so desktop apps cannot be pinned");
+    return found;
+}
+
+
 // TASKBAR TASK RUNNER
 // Runs one task on the taskbar thread: reads whether an app can be pinned and
 // is, or pins or unpins it, falling back on the shell's verb for an unpin
@@ -1784,12 +1827,32 @@ void MarkTaskbarChanged() {
 void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
     winrt::hstring app{task.id};
     auto h = static_cast<HSTRING>(winrt::get_abi(app));
+    // The surface takes only a packaged app's Family!App id, so a desktop app
+    // goes to the helper the surface calls, on the same AppsFolder item.
+    bool desktop = task.id.find(L'!') == std::wstring::npos;
+    winrt::com_ptr<IShellItem> item;
+    HRESULT itemHr = S_OK;
+    if (desktop) {
+        itemHr = ResolvePinHelper()
+                     ? SHCreateItemInKnownFolder(FOLDERID_AppsFolder,
+                                                 KF_FLAG_DONT_VERIFY, task.id.c_str(),
+                                                 IID_PPV_ARGS(item.put()))
+                     : E_NOTIMPL;
+    }
     if (task.op == kTaskbarRead) {
-        boolean can = 0, pinned = 0;
-        HRESULT canHr = surface->CanPinTile(h, nullptr, &can);
-        HRESULT pinnedHr = surface->IsTilePinned(h, nullptr, &pinned);
-        TaskbarState state{SUCCEEDED(canHr) ? (int)!!can : -1,
-                           SUCCEEDED(pinnedHr) ? (int)!!pinned : -1};
+        bool can = false, pinned = false;
+        HRESULT canHr = itemHr, pinnedHr = itemHr;
+        if (!desktop) {
+            boolean c = 0, p = 0;
+            canHr = surface->CanPinTile(h, nullptr, &c);
+            pinnedHr = surface->IsTilePinned(h, nullptr, &p);
+            can = c, pinned = p;
+        } else if (SUCCEEDED(itemHr)) {
+            canHr = g_canPinToTaskbar(item.get(), &can);
+            pinnedHr = g_isPinnedToTaskbar(item.get(), &pinned);
+        }
+        TaskbarState state{SUCCEEDED(canHr) ? (int)can : -1,
+                           SUCCEEDED(pinnedHr) ? (int)pinned : -1};
         Log(L"[taskbar] %s: can pin %d (0x%08X), pinned %d (0x%08X)",
             task.id.c_str(), state.canPin, (unsigned)canHr, state.pinned,
             (unsigned)pinnedHr);
@@ -1798,9 +1861,13 @@ void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
         return;
     }
     bool pin = task.op == kTaskbarPin;
-    HRESULT hr = pin ? surface->PinTile(h, nullptr) : surface->UnpinTile(h, nullptr);
-    Log(L"[taskbar] %s %s by the pin surface: 0x%08X", pin ? L"pin" : L"unpin",
-        task.id.c_str(), (unsigned)hr);
+    HRESULT hr = desktop ? (FAILED(itemHr) ? itemHr
+                                           : g_setTaskbarPin(item.get(), pin,
+                                                             kPinCallerSurface, false))
+                 : pin   ? surface->PinTile(h, nullptr)
+                         : surface->UnpinTile(h, nullptr);
+    Log(L"[taskbar] %s %s by the pin %s: 0x%08X", pin ? L"pin" : L"unpin",
+        task.id.c_str(), desktop ? L"helper" : L"surface", (unsigned)hr);
     if (SUCCEEDED(hr)) {
         MarkTaskbarChanged();
     } else if (!pin && task.verb && !g_unloading) {
