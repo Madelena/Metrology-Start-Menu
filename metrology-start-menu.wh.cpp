@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.10.12
+// @version         0.10.13
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -10578,15 +10578,19 @@ UIElement BuildTileArea() {
     // Refilled on opening, so each submenu checks the choice now in effect.
     auto fillMenu = [](xc::MenuFlyout const& menu) {
         menu.Items().Clear();
+        xc::MenuFlyoutSubItem columns;
+        columns.Text(L"Group columns");
         for (int n = 1; n <= kMaxColumns; n++) {
-            menu.Items().Append(MenuItem(
-                (std::to_wstring(n) + (n == 1 ? L" column" : L" columns")).c_str(),
-                [n] {
-                    g_layout.columns = n;
-                    Commit();
-                }));
+            xc::ToggleMenuFlyoutItem item;
+            item.Text(std::to_wstring(n) + (n == 1 ? L" column" : L" columns"));
+            item.IsChecked(g_layout.columns == n);
+            item.Click([n](auto&&, auto&&) {
+                g_layout.columns = n;
+                Commit();
+            });
+            columns.Items().Append(item);
         }
-        menu.Items().Append(xc::MenuFlyoutSeparator());
+        menu.Items().Append(columns);
         for (int ci = 0; ci < (int)std::size(kChoices); ci++) {
             if (ci == kFullScreenChoice) {
                 continue;

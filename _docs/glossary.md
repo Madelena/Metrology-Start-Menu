@@ -116,7 +116,7 @@ All are right-click menus, also called context menus. With touch or a pen, a hol
 | --- | --- | --- |
 | **Tile menu** | a tile | The Jump List, then Unpin from Start, Resize, Customize (Rename, Change icon, and a reset for each; Show name; Icon size), More (Turn live tile on/off, Live tile sources, then for an app tile Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location, App settings), Uninstall |
 | **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More (Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location, App settings), Uninstall |
-| **Tile area menu** | empty tile area | 1 to 6 columns, Theme, Tile style and Background submenus, Add RSS feed tile |
+| **Tile area menu** | empty tile area | Group columns (1 to 6), Theme, Tile style and Background submenus, Add RSS feed tile |
 | **Account menu** | Account button (left click) | Lock, Sign out |
 | **Power menu** | Power button (left click) | Sleep, Shut down, Restart |
 
