@@ -1361,6 +1361,8 @@ bool ReconcileAppearance() {
     if (g_layout.pictureSeen != picture) {
         g_layout.picture = picture;
         g_layout.pictureSeen = picture;
+        // Setting a picture again chooses it again, so a failed one is retried.
+        g_pictureFailed.clear();
         changed = true;
     }
     return changed;
@@ -16844,11 +16846,10 @@ wss::IRandomAccessStream ReadPictureStream(std::wstring const& path,
 }
 
 
-// PICTURE SIZE CAPPER
-// Caps the size a background picture decodes at, in DIPs: a square of the
-// larger side of Start's monitor, so UniformToFill never stretches a
-// landscape picture there.
-wf::Size PictureCap() {
+// PICTURE SIDE MEASURER
+// Measures the longer side of Start's monitor in DIPs, which PictureCap
+// decodes a background picture's shorter side to cover.
+float PictureSide() {
     HWND wnd = FindStartWindow();
     MONITORINFO mi{sizeof mi};
     UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
@@ -16859,6 +16860,29 @@ wf::Size PictureCap() {
                              mi.rcMonitor.bottom - mi.rcMonitor.top);
         side = (float)px * 96 / (dpi ? dpi : GetDpiForSystem());
     }
+    return side;
+}
+
+
+// PICTURE SIZE CAPPER
+// Caps the size the picture in `stream` decodes at, in DIPs, to a square that
+// brings its shorter side to `side` (PictureSide), so UniformToFill never
+// stretches it, portrait or landscape; call it off the UI thread.
+wf::Size PictureCap(wss::IRandomAccessStream const& stream, float side) {
+    float ratio = 1;
+    try {
+        auto decoder = wgi::BitmapDecoder::CreateAsync(stream).get();
+        float w = (float)decoder.PixelWidth(), h = (float)decoder.PixelHeight();
+        if (w > 0 && h > 0) {
+            ratio = (std::max)(w, h) / (std::min)(w, h);
+        }
+    } catch (winrt::hresult_error const&) {
+        // WatchPicture reports a picture that does not decode.
+    }
+    stream.Seek(0);
+    // A square, as EXIF orientation may turn the picture after decoding;
+    // past 3:1 a panorama decodes smaller, as its full height costs too much.
+    side *= (std::min)(ratio, 3.0f);
     return {side, side};
 }
 
@@ -16894,7 +16918,8 @@ xm::LoadedImageSurface WatchPicture(xm::LoadedImageSurface const& surface,
 
 // PICTURE BRUSH MAKER
 // Makes the backdrop sprite's brush for `picture`, filling the sprite cropped
-// and centered as it resizes, and starts loading the picture into it.
+// and centered as it resizes, and starts loading the picture into it, a web
+// picture capped at twice PictureSide, as its shape is unknown until loaded.
 // A file is read on a thread of its own, as a share that cannot be reached
 // would block the UI thread.
 wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
@@ -16903,13 +16928,14 @@ wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
     brush.Stretch(wc::CompositionStretch::UniformToFill);
     brush.HorizontalAlignmentRatio(0.5f);
     brush.VerticalAlignmentRatio(0.5f);
-    wf::Size cap = PictureCap();
+    float side = PictureSide();
     int load = ++g_pictureLoads;
     if (IsWebPicture(picture)) {
         // Caught here, as SwitchBackdrop drops the whole backdrop on a throw.
         try {
             brush.Surface(WatchPicture(
-                xm::LoadedImageSurface::StartLoadFromUri(wf::Uri(picture), cap),
+                xm::LoadedImageSurface::StartLoadFromUri(
+                    wf::Uri(picture), {side * 2, side * 2}),
                 picture));
         } catch (winrt::hresult_error const& e) {
             FailPicture(picture, L"does not load (" +
@@ -16920,13 +16946,17 @@ wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
     struct Read {
         wss::IRandomAccessStream stream{nullptr};
         std::wstring why;
+        wf::Size cap{};
     };
     auto read = std::make_shared<Read>();
     RunInBackground(
-        [picture, read] {
+        [picture, read, side] {
             read->stream = ReadPictureStream(picture, read->why);
+            if (read->stream) {
+                read->cap = PictureCap(read->stream, side);
+            }
         },
-        [picture, read, cap, load] {
+        [picture, read, load] {
             // A later load, or another backdrop, has taken the sprite since.
             if (load != g_pictureLoads || !g_backdropSprite) {
                 return;
@@ -16943,7 +16973,7 @@ wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
             try {
                 brush.Surface(WatchPicture(
                     xm::LoadedImageSurface::StartLoadFromStream(read->stream,
-                                                                cap),
+                                                                read->cap),
                     picture));
             } catch (winrt::hresult_error const& e) {
                 FailPicture(picture, L"does not load (" +
