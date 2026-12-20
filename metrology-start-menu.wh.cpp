@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.9.5
+// @version         0.9.6
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -6730,8 +6730,8 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 
 
 // RECENT FILE FACE MAKER
-// Makes a Recent files face: the file's thumbnail filling it, shaded only
-// along the bottom under its name and the branding.
+// Makes a Recent files face as a feed tile draws a headline: the file's
+// thumbnail filling it under a 45% shade, its name at the top.
 xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     xc::Grid face;
     xc::Image img{nullptr};
@@ -6748,28 +6748,20 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome) {
     if (img) {
         face.Children().Append(img);
     }
-    // A scrim rather than a full shade, so the picture above stays bright.
-    xm::LinearGradientBrush scrim;
-    scrim.StartPoint({0, 0});
-    scrim.EndPoint({0, 1});
-    for (auto [offset, alpha] : {std::pair{0.45, 0}, std::pair{1.0, 0x99}}) {
-        xm::GradientStop stop;
-        stop.Offset(offset);
-        stop.Color(wui::ColorHelper::FromArgb((uint8_t)alpha, 0, 0, 0));
-        scrim.GradientStops().Append(stop);
-    }
+    // FaceFrame's shade at the 45% a feed headline uses.
     xc::Grid shade;
-    shade.Background(scrim);
+    shade.Background(Brush(45 * 255 / 100, 0, 0, 0));
     face.Children().Append(shade);
     face.RequestedTheme(ElementTheme::Dark);
     AddBranding(face, chrome, true, true);
     auto stack = ContentStack(true);
-    stack.VerticalAlignment(VerticalAlignment::Bottom);
+    bool large = chrome.size == 3;
     xc::TextBlock name;
     name.Text(thumb.name);
-    StyleText(name, L"caption");
+    StyleText(name, large ? L"subtitle" : L"base");
+    name.TextWrapping(TextWrapping::WrapWholeWords);
     name.TextTrimming(TextTrimming::CharacterEllipsis);
-    name.MaxLines(1);
+    name.MaxLines(large ? 6 : 3);
     stack.Children().Append(name);
     face.Children().Append(stack);
     return face;
