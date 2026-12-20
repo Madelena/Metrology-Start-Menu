@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.12.12
+// @version         0.12.13
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -9405,16 +9405,24 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 
 
 // BOTTOM SHADE MAKER
-// Makes a shade that darkens a face's bottom from clear to 60% black, so the
-// branding row stays readable over a bright image.
+// Makes a shade that fades a face's bottom from clear to 60% black, or in
+// Metro to the tile's accent fill, so the branding row stays readable over a
+// bright image.
 xc::Grid BottomShade() {
+    auto color = wui::ColorHelper::FromArgb(0x99, 0, 0, 0);
+    if (g_layout.tileStyle.value == kMetro) {
+        color = TileFill().as<xm::SolidColorBrush>().Color();
+    }
     xm::LinearGradientBrush brush;
     brush.StartPoint({0, 0});
     brush.EndPoint({0, 1});
     xm::GradientStop clear, dark;
-    clear.Color(wui::ColorHelper::FromArgb(0, 0, 0, 0));
+    // The same color at no alpha, so the fade does not grey on its way in.
+    auto none = color;
+    none.A = 0;
+    clear.Color(none);
     clear.Offset(0);
-    dark.Color(wui::ColorHelper::FromArgb(0x99, 0, 0, 0));
+    dark.Color(color);
     dark.Offset(1);
     brush.GradientStops().Append(clear);
     brush.GradientStops().Append(dark);
