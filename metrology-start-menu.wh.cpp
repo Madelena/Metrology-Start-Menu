@@ -6641,10 +6641,21 @@ std::wstring WebAppOrigin(std::wstring const& id) {
 }
 
 
+// HttpGet's limits in milliseconds: WinHTTP's timeout for each step of a
+// request, and the deadline for the whole of it, which no step's timeout sets.
+constexpr int kHttpResolveMs = 10000;
+constexpr int kHttpConnectMs = 10000;
+constexpr int kHttpSendMs = 10000;
+constexpr int kHttpReceiveMs = 15000;
+constexpr ULONGLONG kHttpDeadlineMs = 30000;
+
+
 // HTTP GETTER
-// Gets a URL's body over WinHTTP, following redirects, cut off past `cap`
+// Gets a URL's body over WinHTTP, following redirects, cut off at `cap`
 // bytes, its HTTP status into `status` and the URL it ended at after any
-// redirects into `finalUrl` when given; empty on failure.
+// redirects into `finalUrl` when given; empty with a status of 0 on failure,
+// which a URL that is not http(s) is, and a body cut short by a timeout,
+// kHttpDeadlineMs or unloading.
 std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
                     std::wstring* finalUrl) {
     if (status) {
@@ -6662,14 +6673,20 @@ std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
     wchar_t extra[2048];
     uc.lpszExtraInfo = extra;
     uc.dwExtraInfoLength = ARRAYSIZE(extra);
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
+    // WinHTTP cracks an ftp: URL too, and would then ask its host over HTTP.
+    if (!IsWebUrl(url) || !WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
         return {};
     }
     std::wstring object = std::wstring(path) + extra;
     std::string body;
+    ULONGLONG began = GetTickCount64();
     HINTERNET s = WinHttpOpen(L"MetrologyStartMenu/" WH_MOD_VERSION,
                               WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (s) {
+        WinHttpSetTimeouts(s, kHttpResolveMs, kHttpConnectMs, kHttpSendMs,
+                           kHttpReceiveMs);
+    }
     HINTERNET c = s ? WinHttpConnect(s, host, uc.nPort, 0) : nullptr;
     HINTERNET r = c ? WinHttpOpenRequest(
                           c, L"GET", object.c_str(), nullptr, WINHTTP_NO_REFERER,
@@ -6677,8 +6694,26 @@ std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
                           uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE
                                                               : 0)
                     : nullptr;
-    if (r && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+    // No server is sent the user's own credentials, and as the policy leaves
+    // out a host named by its IP address, no challenge is answered at all.
+    DWORD logon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+    DWORD noAuth = WINHTTP_DISABLE_AUTHENTICATION;
+    bool safe = r &&
+                WinHttpSetOption(r, WINHTTP_OPTION_AUTOLOGON_POLICY, &logon,
+                                 sizeof(logon)) &&
+                WinHttpSetOption(r, WINHTTP_OPTION_DISABLE_FEATURE, &noAuth,
+                                 sizeof(noAuth));
+    if (r) {
+        // WinHTTP waits 90s for the headers unless told otherwise.
+        DWORD headers = (DWORD)kHttpDeadlineMs;
+        WinHttpSetOption(r, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &headers,
+                         sizeof(headers));
+    }
+    // Whether the body came whole, or as much of it as `cap` allows.
+    bool whole = false;
+    if (safe && !g_unloading &&
+        WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                           WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(r, nullptr)) {
         DWORD size = sizeof(DWORD);
         if (status) {
@@ -6697,18 +6732,52 @@ std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
                 *finalUrl = ended.c_str();
             }
         }
-        DWORD avail = 0;
-        while (WinHttpQueryDataAvailable(r, &avail) && avail &&
-               body.size() < cap) {
+        while (!whole && !g_unloading) {
+            ULONGLONG spent = GetTickCount64() - began;
+            if (spent >= kHttpDeadlineMs) break;
+            // A read may wait no longer than what is left of the deadline.
+            DWORD wait = (DWORD)std::min<ULONGLONG>(kHttpReceiveMs,
+                                                    kHttpDeadlineMs - spent);
+            WinHttpSetOption(r, WINHTTP_OPTION_RECEIVE_TIMEOUT, &wait,
+                             sizeof(wait));
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(r, &avail)) break;
+            avail = (DWORD)std::min<size_t>(avail, cap - body.size());
+            if (!avail) {
+                whole = true;
+                break;
+            }
             std::string chunk(avail, '\0');
             DWORD read = 0;
-            WinHttpReadData(r, chunk.data(), avail, &read);
+            if (!WinHttpReadData(r, chunk.data(), avail, &read)) break;
             body.append(chunk.data(), read);
+            whole = !read;
+        }
+        // A connection closed early ends the data without an error.
+        DWORD length = 0;
+        size = sizeof(length);
+        if (whole &&
+            WinHttpQueryHeaders(
+                r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                WINHTTP_HEADER_NAME_BY_INDEX, &length, &size,
+                WINHTTP_NO_HEADER_INDEX) &&
+            body.size() < std::min<size_t>(length, cap)) {
+            whole = false;
         }
     }
     if (r) WinHttpCloseHandle(r);
     if (c) WinHttpCloseHandle(c);
     if (s) WinHttpCloseHandle(s);
+    // Part of a document would be parsed, or saved as an icon, as all of it.
+    if (!whole) {
+        if (!body.empty() && !g_unloading) {
+            Log(L"[http] %s: cut off after %llu ms and %zu bytes", host,
+                GetTickCount64() - began, body.size());
+        }
+        body.clear();
+        if (status) *status = 0;
+        if (finalUrl) finalUrl->clear();
+    }
     return body;
 }
 

@@ -91,6 +91,21 @@ TEST(FetchFeed_RefusesOtherSchemes) {
 }
 
 
+// HTTP GET REFUSAL TEST
+// Checks that HttpGet gives nothing, with a status of 0 and no final URL,
+// for what is not an http(s) URL; nothing here reaches the network.
+TEST(HttpGet_RefusesWhatIsNotHttp) {
+    for (auto url : {L"", L"not a url", L"file:///C:/Windows/win.ini",
+                     L"ftp://example.com/x", L"C:\\Windows\\win.ini"}) {
+        DWORD status = 200;
+        std::wstring at = L"unset";
+        CHECK(HttpGet(url, &status, 1 << 20, &at).empty());
+        CHECK_EQ(status, 0u);
+        CHECK_EQ(at, L"");
+    }
+}
+
+
 // CALENDAR URL TEST
 // Checks that CalendarUrl makes an "ics:" key from https and webcal
 // addresses only.
