@@ -2847,11 +2847,47 @@ bool IsWebUrl(std::wstring const& text) {
 }
 
 
+// NETWORK PATH CHECKER
+// Checks whether `path` starts with two slashes of either kind, as a UNC
+// path does, so that opening it could reach another host.
+bool IsNetworkPath(std::wstring const& path) {
+    auto slash = [](wchar_t c) { return c == L'\\' || c == L'/'; };
+    return path.size() >= 2 && slash(path[0]) && slash(path[1]);
+}
+
+
+// LOADABLE IMAGE URI CHECKER
+// Checks whether an image may be loaded from `uri`: a web URL (IsWebUrl) or
+// a file: URI of a local path, or with `network` any file: URI, which only
+// a source the user chose may ask for.
+bool IsLoadableImageUri(std::wstring const& uri, bool network = false) {
+    if (IsWebUrl(uri)) {
+        return true;
+    }
+    if (Lower(uri.substr(0, 5)) != L"file:") {
+        return false;
+    }
+    if (network) {
+        return true;
+    }
+    // "file:///" has an empty host, unless a further slash starts one.
+    if (uri.size() < 9 || uri.compare(5, 3, L"///") != 0 || uri[8] == L'/' ||
+        uri[8] == L'\\') {
+        return false;
+    }
+    wchar_t path[4096];
+    DWORD n = ARRAYSIZE(path);
+    // Converted too, as escaped slashes can still spell a network path.
+    return SUCCEEDED(PathCreateFromUrlW(uri.c_str(), path, &n, 0)) &&
+           !IsNetworkPath(path);
+}
+
+
 // IMAGE URI RESOLVER
 // Resolves app `aumid`'s image source to a URI UriImage can load: web URIs
 // pass through, while file, ms-appx, ms-appdata and relative sources (joined
-// to `base`, a notification's baseUri) become file URIs of files that exist,
-// empty when there is none.
+// to `base`, a notification's baseUri) become file URIs of local files that
+// exist, empty when there is none or the source names a network path.
 std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base,
                              std::wstring src, AssetContext const& ctx) {
     constexpr wchar_t kSpace[] = L" \t\r\n";
@@ -2889,12 +2925,17 @@ std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base
             }
             path = buf;
         }
+        // Refused before the probe, which would itself reach the other host.
+        if (IsNetworkPath(path)) {
+            return {};
+        }
         // Apps delete toast images from temp and cache folders over time.
         DWORD attrs = GetFileAttributesW(path.c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
             return {};
         }
-        return scheme == L"file" ? src : FileUri(path);
+        // Made anew, so that UriImage gets the one form it takes.
+        return FileUri(path);
     }
     size_t bang = aumid.find(L'!');
     if ((scheme != L"ms-appx" && scheme != L"ms-appdata") ||
@@ -6923,9 +6964,9 @@ int64_t SteamNewsMaxAge() {
 
 // FEED PARSER
 // Parses RSS or Atom document `body` into `feed`'s title and newest 5 items,
-// each with its description (FeedDescription) and its link only when that is
-// a web URL (IsWebUrl); throws winrt::hresult_error, leaving what it had
-// read, when `body` is not XML.
+// each with its description (FeedDescription) and its link and image only
+// when they are web URLs (IsWebUrl); throws winrt::hresult_error, leaving
+// what it had read, when `body` is not XML.
 void ParseFeed(std::string const& body, Feed& feed) {
     wx::XmlDocument doc;
     wx::XmlLoadSettings settings;
@@ -6951,9 +6992,14 @@ void ParseFeed(std::string const& body, Feed& feed) {
                               : ChildValue(c, L"link"));
         // The shell opens whatever a link names, so only a web page is kept.
         if (!IsWebUrl(item.link)) item.link.clear();
-        item.image = ChildValue(c, L"thumbnail", L"url");
-        if (item.image.empty()) item.image = ChildValue(c, L"content", L"url");
-        if (item.image.empty()) item.image = ChildValue(c, L"enclosure", L"url");
+        // Start loads an image as the tile draws, so only a web URL is kept.
+        for (auto local : {L"thumbnail", L"content", L"enclosure"}) {
+            std::wstring image = Trim(ChildValue(c, local, L"url"));
+            if (IsWebUrl(image)) {
+                item.image = image;
+                break;
+            }
+        }
         std::wstring date = atom ? ChildValue(c, L"published") : ChildValue(c, L"pubDate");
         if (date.empty()) date = ChildValue(c, atom ? L"updated" : L"date");
         item.published = FeedDate(date);
@@ -8904,7 +8950,7 @@ bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
 bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
     retry = false;
     std::string bytes;
-    if (uri.starts_with(L"http")) {
+    if (IsWebUrl(uri)) {
         DWORD status = 0;
         bytes = HttpGet(uri, &status);
         if (status < 200 || status >= 300) {
@@ -9033,11 +9079,13 @@ xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
 // GLASS CUSTOM ICON MAKER
 // Makes custom icon `uri` in glass, `w` by `h`, fitted whole or with `fill`
 // cropped to fill (to a circle when `circle`), or returns `appIcon` while
-// it decodes and when it cannot (GlassUriBitmap).
+// it decodes and when it cannot (GlassUriBitmap) or may not
+// (IsLoadableImageUri, a file on a network path only with `network`).
 FrameworkElement GlassCustomIcon(FrameworkElement const& appIcon,
                                  std::wstring const& uri, double w, double h,
-                                 bool fill = false, bool circle = false) {
-    if (!(uri.starts_with(L"http") || uri.starts_with(L"file:"))) {
+                                 bool fill = false, bool circle = false,
+                                 bool network = false) {
+    if (!IsLoadableImageUri(uri, network)) {
         return appIcon;
     }
     auto bitmap = GlassUriBitmap(uri, std::max(w, h));
@@ -12344,10 +12392,12 @@ std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
 
 
 // URI IMAGE MAKER
-// Makes an Image for a web or file URL, or nullptr for anything else, such
-// as a package image that ResolveAppImages found no file for.
-xc::Image UriImage(std::wstring const& src, xm::Stretch stretch) {
-    if (!(src.starts_with(L"http") || src.starts_with(L"file:"))) {
+// Makes an Image for a web or file URL (IsLoadableImageUri, a file on a
+// network path only with `network`), or nullptr for anything else, such as
+// a package image that ResolveAppImages found no file for.
+xc::Image UriImage(std::wstring const& src, xm::Stretch stretch,
+                   bool network = false) {
+    if (!IsLoadableImageUri(src, network)) {
         return nullptr;
     }
     try {
@@ -12468,12 +12518,13 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 // Overlays `appLogo` with a notification's logo or a custom icon from web or
 // file URI `src` once it loads, `size` wide and `height` (0 for `size`) tall,
 // cropped to fill (to a circle when `circle`) or fitted whole when `fit`;
-// else returns `appLogo` alone.
+// else, or when `src` may not be loaded (IsLoadableImageUri, a file on a
+// network path only with `network`), returns `appLogo` alone.
 FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
                              std::wstring const& src, bool circle,
                              double size = kBrandLogo, bool fit = false,
-                             double height = 0) {
-    if (!(src.starts_with(L"http") || src.starts_with(L"file:"))) {
+                             double height = 0, bool network = false) {
+    if (!IsLoadableImageUri(src, network)) {
         return appLogo;
     }
     try {
@@ -12539,13 +12590,18 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
     } else {
         icon = AppImage(chrome.id, size, true, true);
     }
+    // The user chose a custom icon, so it may be on a network path.
     if (GlassIcons()) {
         return boxW > 0 ? GlassCustomIcon(icon, chrome.image, boxW,
-                                          boxH > 0 ? boxH : boxW)
-                        : GlassCustomIcon(icon, chrome.image, size, size);
+                                          boxH > 0 ? boxH : boxW, false,
+                                          false, true)
+                        : GlassCustomIcon(icon, chrome.image, size, size,
+                                          false, false, true);
     }
-    return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH)
-                    : OverlayLogo(icon, chrome.image, false, size, true);
+    return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH,
+                                  true)
+                    : OverlayLogo(icon, chrome.image, false, size, true, 0,
+                                  true);
 }
 
 
@@ -12745,7 +12801,8 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
         img = xc::Image();
         img.Source(IconBitmap(thumb.image));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb.uri, xm::Stretch::UniformToFill))) {
+    } else if ((img = UriImage(thumb.uri, xm::Stretch::UniformToFill,
+                               true))) {
         // Decoded near tile size, not at the photo's own.
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
             bitmap.DecodePixelWidth(512);
@@ -12809,7 +12866,8 @@ xc::Grid GalleryFace(std::shared_ptr<JumpThumb const> const& thumb,
         img = xc::Image();
         img.Source(GalleryBitmap(thumb));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb->uri, xm::Stretch::UniformToFill))) {
+    } else if ((img = UriImage(thumb->uri, xm::Stretch::UniformToFill,
+                               true))) {
         // Decoded near tile size, not at the photo's own.
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
             bitmap.DecodePixelWidth(kGalleryPx[std::size(kGalleryPx) - 1]);
@@ -12976,7 +13034,7 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
     } else {
         base = hero;
     }
-    auto img = UriImage(logo, xm::Stretch::Uniform);
+    auto img = UriImage(logo, xm::Stretch::Uniform, true);
     // In glass the logo waits for its decode (DecodeGlassUris redraws), on
     // the icon face, and is left out if it cannot be decoded.
     bool glassLogo = img && GlassIcons();

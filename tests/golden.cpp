@@ -120,9 +120,8 @@ TEST(Golden_IcsEvents) {
 // Checks each feed fixture's parsed title and items against its .items.txt
 // golden.
 //
-// TODO: these goldens hold today's defects, to be rewritten with -Update by
-// the fixes: #72 drops the file: image in feed-rss, and #73 refuses
-// feed-dtd.
+// TODO: feed-dtd's golden holds today's defect, to be rewritten with -Update
+// by #73, which refuses it.
 TEST(Golden_ParseFeed) {
     for (auto name : kFeedFixtures) {
         Feed feed;
@@ -173,4 +172,40 @@ TEST(ParseFeed_BadAndEmptyDocuments) {
     ParseFeed("<html><title>A page</title><item><title>x</title></item></html>", html);
     CHECK_EQ(html.title, L"A page");
     CHECK_EQ(html.items.size(), 1u);
+}
+
+
+// FEED LINK AND IMAGE TEST
+// Checks that ParseFeed keeps an item's link and image only when they are
+// web URLs, trimmed, and takes the first image candidate that is one.
+TEST(ParseFeed_KeepsWebLinksAndImagesOnly) {
+    // Parses a feed of one item with `inner` inside it.
+    auto item = [](std::string const& inner) {
+        Feed feed;
+        ParseFeed("<rss xmlns:media=\"http://search.yahoo.com/mrss/\"><channel>"
+                  "<item><title>t</title>" + inner + "</item></channel></rss>",
+                  feed);
+        CHECK_EQ(feed.items.size(), 1u);
+        return feed.items.empty() ? FeedItem() : feed.items[0];
+    };
+    CHECK_EQ(item("<link> HTTPS://a.com/p\n</link>").link, L"HTTPS://a.com/p");
+    for (auto link : {"file:///C:/Windows/System32/calc.exe", "C:\\Windows\\notepad.exe",
+                      "\\\\server\\share\\a.exe", "ms-settings:display",
+                      "javascript:alert(1)", "search-ms:query=x", "/relative",
+                      "https://", ""}) {
+        CHECK_EQ(item(std::string("<link>") + link + "</link>").link, L"");
+    }
+    CHECK_EQ(item("<enclosure url=\" https://a.com/i.jpg \"/>").image,
+             L"https://a.com/i.jpg");
+    for (auto image : {"file://server/share/i.jpg", "file:///C:/i.jpg",
+                       "\\\\server\\share\\i.jpg", "/i.jpg", "ms-appx:///i.jpg"}) {
+        CHECK_EQ(item(std::string("<enclosure url=\"") + image + "\"/>").image, L"");
+    }
+    // A thumbnail that is no web URL gives way to an enclosure that is.
+    CHECK_EQ(item("<media:thumbnail url=\"file://server/share/t.jpg\"/>"
+                  "<enclosure url=\"https://a.com/e.jpg\"/>").image,
+             L"https://a.com/e.jpg");
+    CHECK_EQ(item("<media:thumbnail url=\"https://a.com/t.jpg\"/>"
+                  "<enclosure url=\"https://a.com/e.jpg\"/>").image,
+             L"https://a.com/t.jpg");
 }

@@ -21,7 +21,7 @@ description: Escaped twice & still text
 ---
 title: A link and an image that are not web addresses
 link: 
-image: file://fileserver.example.com/share/x.png
+image: 
 published: 0
 description: No date at all
 ---

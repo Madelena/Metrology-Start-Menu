@@ -234,9 +234,50 @@ TEST(PictureSource_UrlOrPath) {
 }
 
 
+// LOADABLE IMAGE URI TEST
+// Checks that IsLoadableImageUri takes web URLs and file URIs of local
+// paths, as FileUri makes them, and a network path's only when told to.
+TEST(IsLoadableImageUri_WebAndLocalFiles) {
+    CHECK(IsLoadableImageUri(L"https://x.com/a.png"));
+    CHECK(IsLoadableImageUri(L"HTTP://x.com/a.png"));
+    CHECK(IsLoadableImageUri(L"file:///C:/Icons/a.png"));
+    CHECK(IsLoadableImageUri(L"FILE:///C:/Icons/a.png"));
+    CHECK(IsLoadableImageUri(L"file:///C:/My%20Icons/a%20b.png"));
+    CHECK(IsLoadableImageUri(FileUri(L"C:\\My Icons\\a b.png")));
+    CHECK(IsLoadableImageUri(FileUri(g_test.temp + L"\\images\\a.png")));
+    for (auto refused : {L"", L"a.png", L"C:\\Icons\\a.png", L"httpx://x.com/a.png",
+                         L"https://", L"ftp://x.com/a.png", L"data:image/png;base64,AA",
+                         L"ms-appx:///Assets/a.png", L"filex:///C:/a.png",
+                         L"file:", L"file:///", L"file:C:/a.png", L"file:/C:/a.png"}) {
+        CHECK(!IsLoadableImageUri(refused));
+        CHECK(!IsLoadableImageUri(refused, true) ||
+              std::wstring_view(refused).starts_with(L"file:"));
+    }
+    // A host, or a path that spells one, is taken only from the user.
+    for (auto remote : {L"file://server/share/a.png", L"file://localhost/C:/a.png",
+                        L"file:////server/share/a.png",
+                        L"file://///server/share/a.png",
+                        L"file:///\\server\\share\\a.png",
+                        L"file:///%5C%5Cserver/share/a.png",
+                        L"file:///%2F%2Fserver/share/a.png",
+                        L"file:\\\\server\\share\\a.png"}) {
+        CHECK(!IsLoadableImageUri(remote));
+        CHECK(IsLoadableImageUri(remote, true));
+    }
+    CHECK_EQ(FileUri(L"\\\\server\\share\\a.png"), L"file://server/share/a.png");
+    CHECK(IsNetworkPath(L"\\\\server\\share"));
+    CHECK(IsNetworkPath(L"//server/share"));
+    CHECK(IsNetworkPath(L"\\\\?\\C:\\a.png"));
+    CHECK(!IsNetworkPath(L"C:\\a.png"));
+    CHECK(!IsNetworkPath(L"\\a.png"));
+    CHECK(!IsNetworkPath(L""));
+}
+
+
 // RESOLVE IMAGE URI WEB AND FILE TEST
 // Checks ResolveImageUri without a package: web sources pass through, and
-// file URIs and bare drive paths resolve only when the file exists.
+// file URIs and bare drive paths resolve only when the file exists and is
+// not on a network path.
 TEST(ResolveImageUri_WebAndFileSources) {
     AssetContext ctx;
     std::wstring file = MakeTestFile(L"images\\a b.png");
@@ -253,9 +294,19 @@ TEST(ResolveImageUri_WebAndFileSources) {
     CHECK_EQ(ResolveImageUri(L"", L"", file + L".missing", ctx), L"");
     // A folder is not an image.
     CHECK_EQ(ResolveImageUri(L"", L"", g_test.temp + L"\\images", ctx), L"");
-    // TODO: #72 makes it refuse a file: source with a host, and a path that
-    // starts with two backslashes, without probing them; not pinned here,
-    // since today's probe would go out to the network.
+    // Every file URI comes back in FileUri's form.
+    CHECK_EQ(ResolveImageUri(L"", L"", L"FILE:///" + file, ctx), uri);
+    // A network path is refused unprobed, however it is spelled.
+    for (auto remote : {L"file://server.invalid/share/x.png",
+                        L"file:////server.invalid/share/x.png",
+                        L"file://///server.invalid/share/x.png",
+                        L"file:\\\\server.invalid\\share\\x.png",
+                        L"FILE://server.invalid/share/x.png",
+                        L"file://server.invalid@/share/x.png"}) {
+        CHECK_EQ(ResolveImageUri(L"", L"", remote, ctx), L"");
+        CHECK_EQ(ResolveImageUri(L"", L"file://server.invalid/share", L"x.png", ctx),
+                 L"");
+    }
     CHECK_EQ(ResolveImageUri(L"", L"https://cdn.x.com/img", L"a.png", ctx),
              L"https://cdn.x.com/img/a.png");
     CHECK_EQ(ResolveImageUri(L"", L"https://cdn.x.com/img/", L"a.png", ctx),
