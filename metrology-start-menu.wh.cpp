@@ -956,6 +956,15 @@ std::wstring SiteUrl(std::wstring const& id) {
 }
 
 
+// WINDOW DPI READER
+// Reads `wnd`'s DPI, or when there is no window or no answer, `fallback`, or
+// with no fallback given the system's.
+UINT WindowDpi(HWND wnd, UINT fallback = 0) {
+    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
+    return dpi ? dpi : fallback ? fallback : GetDpiForSystem();
+}
+
+
 
 // =============================================================================
 // TILE PLACEMENT
@@ -2986,8 +2995,7 @@ std::wstring Lower(std::wstring s) {
 AssetContext ReadAssetContext() {
     AssetContext ctx;
     HWND wnd = FindStartWindow();
-    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
-    ctx.scale = MulDiv(dpi ? dpi : GetDpiForSystem(), 100, 96);
+    ctx.scale = MulDiv(WindowDpi(wnd), 100, 96);
     DWORD light = 1, size = sizeof(light);
     SHRegGetValueW(HKEY_CURRENT_USER,
                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -17157,10 +17165,7 @@ int FitColumns(std::wstring* where = nullptr) {
     if (!GetMonitorInfoW(monitor, &info)) {
         return kMaxColumns;
     }
-    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
-    if (!dpi) {
-        dpi = GetDpiForSystem();
-    }
+    UINT dpi = WindowDpi(wnd);
     int w = info.rcWork.right - info.rcWork.left;
     int h = info.rcWork.bottom - info.rcWork.top;
     // A running slide counts at its widest, so no refit during it can add a
@@ -17225,8 +17230,7 @@ void RenderTiles() {
     g_newsDaysRendered = g_settings.steamNewsDays;
     g_animationRendered = g_settings.tileAnimation;
     HWND wnd = FindStartWindow();
-    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
-    g_iconScale = (dpi ? dpi : GetDpiForSystem()) / 96.0;
+    g_iconScale = WindowDpi(wnd) / 96.0;
     g_newGroupZones.clear();
     g_groupViews.clear();
     g_previewGroup = -1;
@@ -19472,13 +19476,12 @@ constexpr float kWebPictureFit = 4.0f / 3;
 float PictureSide() {
     HWND wnd = FindStartWindow();
     MONITORINFO mi{sizeof mi};
-    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
     float side = 2560;
     HMONITOR monitor = MonitorFromWindow(wnd, MONITOR_DEFAULTTOPRIMARY);
     if (GetMonitorInfoW(monitor, &mi)) {
         LONG px = (std::max)(mi.rcMonitor.right - mi.rcMonitor.left,
                              mi.rcMonitor.bottom - mi.rcMonitor.top);
-        side = (float)px * 96 / (dpi ? dpi : GetDpiForSystem());
+        side = (float)px * 96 / WindowDpi(wnd);
     }
     return side;
 }
@@ -19737,11 +19740,9 @@ void RoundFrame() {
         if (tint) tint.CornerRadius(corners);
     }
     if (g_frameStroke) {
-        HWND wnd = FindStartWindow();
-        UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
         // One physical pixel, as layout rounding widens 1 DIP at 150% to 2px.
-        g_frameStroke.BorderThickness(
-            ThicknessHelper::FromUniformLength(96.0 / (dpi ? dpi : GetDpiForSystem())));
+        g_frameStroke.BorderThickness(ThicknessHelper::FromUniformLength(
+            96.0 / WindowDpi(FindStartWindow())));
         g_frameStroke.CornerRadius(corners);
         g_frameStroke.BorderBrush(g_dark ? Brush(0x33, 0xFF, 0xFF, 0xFF)
                                          : Brush(0x33, 0, 0, 0));
@@ -21380,8 +21381,7 @@ bool ReadStartGeometry(StartGeometry& geo) {
         return false;
     }
     geo.work = info.rcWork;
-    UINT dpi = GetDpiForWindow(geo.wnd);
-    geo.scale = 96.0 / (dpi ? dpi : GetDpiForSystem());
+    geo.scale = 96.0 / WindowDpi(geo.wnd);
     geo.width = (geo.window.right - geo.window.left) * geo.scale;
     geo.height = (geo.window.bottom - geo.window.top) * geo.scale;
     // Zero where the window stops at the work area, as the shell sizes it.
@@ -23589,8 +23589,7 @@ void PublishStartRect() {
         g_startRectPublished = {};
         g_startRectMoved = {};
     }
-    UINT dpi = GetDpiForWindow(start);
-    double px = (dpi ? dpi : 96) / 96.0;
+    double px = WindowDpi(start, 96) / 96.0;
     wf::Rect b = StartLayoutBounds();
     if (b.Width <= 0 || b.Height <= 0) return;
     auto at = [px](LONG origin, float dips) {
@@ -23667,8 +23666,7 @@ std::optional<RECT> ReadStartRect(HWND* owner = nullptr) {
 std::optional<RECT> SearchTarget(HWND hwnd, SIZE size) {
     auto start = ReadStartRect();
     if (!start) return start;
-    UINT dpi = GetDpiForWindow(hwnd);
-    double px = (dpi ? dpi : 96) / 96.0;
+    double px = WindowDpi(hwnd, 96) / 96.0;
     LONG inset = (LONG)std::lround(kSearchBottomInset * px);
     LONG x = (start->left + start->right - size.cx) / 2;
     LONG bottom = start->bottom + inset;

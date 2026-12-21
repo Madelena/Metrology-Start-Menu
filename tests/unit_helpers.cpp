@@ -332,3 +332,20 @@ TEST(ForEachEntry_SeesAllAndStopsWhenTold) {
     std::error_code ignored;
     std::filesystem::remove_all(dir, ignored);
 }
+
+
+// WINDOW DPI READER TEST
+// Checks that WindowDpi reads a window's DPI, and without one the fallback
+// given, else the system's.
+TEST(WindowDpi_FallsBackAsAsked) {
+    CHECK_EQ(WindowDpi(nullptr), GetDpiForSystem());
+    CHECK_EQ(WindowDpi(nullptr, 96), 96u);
+    CHECK_EQ(WindowDpi(nullptr, 144), 144u);
+    HWND wnd = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 0, 0,
+                               nullptr, nullptr, nullptr, nullptr);
+    CHECK(wnd != nullptr);
+    CHECK(GetDpiForWindow(wnd) != 0);
+    CHECK_EQ(WindowDpi(wnd), GetDpiForWindow(wnd));
+    CHECK_EQ(WindowDpi(wnd, 96), GetDpiForWindow(wnd));
+    DestroyWindow(wnd);
+}
