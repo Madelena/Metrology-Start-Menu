@@ -22961,17 +22961,45 @@ void RunSearchThread() {
 // Start hides.
 void RunWorker() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
+    // Failures logged so far, so one that repeats every pass is logged once.
+    std::set<std::wstring> logged;
+    // Runs `step` and reports whether it finished: an exception escaping a
+    // std::thread would end Start, so it is logged, once per kind, as `name`.
+    auto guarded = [&logged](wchar_t const* name, auto&& step) {
+        wchar_t why[160];
+        try {
+            step();
+            return true;
+        } catch (winrt::hresult_error const& e) {
+            _snwprintf_s(why, _TRUNCATE, L"%s failed: %08X", name,
+                         (unsigned)e.code().value);
+        } catch (std::exception const& e) {
+            _snwprintf_s(why, _TRUNCATE, L"%s failed: %.100S", name, e.what());
+        } catch (...) {
+            _snwprintf_s(why, _TRUNCATE, L"%s failed: unknown exception", name);
+        }
+        if (logged.size() < 32 && logged.insert(why).second) {
+            Log(L"[worker] %s", why);
+        }
+        return false;
+    };
     // The ids and names last published, which a refresh compares against.
     std::map<std::wstring, std::wstring> known;
-    for (auto const& app : *apps) known[app.id] = KnownName(app);
-    {
+    bool listed = guarded(L"first app list", [&] {
+        auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
+        for (auto const& app : *apps) known[app.id] = KnownName(app);
         std::lock_guard lock(g_pendingMutex);
         g_pendingApps = apps;
+    });
+    // A refresh is the second try at a list that could not be read.
+    if (!listed) {
+        known.clear();
+        RequestAppsRefresh(kAskOpen);
     }
-    apps = nullptr;
-    AppWatch watch = WatchApps();
-    StartWatch startWatch = WatchStartSettings();
+    AppWatch watch;
+    guarded(L"app watch", [&] { watch = WatchApps(); });
+    StartWatch startWatch;
+    guarded(L"Start settings watch", [&] { startWatch = WatchStartSettings(); });
     // The wake event, then the folders' change handles, then the Start
     // settings keys' events, which the wait's index tells apart.
     std::vector<HANDLE> waits{g_workerWake};
@@ -22983,7 +23011,8 @@ void RunWorker() {
     bool startDue = true;
     // The account name, first the local one, then once a pass has reached
     // Start's window, the directory's (ReadDisplayName).
-    std::wstring userName = ReadUserName();
+    std::wstring userName;
+    guarded(L"user name", [&] { userName = ReadUserName(); });
     bool displayNameDue = true, reachedStart = false;
     // When each listed app was first installed, read again after the list
     // changes; the sections picked last; and whether to pick them again.
@@ -23001,134 +23030,149 @@ void RunWorker() {
     int asked = 0;
     ULONGLONG askedFirst = 0, askedLast = 0, recheckAt = 0;
     while (!g_unloading) {
-        ULONGLONG now = GetTickCount64();
-        if (int ask = g_appsAsked.exchange(0)) {
-            if (!asked) askedFirst = now;
-            asked |= ask;
-            askedLast = now;
-            // Start opening reads the Start settings too, in case a watch failed.
-            startDue |= (ask & kAskOpen) != 0;
-        }
-        // Launches from the last opening change Most used.
-        if (g_sectionsAsked.exchange(false)) {
-            sectionsAt = now + kSectionsDelayMs;
-        }
-        if (sectionsAt && now >= sectionsAt) {
-            sectionsAt = 0;
-            sectionsDue = true;
-        }
-        if (displayNameDue && reachedStart) {
-            displayNameDue = false;
-            std::wstring display = ReadDisplayName();
-            Log(L"[start] directory display name: %s",
-                display.empty() ? L"none" : display.c_str());
-            if (!display.empty() && display != userName) {
-                userName = std::move(display);
+        bool passed = guarded(L"pass", [&] {
+            ULONGLONG now = GetTickCount64();
+            if (int ask = g_appsAsked.exchange(0)) {
+                if (!asked) askedFirst = now;
+                asked |= ask;
+                askedLast = now;
+                // Start opening reads the Start settings too, in case a watch
+                // failed.
+                startDue |= (ask & kAskOpen) != 0;
+            }
+            // Launches from the last opening change Most used.
+            if (g_sectionsAsked.exchange(false)) {
+                sectionsAt = now + kSectionsDelayMs;
+            }
+            if (sectionsAt && now >= sectionsAt) {
+                sectionsAt = 0;
+                sectionsDue = true;
+            }
+            if (displayNameDue && reachedStart) {
+                displayNameDue = false;
+                std::wstring display = ReadDisplayName();
+                Log(L"[start] directory display name: %s",
+                    display.empty() ? L"none" : display.c_str());
+                if (!display.empty() && display != userName) {
+                    userName = std::move(display);
+                    startDue = true;
+                }
+            }
+            bool startPublished = false;
+            if (startDue) {
+                startDue = false;
+                startPublished = PublishStartSettings(lastStart, userName);
+                sectionsDue |= startPublished;
+            }
+            if (recheckAt && now >= recheckAt) {
+                recheckAt = 0;
+                if (!asked) askedFirst = askedLast = now;
+                asked |= kAskOpen;
+            }
+            // Start opening needs no quiet; a burst of changes does.
+            ULONGLONG quiet = (asked & kAskChange) ? kAppsQuietMs : 0;
+            bool published = false;
+            if (asked && (now - askedLast >= quiet || now - askedFirst >= kAppsMaxWaitMs)) {
+                if (asked & kAskChange) recheckAt = now + kAppsRecheckMs;
+                asked = 0;
+                // An exception escaping a std::thread would end Start.
+                try {
+                    published = RefreshApps(known);
+                    installedDue |= published;
+                } catch (winrt::hresult_error const& e) {
+                    Log(L"[apps] refresh failed: %08X", e.code().value);
+                } catch (...) {
+                    Log(L"[apps] refresh failed: unknown exception");
+                }
+            }
+            // A new app list or Start settings read is injected at once, not at
+            // the next 2s pass.
+            if (published || startPublished || !lastPass || now - lastPass >= 2000) {
+                lastPass = now;
+                // Timed rather than counted, so a changed interval applies at
+                // once.
+                bool pollDue =
+                    !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
+                if (pollDue) {
+                    lastPoll = now;
+                }
+                // Feeds are checked every pass, so their refresh and a new RSS
+                // tile's first fetch never wait for the notification poll.
+                try {
+                    PollLiveData(lastLive, lastSignature, pollDue);
+                } catch (winrt::hresult_error const& e) {
+                    Log(L"[live] poll failed: %08X", e.code().value);
+                } catch (std::exception const& e) {
+                    Log(L"[live] poll failed: %S", e.what());
+                } catch (...) {
+                    Log(L"[live] poll failed: unknown exception");
+                }
+                if (HWND wnd = FindStartWindow()) {
+                    RunFromWindowThread(wnd, Inject);
+                    reachedStart = true;
+                }
+            }
+            // After the pass, so a new list shows before its install times are
+            // read.
+            if ((installedDue || sectionsDue) && lastStart) {
+                try {
+                    if (installedDue) {
+                        installedDue = false;
+                        installed = ReadInstallTimes(known);
+                    }
+                    sectionsDue = false;
+                    // A new pick is injected at once, by a pass at the next
+                    // turn.
+                    if (PublishAppSections(PickAppSections(*lastStart, installed, known),
+                                           lastSections)) {
+                        lastPass = 0;
+                    }
+                } catch (winrt::hresult_error const& e) {
+                    Log(L"[sections] failed: %08X", e.code().value);
+                } catch (...) {
+                    Log(L"[sections] failed: unknown exception");
+                }
+            }
+            ULONGLONG t = GetTickCount64();
+            ULONGLONG timeout = 2000 - std::min<ULONGLONG>(2000, t - lastPass);
+            if (asked) timeout = std::min<ULONGLONG>(timeout, 250);
+            if (recheckAt) timeout = std::min<ULONGLONG>(timeout, recheckAt > t ? recheckAt - t : 0);
+            if (sectionsAt) timeout = std::min<ULONGLONG>(timeout, sectionsAt > t ? sectionsAt - t : 0);
+            if (displayNameDue && reachedStart) timeout = 0;
+            // Pumps messages too, so COM can call into this apartment while it
+            // waits.
+            DWORD r = MsgWaitForMultipleObjects((DWORD)waits.size(), waits.data(), FALSE,
+                                                (DWORD)timeout, QS_ALLINPUT);
+            size_t index = r - WAIT_OBJECT_0;
+            if (index >= firstStart && index < waits.size()) {
+                // Armed again before the read, so no change in between is
+                // missed.
+                ArmStartWatch(startWatch, index - firstStart);
                 startDue = true;
-            }
-        }
-        bool startPublished = false;
-        if (startDue) {
-            startDue = false;
-            startPublished = PublishStartSettings(lastStart, userName);
-            sectionsDue |= startPublished;
-        }
-        if (recheckAt && now >= recheckAt) {
-            recheckAt = 0;
-            if (!asked) askedFirst = askedLast = now;
-            asked |= kAskOpen;
-        }
-        // Start opening needs no quiet; a burst of changes does.
-        ULONGLONG quiet = (asked & kAskChange) ? kAppsQuietMs : 0;
-        bool published = false;
-        if (asked && (now - askedLast >= quiet || now - askedFirst >= kAppsMaxWaitMs)) {
-            if (asked & kAskChange) recheckAt = now + kAppsRecheckMs;
-            asked = 0;
-            // An exception escaping a std::thread would end Start.
-            try {
-                published = RefreshApps(known);
-                installedDue |= published;
-            } catch (winrt::hresult_error const& e) {
-                Log(L"[apps] refresh failed: %08X", e.code().value);
-            } catch (...) {
-                Log(L"[apps] refresh failed: unknown exception");
-            }
-        }
-        // A new app list or Start settings read is injected at once, not at
-        // the next 2s pass.
-        if (published || startPublished || !lastPass || now - lastPass >= 2000) {
-            lastPass = now;
-            // Timed rather than counted, so a changed interval applies at once.
-            bool pollDue =
-                !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
-            if (pollDue) {
-                lastPoll = now;
-            }
-            // Feeds are checked every pass, so their refresh and a new RSS
-            // tile's first fetch never wait for the notification poll.
-            try {
-                PollLiveData(lastLive, lastSignature, pollDue);
-            } catch (winrt::hresult_error const& e) {
-                Log(L"[live] poll failed: %08X", e.code().value);
-            } catch (std::exception const& e) {
-                Log(L"[live] poll failed: %S", e.what());
-            } catch (...) {
-                Log(L"[live] poll failed: unknown exception");
-            }
-            if (HWND wnd = FindStartWindow()) {
-                RunFromWindowThread(wnd, Inject);
-                reachedStart = true;
-            }
-        }
-        // After the pass, so a new list shows before its install times are read.
-        if ((installedDue || sectionsDue) && lastStart) {
-            try {
-                if (installedDue) {
-                    installedDue = false;
-                    installed = ReadInstallTimes(known);
+            } else if (r > WAIT_OBJECT_0 && index < waits.size()) {
+                FindNextChangeNotification(waits[index]);
+                RequestAppsRefresh(kAskChange);
+            } else if (r == WAIT_OBJECT_0 + waits.size()) {
+                MSG msg;
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
                 }
-                sectionsDue = false;
-                // A new pick is injected at once, by a pass at the next turn.
-                if (PublishAppSections(PickAppSections(*lastStart, installed, known),
-                                       lastSections)) {
-                    lastPass = 0;
-                }
-            } catch (winrt::hresult_error const& e) {
-                Log(L"[sections] failed: %08X", e.code().value);
-            } catch (...) {
-                Log(L"[sections] failed: unknown exception");
+            } else if (r == WAIT_FAILED) {
+                // Without its handles the wait would return at once, every
+                // pass.
+                Sleep((DWORD)timeout);
             }
-        }
-        ULONGLONG t = GetTickCount64();
-        ULONGLONG timeout = 2000 - std::min<ULONGLONG>(2000, t - lastPass);
-        if (asked) timeout = std::min<ULONGLONG>(timeout, 250);
-        if (recheckAt) timeout = std::min<ULONGLONG>(timeout, recheckAt > t ? recheckAt - t : 0);
-        if (sectionsAt) timeout = std::min<ULONGLONG>(timeout, sectionsAt > t ? sectionsAt - t : 0);
-        if (displayNameDue && reachedStart) timeout = 0;
-        // Pumps messages too, so COM can call into this apartment while it waits.
-        DWORD r = MsgWaitForMultipleObjects((DWORD)waits.size(), waits.data(), FALSE,
-                                            (DWORD)timeout, QS_ALLINPUT);
-        size_t index = r - WAIT_OBJECT_0;
-        if (index >= firstStart && index < waits.size()) {
-            // Armed again before the read, so no change in between is missed.
-            ArmStartWatch(startWatch, index - firstStart);
-            startDue = true;
-        } else if (r > WAIT_OBJECT_0 && index < waits.size()) {
-            FindNextChangeNotification(waits[index]);
-            RequestAppsRefresh(kAskChange);
-        } else if (r == WAIT_OBJECT_0 + waits.size()) {
-            MSG msg;
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        } else if (r == WAIT_FAILED) {
-            // Without its handles the wait would return at once, every pass.
-            Sleep((DWORD)timeout);
+        });
+        // The pass may have thrown before its wait, and must not spin.
+        if (!passed && !g_unloading) {
+            WaitForSingleObject(g_workerWake, 2000);
         }
     }
-    UnwatchApps(watch);
-    UnwatchStartSettings(startWatch);
+    guarded(L"unwatching", [&] {
+        UnwatchApps(watch);
+        UnwatchStartSettings(startWatch);
+    });
     CoUninitialize();
 }
 
