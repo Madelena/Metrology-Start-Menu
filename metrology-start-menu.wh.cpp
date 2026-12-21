@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.17.0
+// @version         0.17.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -12596,9 +12596,9 @@ constexpr double kDescriptionGap = 2;
 
 // DESCRIPTION BODY MAKER
 // Makes a feed face's text with a description, in ContentStack's margins:
-// `headline`, its lines already capped, over `description` in captionSubtle,
-// or with no headline (nullptr) the description alone in body text, trimmed
-// with an ellipsis to the whole lines left.
+// `headline`, its lines already capped, or none (nullptr), over
+// `description` in captionSubtle, trimmed with an ellipsis to the whole lines
+// left.
 xc::Grid DescriptionBody(xc::TextBlock const& headline,
                          std::wstring const& description,
                          bool roomForBranding) {
@@ -12614,15 +12614,13 @@ xc::Grid DescriptionBody(xc::TextBlock const& headline,
     text.Text(description);
     text.TextWrapping(TextWrapping::WrapWholeWords);
     text.TextTrimming(TextTrimming::CharacterEllipsis);
+    StyleText(text, L"captionSubtle");
+    // Evenly spaced whatever the glyphs.
+    text.LineStackingStrategy(LineStackingStrategy::BlockLineHeight);
+    text.LineHeight(kDescriptionLine);
     if (headline) {
         body.Children().Append(headline);
-        StyleText(text, L"captionSubtle");
-        // Evenly spaced whatever the glyphs, as a caption under a headline.
-        text.LineStackingStrategy(LineStackingStrategy::BlockLineHeight);
-        text.LineHeight(kDescriptionLine);
         text.Margin(ThicknessHelper::FromLengths(0, kDescriptionGap, 0, 0));
-    } else {
-        StyleText(text, L"body");
     }
     text.VerticalAlignment(VerticalAlignment::Top);
     // Bounded by the star row, so its trimming ends it on a whole line.
