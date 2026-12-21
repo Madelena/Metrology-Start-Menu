@@ -1,0 +1,2 @@
+title: Fixture RSS 1.0 Feed
+items: 0

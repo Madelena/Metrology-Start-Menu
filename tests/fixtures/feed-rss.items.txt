@@ -1,0 +1,32 @@
+title: Fixture News & Notes
+items: 5
+---
+title: Plain item with an enclosure & an entity
+link: https://news.example.com/posts/1
+image: https://news.example.com/img/1.jpg
+published: 1733850000 (2024-12-10T17:00:00Z)
+description: First paragraph. Second paragraph & more.
+---
+title: Thumbnail, dc:date and content:encoded
+link: https://news.example.com/posts/2
+image: https://news.example.com/img/2-thumb.jpg
+published: 1733733000 (2024-12-09T08:30:00Z)
+description: Body from content:encoded on two lines
+---
+title: Double-escaped description and a named zone
+link:   https://news.example.com/posts/3  
+image: https://news.example.com/img/3.jpg
+published: 1733659200 (2024-12-08T12:00:00Z)
+description: Escaped twice & still text
+---
+title: A link and an image that are not web addresses
+link: javascript:alert(document.domain)
+image: file://fileserver.example.com/share/x.png
+published: 0
+description: No date at all
+---
+title: 
+link: 
+image: 
+published: 0
+description: Sentence number 1 of a long description. Sentence number 2 of a long description. Sentence number 3 of a long description. Sentence number 4 of a long description. Sentence number 5 of a long description. Sentence number 6 of a long description. Sentence number 7 of a long description. Sentence number 8 of a long description. Sentence number 9 of a long description. Sentence number 10 of a long description. Sentence number 11 of a long description. Sentence number 12 of a long description. Sentence number 13 of a long description. Sentence number 14 of a long description. Sentence number 15 of

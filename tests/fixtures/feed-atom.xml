@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+  <title>Fixture Atom Feed</title>
+  <link rel="self" href="https://atom.example.com/feed.atom"/>
+  <link rel="alternate" href="https://atom.example.com/"/>
+  <updated>2024-12-10T17:00:00Z</updated>
+  <entry>
+    <title>Two links, the alternate one second</title>
+    <link rel="replies" href="https://atom.example.com/posts/1/comments"/>
+    <link rel="alternate" type="text/html" href="https://atom.example.com/posts/1"/>
+    <id>urn:fixture:1</id>
+    <published>2024-12-10T18:00:00+01:00</published>
+    <updated>2024-12-11T09:00:00+01:00</updated>
+    <summary type="html">&lt;p&gt;A summary with &lt;a href="https://x.example.com"&gt;a link&lt;/a&gt; &amp;amp; an entity.&lt;/p&gt;</summary>
+    <content type="html">&lt;p&gt;The content is not used when there is a summary.&lt;/p&gt;</content>
+    <media:thumbnail url="https://atom.example.com/img/1.jpg"/>
+  </entry>
+  <entry>
+    <title>Only updated, only content, a relative link</title>
+    <link href="/posts/2"/>
+    <id>urn:fixture:2</id>
+    <updated>2024-12-09T12:00:00.500Z</updated>
+    <content type="html">&lt;h1&gt;Heading&lt;/h1&gt;&lt;p&gt;Content as the description.&lt;/p&gt;</content>
+  </entry>
+  <entry>
+    <title type="html">&lt;b&gt;Markup&lt;/b&gt; in a title &amp;amp; a mailto link</title>
+    <link href="mailto:someone@example.com"/>
+    <id>urn:fixture:3</id>
+    <summary>Plain text summary, no date</summary>
+  </entry>
+</feed>
