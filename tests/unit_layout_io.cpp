@@ -175,6 +175,307 @@ TEST(LayoutFromJson_ClampsCells) {
 }
 
 
+// TILE KEY TYPE TEST
+// Checks that a wrong-typed value under any tile key, or a source's, throws,
+// and that a feed or note with no path is dropped before its other keys are
+// read, while a gallery is read whole first.
+TEST(LayoutFromJson_EveryTileKeyTypeChecked) {
+    // Parses a layout of one tile whose keys after its id are `keys`.
+    auto parse = [](std::string const& keys) {
+        int cells = 0;
+        LayoutFromJson("{\"groups\":[{\"tiles\":[{\"id\":\"a\"," + keys + "}]}]}",
+                       cells);
+    };
+    for (char const* keys : {
+             "\"size\":\"1\"", "\"live\":1", "\"col\":\"1\"", "\"label\":1",
+             "\"image\":1", "\"siteName\":1", "\"siteIcon\":1",
+             "\"sources\":\"8\"", "\"nowPlaying\":0", "\"showName\":0",
+             "\"steamArt\":0", "\"steamLogo\":0", "\"iconSize\":1",
+             "\"iconFace\":1", "\"recentFiles\":\"5\"", "\"recentShade\":0",
+             "\"recentNames\":0", "\"feedLook\":1",
+             "\"feedLook\":{\"showPicture\":0}",
+             "\"feedLook\":{\"showDescription\":0}",
+             "\"feedLook\":{\"headlineLines\":\"2\"}", "\"feeds\":{}",
+             "\"feeds\":[1]", "\"feeds\":[{\"url\":1}]",
+             "\"feeds\":[{\"url\":\"u\",\"on\":1}]",
+             "\"feeds\":[{\"url\":\"u\",\"showPicture\":1}]", "\"notes\":{}",
+             "\"notes\":[1]", "\"notes\":[{\"path\":1}]",
+             "\"notes\":[{\"path\":\"p\",\"on\":1}]",
+             "\"notes\":[{\"path\":\"p\",\"subfolders\":1}]",
+             "\"galleries\":{}", "\"galleries\":[1]",
+             "\"galleries\":[{\"path\":1}]", "\"galleries\":[{\"on\":1}]",
+             "\"galleries\":[{\"subfolders\":1}]",
+             "\"galleries\":[{\"order\":1}]", "\"gallerySubfolders\":1",
+             "\"galleryOrder\":1", "\"missingSince\":\"1\"",
+         }) {
+        bool threw = false;
+        try {
+            parse(keys);
+        } catch (winrt::hresult_error const&) {
+            threw = true;
+        }
+        g_test.checks++;
+        if (!threw) Fail(__FILE__, __LINE__, std::string("no throw on ") + keys);
+    }
+    for (char const* keys : {
+             "\"feeds\":[{\"url\":\"\",\"on\":1,\"showPicture\":1}]",
+             "\"feeds\":[{\"on\":1}]",
+             "\"notes\":[{\"path\":\"\",\"on\":1,\"subfolders\":1}]",
+         }) {
+        bool threw = false;
+        try {
+            parse(keys);
+        } catch (winrt::hresult_error const&) {
+            threw = true;
+        }
+        g_test.checks++;
+        if (threw) Fail(__FILE__, __LINE__, std::string("throws on ") + keys);
+    }
+}
+
+
+// ONE GROUP JSON MAKER
+// Makes the text LayoutToJson writes for a default layout whose one group,
+// G in column 1, holds tiles written as `tiles`.
+static std::string OneGroupJson(std::string const& tiles) {
+    return "{\"version\":1,\"columns\":2,\"columnsSetting\":0,\"allApps\":true,"
+           "\"theme\":\"automatic\",\"tileStyle\":\"metro\","
+           "\"background\":\"acrylic\",\"fullScreen\":\"off\","
+           "\"iconStyle\":\"color\",\"cells\":6,\"groups\":[{\"name\":\"G\","
+           "\"column\":1,\"tiles\":[" + tiles + "]}]}";
+}
+
+
+// TILE KEY ABSENCE TEST
+// Checks that a tile saved with no keys reads as a default tile, which
+// LayoutToJson writes with only the keys it always writes.
+TEST(LayoutJson_EveryTileKeyAbsent) {
+    int cells = 0;
+    std::optional<Layout> layout =
+        LayoutFromJson("{\"groups\":[{\"name\":\"G\",\"column\":1,"
+                       "\"tiles\":[{}]}]}", cells);
+    CHECK(layout && layout->groups.size() == 1 &&
+          layout->groups[0].tiles.size() == 1);
+    if (!layout || layout->groups.empty() || layout->groups[0].tiles.empty()) {
+        return;
+    }
+    Tile const& t = layout->groups[0].tiles[0];
+    CHECK_EQ(t.id, L"");
+    CHECK_EQ(t.size, 1);
+    CHECK_EQ(t.live, true);
+    CHECK_EQ(t.row, -1);
+    CHECK_EQ(t.col, -1);
+    CHECK_EQ(t.label, L"");
+    CHECK_EQ(t.image, L"");
+    CHECK_EQ(t.siteName, L"");
+    CHECK_EQ(t.siteIcon, L"");
+    CHECK_EQ(t.sources, -1);
+    CHECK(t.feeds.empty() && t.notes.empty() && t.galleries.empty());
+    CHECK_EQ(t.galleryOrder, (int)kOrderName);
+    CHECK_EQ(t.gallerySubfolders, false);
+    CHECK_EQ(t.showName, true);
+    CHECK_EQ(t.iconSize, (int)kIconDefault);
+    CHECK_EQ(t.iconFace, (int)kIconFaceAuto);
+    CHECK_EQ(t.steamArt, true);
+    CHECK_EQ(t.steamLogo, true);
+    CHECK_EQ(t.recentCount, kRecentDefault);
+    CHECK_EQ(t.recentShade, true);
+    CHECK_EQ(t.recentNames, false);
+    CHECK(t.feedLook == FeedLook{});
+    CHECK_EQ(t.missingSince, (int64_t)0);
+    CHECK_EQ(LayoutToJson(*layout, cells),
+             OneGroupJson("{\"id\":\"\",\"size\":1,\"live\":true,\"row\":-1,"
+                          "\"col\":-1}"));
+}
+
+
+// TILE KEY PRESENCE TEST
+// Checks how every tile key reads when present, defaults, unknown names,
+// out-of-range numbers and blank sources included, and the text LayoutToJson
+// writes back, missing tiles moved last.
+TEST(LayoutJson_EveryTileKeyPresent) {
+    std::string text = R"({"groups":[{"name":"G","column":1,"tiles":[
+        {"id":"App.One!App","size":2,"live":false,"row":0,"col":0,
+         "label":"L","image":"file:///C:/i.png","siteName":"S",
+         "siteIcon":"file:///C:/s.png","sources":127,"nowPlaying":false,
+         "showName":false,"steamArt":false,"steamLogo":false,
+         "iconSize":"fit","iconFace":"never","recentFiles":10,
+         "recentShade":false,"recentNames":true,
+         "feedLook":{"showPicture":false,"showDescription":true,
+                     "headlineLines":4},
+         "feeds":[{"url":"https://a/f.xml","on":false,"showPicture":false,
+                   "showDescription":true,"headlineLines":1},
+                  {"url":"ics:"},{"url":"ics:https://a/c.ics"}],
+         "notes":[{"path":"C:\\N","on":false,"subfolders":true},
+                  {"path":"ics:"}],
+         "galleries":[{"path":"C:\\G","on":false,"subfolders":true,
+                       "order":"created"},
+                      {"path":"C:\\H","order":"name"},
+                      {"path":"ics:","order":"shuffle"},
+                      {"path":"C:\\J","order":"bogus"}],
+         "gallerySubfolders":true,"galleryOrder":"shuffle",
+         "missingSince":0},
+        {"id":"App.Two!App","sources":16,"iconSize":"default",
+         "iconFace":"auto","galleryOrder":"name","recentFiles":5,
+         "recentShade":true,"recentNames":false,"steamArt":true,
+         "steamLogo":true,"showName":true,"gallerySubfolders":false,
+         "feedLook":{},"feeds":[],"notes":[],"galleries":[]},
+        {"id":"App.Unknown!App","iconSize":"huge","iconFace":"sometimes",
+         "galleryOrder":"random","recentFiles":99,
+         "feedLook":{"headlineLines":99},
+         "feeds":[{"url":"https://a/g.xml","headlineLines":-3}]},
+        {"id":"App.Three!App","recentFiles":0,"feeds":[{"url":"ics:"}],
+         "notes":[{"path":"ics:"}],"galleries":[{"path":"ics:"}]},
+        {"id":"rss:https://a/r.xml","sources":8,"nowPlaying":false},
+        {"id":"steam://rungameid/10","showName":true},
+        {"id":"steam://rungameid/20","steamLogo":false},
+        {"id":"steam://rungameid/30"},
+        {"id":"Gone.One!App","missingSince":100.9},
+        {"id":"App.Seven!App"},
+        {"id":"App.Neg!App","missingSince":-5}
+    ]}]})";
+    int cells = 0;
+    std::optional<Layout> layout = LayoutFromJson(text, cells);
+    CHECK(layout && layout->groups.size() == 1);
+    if (!layout || layout->groups.empty()) return;
+    Group const& g = layout->groups[0];
+    CHECK_EQ(g.tiles.size(), 10u);
+    CHECK_EQ(g.missing.size(), 1u);
+    if (g.tiles.size() != 10 || g.missing.size() != 1) return;
+
+    Tile const& t = g.tiles[0];
+    CHECK_EQ(t.size, 2);
+    CHECK_EQ(t.live, false);
+    CHECK_EQ(t.row, 0);
+    CHECK_EQ(t.col, 0);
+    CHECK_EQ(t.label, L"L");
+    CHECK_EQ(t.image, L"file:///C:/i.png");
+    CHECK_EQ(t.siteName, L"S");
+    CHECK_EQ(t.siteIcon, L"file:///C:/s.png");
+    CHECK_EQ(t.sources, 15 | kSourceRecent | kSourceStats);
+    CHECK_EQ(t.showName, false);
+    CHECK_EQ(t.steamArt, false);
+    CHECK_EQ(t.steamLogo, false);
+    CHECK_EQ(t.iconSize, (int)kIconFit);
+    CHECK_EQ(t.iconFace, (int)kIconFaceNever);
+    CHECK_EQ(t.recentCount, 10);
+    CHECK_EQ(t.recentShade, false);
+    CHECK_EQ(t.recentNames, true);
+    CHECK(t.feedLook == (FeedLook{false, true, 4}));
+    CHECK_EQ(t.feeds.size(), 3u);
+    if (t.feeds.size() == 3) {
+        CHECK_EQ(t.feeds[0].url, L"https://a/f.xml");
+        CHECK_EQ(t.feeds[0].on, false);
+        CHECK(t.feeds[0].look == (FeedLook{false, true, 1}));
+        CHECK_EQ(t.feeds[1].url, L"ics:");
+        CHECK_EQ(t.feeds[1].on, true);
+    }
+    CHECK_EQ(t.notes.size(), 2u);
+    if (t.notes.size() == 2) {
+        CHECK_EQ(t.notes[0].path, L"C:\\N");
+        CHECK_EQ(t.notes[0].on, false);
+        CHECK_EQ(t.notes[0].subfolders, true);
+        CHECK_EQ(t.notes[1].on, true);
+        CHECK_EQ(t.notes[1].subfolders, false);
+    }
+    CHECK_EQ(t.galleries.size(), 4u);
+    if (t.galleries.size() == 4) {
+        CHECK_EQ(t.galleries[0].path, L"C:\\G");
+        CHECK_EQ(t.galleries[0].on, false);
+        CHECK_EQ(t.galleries[0].subfolders, true);
+        CHECK_EQ(t.galleries[0].order, (int)kOrderCreated);
+        CHECK_EQ(t.galleries[1].on, true);
+        CHECK_EQ(t.galleries[1].subfolders, false);
+        CHECK_EQ(t.galleries[1].order, (int)kOrderName);
+        CHECK_EQ(t.galleries[2].order, (int)kOrderShuffle);
+        CHECK_EQ(t.galleries[3].order, (int)kOrderName);
+    }
+    CHECK_EQ(t.gallerySubfolders, true);
+    CHECK_EQ(t.galleryOrder, (int)kOrderShuffle);
+    CHECK_EQ(t.missingSince, (int64_t)0);
+
+    // Now playing is a source bit, set unless saved off.
+    CHECK_EQ(g.tiles[1].sources, kSourceMedia);
+    CHECK_EQ(g.tiles[2].iconSize, (int)kIconDefault);
+    CHECK_EQ(g.tiles[2].iconFace, (int)kIconFaceAuto);
+    CHECK_EQ(g.tiles[2].galleryOrder, (int)kOrderName);
+    CHECK_EQ(g.tiles[2].recentCount, kRecentMax);
+    CHECK_EQ(g.tiles[2].feedLook.headlineLines, kHeadlineLinesMax);
+    CHECK_EQ(g.tiles[3].recentCount, 1);
+    CHECK_EQ(g.tiles[4].sources, kSourceFeed);
+    // Show name defaults off on a Steam tile showing its logo.
+    CHECK_EQ(g.tiles[5].showName, true);
+    CHECK_EQ(g.tiles[6].showName, true);
+    CHECK_EQ(g.tiles[7].showName, false);
+    CHECK_EQ(g.tiles[9].missingSince, (int64_t)-5);
+    CHECK_EQ(g.missing[0].missingSince, (int64_t)100);
+
+    std::string out = LayoutToJson(*layout, cells);
+    std::string want = OneGroupJson(
+        R"({"id":"App.One!App","size":2,"live":false,"row":0,"col":0,)"
+        R"("label":"L","image":"file:///C:/i.png","siteName":"S",)"
+        R"("siteIcon":"file:///C:/s.png","sources":111,"nowPlaying":false,)"
+        R"("showName":false,"steamArt":false,"steamLogo":false,)"
+        R"("iconSize":"fit","iconFace":"never","recentFiles":10,)"
+        R"("recentShade":false,"recentNames":true,)"
+        R"("feedLook":{"showPicture":false,"showDescription":true,)"
+        R"("headlineLines":4},)"
+        R"("feeds":[{"url":"https://a/f.xml","on":false,"showPicture":false,)"
+        R"("showDescription":true,"headlineLines":1},)"
+        R"({"url":"ics:https://a/c.ics","on":true}],)"
+        R"("notes":[{"path":"C:\\N","on":false,"subfolders":true}],)"
+        R"("galleries":[{"path":"C:\\G","on":false,"subfolders":true,)"
+        R"("order":"created"},{"path":"C:\\H","on":true},)"
+        R"({"path":"C:\\J","on":true}],)"
+        R"("gallerySubfolders":true,"galleryOrder":"shuffle"},)"
+        R"({"id":"App.Two!App","size":1,"live":true,"row":-1,"col":-1,)"
+        R"("sources":0},)"
+        R"({"id":"App.Unknown!App","size":1,"live":true,"row":-1,"col":-1,)"
+        R"("recentFiles":10,"feedLook":{"headlineLines":6},)"
+        R"("feeds":[{"url":"https://a/g.xml","on":true}]},)"
+        R"({"id":"App.Three!App","size":1,"live":true,"row":-1,"col":-1,)"
+        R"("recentFiles":1,"feeds":[],"notes":[],"galleries":[]},)"
+        R"({"id":"rss:https://a/r.xml","size":1,"live":true,"row":-1,)"
+        R"("col":-1,"sources":8},)"
+        R"({"id":"steam://rungameid/10","size":1,"live":true,"row":-1,)"
+        R"("col":-1,"showName":true},)"
+        R"({"id":"steam://rungameid/20","size":1,"live":true,"row":-1,)"
+        R"("col":-1,"steamLogo":false},)"
+        R"({"id":"steam://rungameid/30","size":1,"live":true,"row":-1,)"
+        R"("col":-1},)"
+        R"({"id":"App.Seven!App","size":1,"live":true,"row":-1,"col":-1},)"
+        R"({"id":"App.Neg!App","size":1,"live":true,"row":-1,"col":-1,)"
+        R"("missingSince":-5},)"
+        R"({"id":"Gone.One!App","size":1,"live":true,"row":-1,"col":-1,)"
+        R"("missingSince":100})");
+    g_test.checks++;
+    if (out != want) {
+        Fail(__FILE__, __LINE__, "every tile key does not write as before");
+        PrintDiff(want, out);
+    }
+}
+
+
+// ALL APPS KEY TEST
+// Checks that Windows' All apps option is read as last seen, and that a
+// hamburger choice saved before it counts as chosen only without it.
+TEST(LayoutFromJson_AllAppsKeys) {
+    int cells = 0;
+    std::optional<Layout> chosen = LayoutFromJson("{\"allApps\":true}", cells);
+    CHECK(chosen && chosen->allAppsChosen && chosen->allAppsSeen == -1);
+    std::optional<Layout> seen = LayoutFromJson(
+        "{\"allApps\":true,\"allAppsWindows\":false}", cells);
+    CHECK(seen && !seen->allAppsChosen && seen->allAppsSeen == 0);
+    if (seen) {
+        CHECK(LayoutToJson(*seen, cells).find(
+                  "\"allApps\":true,\"allAppsWindows\":false,") !=
+              std::string::npos);
+    }
+    std::optional<Layout> none = LayoutFromJson("{}", cells);
+    CHECK(none && !none->allAppsChosen && none->allAppsSeen == -1);
+}
+
+
 // The mod's layout state, set up for LoadLayout and SaveLayout to run in the
 // test exe and put back after: the grid settings read as 0 here, which no
 // group can be arranged for.
