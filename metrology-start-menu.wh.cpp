@@ -1262,43 +1262,29 @@ std::wstring LayoutPath() {
 }
 
 
-// LAYOUT SAVER
-// Saves g_layout as JSON, dropping empty groups first as Windows 10 did, and
-// arranging each group so new or overlapping tiles get cells (ArrangeTiles).
-void SaveLayout() {
-    // An unloaded version's leftover handlers must not overwrite newer saves.
-    if (g_unloading) {
-        return;
-    }
-    auto& groups = g_layout.groups;
-    // A group holding only missing tiles stays, to show them again in place.
-    groups.erase(std::remove_if(groups.begin(), groups.end(),
-                                [](Group const& g) {
-                                    return g.tiles.empty() && g.missing.empty();
-                                }),
-                 groups.end());
-    for (auto& g : groups) {
-        ArrangeTiles(g.tiles, -1);
-    }
-
+// LAYOUT JSON WRITER
+// Writes `layout` as layout.json's text for LayoutFromJson to read back,
+// `cells` being the cells across a group its tiles are arranged for.
+std::string LayoutToJson(Layout const& layout, int cells) {
+    auto const& groups = layout.groups;
     wj::JsonObject root;
     root.SetNamedValue(L"version", wj::JsonValue::CreateNumberValue(1));
     root.SetNamedValue(L"columns",
-                       wj::JsonValue::CreateNumberValue(g_layout.columns));
+                       wj::JsonValue::CreateNumberValue(layout.columns));
     root.SetNamedValue(L"columnsSetting",
-                       wj::JsonValue::CreateNumberValue(g_layout.columnsSetting));
+                       wj::JsonValue::CreateNumberValue(layout.columnsSetting));
     root.SetNamedValue(L"allApps",
-                       wj::JsonValue::CreateBooleanValue(g_layout.allApps));
-    if (g_layout.allAppsSeen >= 0) {
+                       wj::JsonValue::CreateBooleanValue(layout.allApps));
+    if (layout.allAppsSeen >= 0) {
         root.SetNamedValue(L"allAppsWindows",
-                           wj::JsonValue::CreateBooleanValue(g_layout.allAppsSeen));
+                           wj::JsonValue::CreateBooleanValue(layout.allAppsSeen));
     }
     // Written only once dragged, so an unresized Start saves as it always has.
-    if (g_layout.height > 0) {
-        root.SetNamedValue(L"height", wj::JsonValue::CreateNumberValue(g_layout.height));
+    if (layout.height > 0) {
+        root.SetNamedValue(L"height", wj::JsonValue::CreateNumberValue(layout.height));
     }
     for (auto const& spec : kChoices) {
-        Choice const& c = g_layout.*spec.field;
+        Choice const& c = layout.*spec.field;
         root.SetNamedValue(spec.key,
                            wj::JsonValue::CreateStringValue(spec.names[c.value]));
         if (c.seen >= 0) {
@@ -1306,16 +1292,16 @@ void SaveLayout() {
                                wj::JsonValue::CreateStringValue(spec.names[c.seen]));
         }
     }
-    if (!g_layout.picture.empty()) {
+    if (!layout.picture.empty()) {
         root.SetNamedValue(L"backgroundPicture",
-                           wj::JsonValue::CreateStringValue(g_layout.picture));
+                           wj::JsonValue::CreateStringValue(layout.picture));
     }
-    if (g_layout.pictureSeen) {
+    if (layout.pictureSeen) {
         root.SetNamedValue(
             L"backgroundPictureSetting",
-            wj::JsonValue::CreateStringValue(*g_layout.pictureSeen));
+            wj::JsonValue::CreateStringValue(*layout.pictureSeen));
     }
-    root.SetNamedValue(L"cells", wj::JsonValue::CreateNumberValue(g_grid.cells));
+    root.SetNamedValue(L"cells", wj::JsonValue::CreateNumberValue(cells));
     wj::JsonArray jgroups;
     for (auto const& g : groups) {
         wj::JsonObject jg;
@@ -1351,7 +1337,7 @@ void SaveLayout() {
                 jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(
                     t.sources & (15 | kSourceRecent | kSourceStats)));
                 // Now playing is saved only when off, so the sources of layouts
-                // saved before it existed load with it on (LoadLayout).
+                // saved before it existed load with it on (LayoutFromJson).
                 if (!(t.sources & kSourceMedia) && !IsAppless(t.id)) {
                     jt.SetNamedValue(L"nowPlaying",
                                      wj::JsonValue::CreateBooleanValue(false));
@@ -1464,8 +1450,31 @@ void SaveLayout() {
         jgroups.Append(jg);
     }
     root.SetNamedValue(L"groups", jgroups);
+    return winrt::to_string(root.Stringify());
+}
 
-    std::string utf8 = winrt::to_string(root.Stringify());
+
+// LAYOUT SAVER
+// Saves g_layout as JSON (LayoutToJson), dropping empty groups first as
+// Windows 10 did, and arranging each group so new or overlapping tiles get
+// cells (ArrangeTiles).
+void SaveLayout() {
+    // An unloaded version's leftover handlers must not overwrite newer saves.
+    if (g_unloading) {
+        return;
+    }
+    auto& groups = g_layout.groups;
+    // A group holding only missing tiles stays, to show them again in place.
+    groups.erase(std::remove_if(groups.begin(), groups.end(),
+                                [](Group const& g) {
+                                    return g.tiles.empty() && g.missing.empty();
+                                }),
+                 groups.end());
+    for (auto& g : groups) {
+        ArrangeTiles(g.tiles, -1);
+    }
+
+    std::string utf8 = LayoutToJson(g_layout, g_grid.cells);
     HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_WRITE, 0, nullptr,
                            CREATE_ALWAYS, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -1575,29 +1584,14 @@ int ChoiceIndex(ChoiceSpec const& spec, std::wstring_view name, int fallback) {
 }
 
 
-// LAYOUT LOADER
-// Loads the layout file into g_layout, first syncing the tile grid to the
-// settings (SyncGrid, which can reflow the layout kept on false), reconciling
-// its column count, appearance and All apps choice, and giving cells to tiles
-// saved without them; false when there is none or it does not parse.
-bool LoadLayout() {
-    // First, so the groups below, or SeedLayout's on false, are arranged for
-    // the group width the settings ask for.
-    SyncGrid();
-    HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_READ, FILE_SHARE_READ,
-                           nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        return false;
-    }
-    std::string utf8(GetFileSize(h, nullptr), '\0');
-    DWORD read = 0;
-    ReadFile(h, utf8.data(), (DWORD)utf8.size(), &read, nullptr);
-    CloseHandle(h);
-
+// LAYOUT JSON READER
+// Reads layout.json's text into a Layout as it was saved, its tiles neither
+// reflowed nor arranged, and into `cells` the cells across a group it was
+// saved for; nullopt when `utf8` does not parse.
+std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
     wj::JsonObject root{nullptr};
     if (!wj::JsonObject::TryParse(winrt::to_hstring(utf8), root)) {
-        Log(L"[layout] layout.json does not parse, starting fresh");
-        return false;
+        return std::nullopt;
     }
     Layout layout;
     layout.columns = std::clamp(
@@ -1624,8 +1618,7 @@ bool LoadLayout() {
             std::wstring(root.GetNamedString(L"backgroundPictureSetting", L""));
     }
     // Layouts saved before the tiles per group setting are 6 cells across.
-    bool reflow = (int)root.GetNamedNumber(L"cells", 6) != g_grid.cells;
-    bool unplaced = false;
+    cells = (int)root.GetNamedNumber(L"cells", 6);
     for (auto const& gv : root.GetNamedArray(L"groups", wj::JsonArray())) {
         auto jg = gv.GetObject();
         Group g;
@@ -1707,14 +1700,48 @@ bool LoadLayout() {
                 g.missing.push_back(std::move(t));
                 continue;
             }
-            unplaced |= t.row < 0 || t.col < 0;
             g.tiles.push_back(std::move(t));
         }
-        if (reflow) ReflowTiles(g.tiles);
-        ArrangeTiles(g.tiles, -1);
         layout.groups.push_back(std::move(g));
     }
-    g_layout = std::move(layout);
+    return layout;
+}
+
+
+// LAYOUT LOADER
+// Loads the layout file (LayoutFromJson) into g_layout, first syncing the
+// tile grid to the settings (SyncGrid, which can reflow the layout kept on
+// false), reconciling its column count, appearance and All apps choice, and
+// giving cells to tiles saved without them; false when there is none or it
+// does not parse.
+bool LoadLayout() {
+    // First, so the groups below, or SeedLayout's on false, are arranged for
+    // the group width the settings ask for.
+    SyncGrid();
+    HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_READ, FILE_SHARE_READ,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    std::string utf8(GetFileSize(h, nullptr), '\0');
+    DWORD read = 0;
+    ReadFile(h, utf8.data(), (DWORD)utf8.size(), &read, nullptr);
+    CloseHandle(h);
+
+    int cells = 0;
+    std::optional<Layout> layout = LayoutFromJson(utf8, cells);
+    if (!layout) {
+        Log(L"[layout] layout.json does not parse, starting fresh");
+        return false;
+    }
+    bool reflow = cells != g_grid.cells;
+    bool unplaced = false;
+    for (auto& g : layout->groups) {
+        for (auto const& t : g.tiles) unplaced |= t.row < 0 || t.col < 0;
+        if (reflow) ReflowTiles(g.tiles);
+        ArrangeTiles(g.tiles, -1);
+    }
+    g_layout = std::move(*layout);
     g_layoutLoaded = true;
     bool save = ReconcileColumns();
     save |= ReconcileAppearance();
