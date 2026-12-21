@@ -22690,6 +22690,15 @@ constexpr wchar_t kStartTopLeftProp[] = L"MetrologyStart.TopLeft";
 constexpr wchar_t kStartBottomRightProp[] = L"MetrologyStart.BottomRight";
 constexpr LONG kCornerBias = 0x10000000;
 constexpr wchar_t kCoreWindowClass[] = L"Windows.UI.Core.CoreWindow";
+// The least width and height in pixels of a rect ReadStartRect accepts.
+constexpr LONG kStartMinPx = 100;
+
+// Start only, UI thread only: the window PublishStartRect last published on,
+// the rect it published there and the rect it last nudged Search for.
+HWND g_startRectWnd = nullptr;
+RECT g_startRectPublished{}, g_startRectMoved{};
+// Set by ForgetStartRect, on any thread, for PublishStartRect to start anew.
+std::atomic<bool> g_startRectForgotten{false};
 
 // SearchHost only: whether this DLL loaded there, the window an AttachSearch
 // or DetachSearch call is for, and the thread that attaches to Search.
@@ -22699,6 +22708,8 @@ std::atomic<HWND> g_searchWnd{nullptr};
 // under g_searchMutex, as the search thread and the windows' threads use it.
 std::mutex g_searchMutex;
 std::map<HWND, std::optional<RECT>> g_searchWindows;
+// The window WatchSearch is nudging, whose move is not Windows' own request.
+std::atomic<HWND> g_searchNudged{nullptr};
 HANDLE g_searchWake = nullptr;
 // How far below Search's visible panel its window reaches in DIPs: its
 // shadow's 12 plus a 12 DIP TaskbarMargin, measured on build 26300.
@@ -22718,11 +22729,16 @@ HANDLE PackCorner(LONG x, LONG y) {
 
 
 // CORNER UNPACKER
-// Unpacks a point that PackCorner packed.
+// Unpacks a point that PackCorner packed, holding each coordinate within
+// kCornerBias of 0, so that no value another process set overflows a sum.
 POINT UnpackCorner(HANDLE h) {
     uint64_t v = (uint64_t)(ULONG_PTR)h;
-    return {(LONG)(int32_t)(uint32_t)v - kCornerBias,
-            (LONG)(int32_t)(uint32_t)(v >> 32) - kCornerBias};
+    // Subtracts in 64 bits, where no packed value can overflow.
+    auto coordinate = [](uint32_t packed) {
+        int64_t c = (int64_t)packed - kCornerBias;
+        return (LONG)std::clamp<int64_t>(c, -kCornerBias, kCornerBias);
+    };
+    return {coordinate((uint32_t)v), coordinate((uint32_t)(v >> 32))};
 }
 
 
@@ -22792,10 +22808,16 @@ wf::Rect StartLayoutBounds() {
 // call on the UI thread.
 void PublishStartRect() {
     if (!g_injected || !g_root || g_unloading) return;
-    static HWND start = nullptr;
+    HWND start = g_startRectWnd;
     if (!start || !IsWindow(start)) start = FindStartWindow();
     RECT window;
     if (!start || !GetWindowRect(start, &window)) return;
+    // A new window carries no rect yet, nor does one whose rect was forgotten.
+    if (g_startRectForgotten.exchange(false) || start != g_startRectWnd) {
+        g_startRectWnd = start;
+        g_startRectPublished = {};
+        g_startRectMoved = {};
+    }
     UINT dpi = GetDpiForWindow(start);
     double px = (dpi ? dpi : 96) / 96.0;
     wf::Rect b = StartLayoutBounds();
@@ -22805,15 +22827,16 @@ void PublishStartRect() {
     };
     RECT r{at(window.left, b.X), at(window.top, b.Y),
            at(window.left, b.X + b.Width), at(window.top, b.Y + b.Height)};
-    static RECT published{}, moved{};
-    if (!EqualRect(&r, &published)) {
-        published = r;
+    if (!EqualRect(&r, &g_startRectPublished)) {
+        g_startRectPublished = r;
         SetPropW(start, kStartTopLeftProp, PackCorner(r.left, r.top));
         SetPropW(start, kStartBottomRightProp, PackCorner(r.right, r.bottom));
     }
     // A slide or a resize lays out every frame, and Search need not follow.
-    if (g_slideToken || g_resize.active || EqualRect(&r, &moved)) return;
-    moved = r;
+    if (g_slideToken || g_resize.active || EqualRect(&r, &g_startRectMoved)) {
+        return;
+    }
+    g_startRectMoved = r;
     HWND search = FindSearchWindow();
     Log(L"[search] Start at %s, Search window %p", FormatRect(r).c_str(), search);
     // No move of its own, as FitSearch in SearchHost picks the place, and
@@ -22828,8 +22851,9 @@ void PublishStartRect() {
 
 // START RECT FORGETTER
 // Forgets the rect PublishStartRect published on `start`, so Search goes
-// back to Windows' placement.
+// back to Windows' placement and the next PublishStartRect publishes again.
 void ForgetStartRect(HWND start) {
+    g_startRectForgotten = true;
     if (!start) return;
     RemovePropW(start, kStartTopLeftProp);
     RemovePropW(start, kStartBottomRightProp);
@@ -22837,16 +22861,29 @@ void ForgetStartRect(HWND start) {
 
 
 // START RECT READER
-// Reads the rect Start last published (PublishStartRect), from SearchHost, or
-// nothing while no Start carries one.
-std::optional<RECT> ReadStartRect() {
+// Reads the rect Start last published (PublishStartRect), from SearchHost,
+// clipped to the virtual screen, and the window carrying it into `owner`, or
+// nothing while no CoreWindow carries a plausible one.
+std::optional<RECT> ReadStartRect(HWND* owner = nullptr) {
+    RECT screen{GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0};
+    screen.right = screen.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    screen.bottom = screen.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
     HWND wnd = nullptr;
     while ((wnd = FindWindowExW(nullptr, wnd, kCoreWindowClass, nullptr))) {
         HANDLE topLeft = GetPropW(wnd, kStartTopLeftProp);
         HANDLE bottomRight = GetPropW(wnd, kStartBottomRightProp);
         if (!topLeft || !bottomRight) continue;
         POINT a = UnpackCorner(topLeft), b = UnpackCorner(bottomRight);
-        if (b.x > a.x && b.y > a.y) return RECT{a.x, a.y, b.x, b.y};
+        // Any process can put these on a CoreWindow of its own, so the rect
+        // is trusted only as far as the screen and a size Start could have.
+        RECT r{a.x, a.y, b.x, b.y}, on;
+        if (IntersectRect(&on, &r, &screen) &&
+            on.right - on.left >= kStartMinPx &&
+            on.bottom - on.top >= kStartMinPx) {
+            if (owner) *owner = wnd;
+            return on;
+        }
     }
     return std::nullopt;
 }
@@ -22854,42 +22891,71 @@ std::optional<RECT> ReadStartRect() {
 
 // SEARCH TARGET READER
 // Reads where Search's window of `size` goes: centered across Start, with its
-// visible panel's bottom on Start's, as Search's content keeps its own size.
+// visible panel's bottom on Start's, as Search's content keeps its own size,
+// then moved onto the work area of Start's monitor.
 std::optional<RECT> SearchTarget(HWND hwnd, SIZE size) {
     auto start = ReadStartRect();
     if (!start) return start;
     UINT dpi = GetDpiForWindow(hwnd);
     double px = (dpi ? dpi : 96) / 96.0;
+    LONG inset = (LONG)std::lround(kSearchBottomInset * px);
     LONG x = (start->left + start->right - size.cx) / 2;
-    LONG bottom = start->bottom + (LONG)std::lround(kSearchBottomInset * px);
-    return RECT{x, bottom - size.cy, x + size.cx, bottom};
+    LONG bottom = start->bottom + inset;
+    RECT target{x, bottom - size.cy, x + size.cx, bottom};
+    MONITORINFO mi{sizeof(mi)};
+    if (GetMonitorInfoW(MonitorFromRect(&*start, MONITOR_DEFAULTTONEAREST),
+                        &mi)) {
+        RECT const& work = mi.rcWork;
+        // The window's inset may hang below the work area, as its panel does
+        // not, and the left and top edges win over a Search too large to fit.
+        LONG left = (std::max)(work.left,
+                               (std::min)(target.left, work.right - size.cx));
+        LONG top = (std::max)(
+            work.top, (std::min)(target.top, work.bottom + inset - size.cy));
+        OffsetRect(&target, left - target.left, top - target.top);
+    }
+    return target;
 }
 
 
 
 // SEARCH FITTER
 // Fits a move of Search's window to SearchTarget when both are on one
-// monitor, remembering what Windows asked for so unloading can restore it.
+// monitor, remembering what Windows itself asked for, and not the mod's own
+// nudges, so unloading can restore it.
 void FitSearch(HWND hwnd, WINDOWPOS* wp) {
     RECT now{};
     GetWindowRect(hwnd, &now);
-    LONG x = (wp->flags & SWP_NOMOVE) ? now.left : wp->x;
-    LONG y = (wp->flags & SWP_NOMOVE) ? now.top : wp->y;
-    LONG cx = (wp->flags & SWP_NOSIZE) ? now.right - now.left : wp->cx;
-    LONG cy = (wp->flags & SWP_NOSIZE) ? now.bottom - now.top : wp->cy;
+    bool moves = !(wp->flags & SWP_NOMOVE), sizes = !(wp->flags & SWP_NOSIZE);
+    LONG x = moves ? wp->x : now.left;
+    LONG y = moves ? wp->y : now.top;
+    LONG cx = sizes ? wp->cx : now.right - now.left;
+    LONG cy = sizes ? wp->cy : now.bottom - now.top;
     RECT asked{x, y, x + cx, y + cy};
     auto target = SearchTarget(hwnd, {cx, cy});
-    if (!target || EqualRect(&asked, &*target)) return;
+    bool fits = target && !EqualRect(&asked, &*target);
+    // WatchSearch's nudge and Start's (PublishStartRect), which names no
+    // rect, only repeat where the mod last put Search, as does the target.
+    bool windows =
+        g_searchNudged != hwnd && (moves || sizes) && (!target || fits);
     bool changed = false;
-    {
+    if (windows) {
         std::lock_guard lock(g_searchMutex);
         auto it = g_searchWindows.find(hwnd);
-        if (it != g_searchWindows.end() &&
-            (!it->second || !EqualRect(&asked, &*it->second))) {
-            it->second = asked;
-            changed = true;
+        if (it != g_searchWindows.end()) {
+            RECT want = asked;
+            // A resize alone keeps the place Windows last asked for.
+            if (!moves && it->second) {
+                want = {it->second->left, it->second->top, it->second->left + cx,
+                        it->second->top + cy};
+            }
+            if (!it->second || !EqualRect(&want, &*it->second)) {
+                it->second = want;
+                changed = true;
+            }
         }
     }
+    if (!fits) return;
     if (changed) {
         Log(L"[search] Windows asked for %s, fitting to %s",
             FormatRect(asked).c_str(), FormatRect(target).c_str());
@@ -22921,8 +22987,10 @@ void CALLBACK WatchSearch(HWND hwnd, UINT, UINT_PTR, DWORD) {
         SearchTarget(hwnd, {now.right - now.left, now.bottom - now.top});
     // The current rect again, which FitSearch rewrites to the target.
     if (target && !EqualRect(&now, &*target)) {
+        g_searchNudged = hwnd;
         SetWindowPos(hwnd, nullptr, now.left, now.top, now.right - now.left,
                      now.bottom - now.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        g_searchNudged = nullptr;
     }
 }
 
@@ -22945,22 +23013,30 @@ LRESULT CALLBACK SearchSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
 
 // SEARCH ATTACHER
 // Attaches to the window in g_searchWnd on its own thread: subclasses it,
-// records it in g_searchWindows only once that worked, and starts
-// WatchSearch.
+// records it in g_searchWindows only once that worked, with where it is as
+// what Windows asked for, and starts WatchSearch.
 void AttachSearch() {
     HWND hwnd = g_searchWnd;
     if (!hwnd || !SetWindowSubclass(hwnd, SearchSubclassProc, 0, 0)) {
         return;
     }
+    RECT now{};
+    bool placed = GetWindowRect(hwnd, &now);
     {
         std::lock_guard lock(g_searchMutex);
-        g_searchWindows.try_emplace(hwnd);
+        g_searchWindows.try_emplace(
+            hwnd, placed ? std::optional<RECT>(now) : std::nullopt);
     }
     SetTimer(hwnd, kSearchTimer, kSearchTimerMs, WatchSearch);
-    RECT now{};
-    GetWindowRect(hwnd, &now);
-    Log(L"[search] attached to %p at %s, Start %s", hwnd, FormatRect(now).c_str(),
-        FormatRect(ReadStartRect()).c_str());
+    HWND owner = nullptr;
+    auto start = ReadStartRect(&owner);
+    // Whether this container can name the rect's process, were it checked.
+    Log(L"[search] attached to %p at %s, Start %s, its process %s", hwnd,
+        FormatRect(now).c_str(), FormatRect(start).c_str(),
+        !owner ? L"unknown"
+        : IsWindowOfImage(owner, L"StartMenuExperienceHost.exe")
+            ? L"read as Start's"
+            : L"not readable from here, or not Start's");
 }
 
 

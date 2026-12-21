@@ -660,7 +660,9 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
 - **Windows search.** `g_root`'s `LayoutUpdated` runs `PublishStartRect`,
   which writes Start's rect into properties of its CoreWindow. In
   SearchHost, `AttachSearch` subclasses Search's window, and `FitSearch`
-  moves it to `SearchTarget`.
+  moves it to `SearchTarget`. Any process can set those properties, so
+  `ReadStartRect` clips the rect to the virtual screen and `SearchTarget`
+  keeps Search on the work area of Start's monitor.
 
 
 
