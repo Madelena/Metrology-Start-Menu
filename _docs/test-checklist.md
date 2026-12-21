@@ -1,0 +1,161 @@
+# Manual test checklist
+
+The pass a person makes at the machine after a deploy, about ten minutes. It
+covers what the unit tests and `scripts\smoke.ps1` cannot see: the UI, input
+and Start's lifecycle. Terms are the glossary's (`_docs/glossary.md`).
+
+Before starting:
+
+```powershell
+.\scripts\test.ps1     # unit tests and goldens pass
+.\scripts\deploy.ps1   # build and install
+.\scripts\smoke.ps1    # the new build is loaded and came up clean
+```
+
+Keep the log open in a second window while you go, and stop at the first
+`failed` or `threw` line you did not expect:
+
+```powershell
+Get-Content $env:TEMP\metrology-start-menu.log -Tail 20 -Wait
+```
+
+`smoke.ps1` has already copied `layout.json` to a backup beside it. If a step
+below damages the layout, close Start, copy the backup over
+`%LOCALAPPDATA%\MetrologyStartMenu\layout.json` and deploy again.
+
+
+## 1. Opening (1 min)
+
+- [ ] Press the Windows key. Start opens with the rail, the All apps list and
+      the tile groups, at its Start position, with no flash of Windows' own
+      Start.
+- [ ] Press the Windows key again. Start closes. Open and close it five times
+      quickly: it never sticks open, half drawn or blank.
+- [ ] Click a tile. Its app launches and Start closes.
+- [ ] Open Start and click the desktop. Start closes.
+
+
+## 2. Dragging with the mouse (1 min)
+
+- [ ] Drag a tile to another cell of its group. The other tiles make room as
+      the pointer moves, and the tile lands where the preview showed.
+- [ ] Drag a tile into another group, then into the empty space below the
+      last group: a new group appears and takes it.
+- [ ] Drag a group by the drag handle at the right of its header to another
+      group column. It lands there and the other groups close up.
+- [ ] Click a group name and type a new one. It is edited in place and kept.
+- [ ] Click a tile without moving the mouse. It launches the app and does not
+      start a drag.
+- [ ] Drag an app row from the All apps list onto the tile area. It becomes a
+      tile there.
+
+
+## 3. Dragging by touch (1 min, on a touch screen)
+
+- [ ] Hold a finger on a tile until it lifts, then move it to another cell.
+      It follows the finger and lands.
+- [ ] Hold a finger on a tile and let go without moving. The tile menu opens.
+- [ ] Hold a group's drag handle and drag the group to another column.
+- [ ] Swipe up and down over the tiles. The tile area scrolls and no tile is
+      picked up.
+
+
+## 4. Menus (1 min)
+
+- [ ] Right-click an app tile. The tile menu opens inside Start's frame, not
+      clipped at its edge. Resize the tile to Small, Medium, Wide and Large
+      from it; the neighbors rearrange each time.
+- [ ] From the tile menu, pin the app to the taskbar and unpin it again. The
+      taskbar follows both times.
+- [ ] Unpin a tile from Start, then pin the same app back from its app row's
+      menu in the All apps list.
+- [ ] Right-click the empty tile area. The tile area menu opens with
+      Customize and the Add tile items.
+- [ ] Click the account button and the power button on the rail, once each.
+      Each menu opens on a single click and stays open until you pick an item
+      or click away. Do not pick Sign out, Shut down or Restart.
+- [ ] Click a folder button on the rail, such as Settings. It opens and Start
+      closes.
+
+
+## 5. Dialogs (1.5 min)
+
+- [ ] Tile area menu, Customize: Customize Start opens over a dimmed Start.
+      Change Theme, Tile style and Background; each shows on Start at once.
+      Press Cancel: everything goes back.
+- [ ] Open Customize Start again, move the Group columns slider, press OK.
+      The column count stays after Start is closed and opened.
+- [ ] Tile menu, Customize: Customize tile opens with the tile preview. Type a
+      new name; the preview and the tile follow. Turn Show live tile content
+      off and on. Press OK.
+- [ ] In Customize tile, open the Tile size and Size dropdowns. Each list
+      opens under its row and is not cut off by Start's frame.
+- [ ] In Customize tile, Add source, RSS feed: type a feed address and press
+      OK. Open the dialog again and Remove it.
+- [ ] Press Escape in a dialog, and click the dimmed area of another. Both
+      close without saving.
+
+
+## 6. Live tiles and website tiles (1.5 min)
+
+- [ ] Leave Start open for half a minute over a tile with live content (an
+      RSS tile, a calendar, or an app with notifications). It flips between
+      its faces, and no tile shows a blank face.
+- [ ] Tile area menu, Add RSS feed tile: type a feed address. The
+      tile appears and shows a headline within a refresh. Click the headline:
+      it opens in the browser.
+- [ ] Tile area menu, Add website tile: type a site, for example
+      `example.com`. The tile appears with the host as its name, then takes
+      the site's name and icon within a few seconds. Click it: the page
+      opens.
+- [ ] Play music or a video in any app with a tile. Its tile shows the track
+      (Now playing) and goes back when playback stops.
+- [ ] Unpin the tiles you added.
+
+
+## 7. All apps and search (1 min)
+
+- [ ] Scroll the All apps list. Click a letter header: the jump grid opens;
+      pick a letter and the list jumps to it.
+- [ ] Click the hamburger button. The list slides away and Start narrows;
+      click it again and the list slides back.
+- [ ] Type in the "Type here to search" box. The list filters as you type,
+      and Enter launches the first match.
+- [ ] Open Start and just start typing. Windows' search opens, centered
+      across Start with its panel's bottom on Start's bottom edge, not
+      somewhere else on the screen.
+- [ ] Press Escape in search, then the Windows key. Start opens as before.
+
+
+## 8. Resizing and full screen (1 min)
+
+- [ ] Move the pointer over Start's top and free side edges. It shows resize
+      arrows. Drag the top edge up and down: Start's height follows and the
+      opposite edge stays still.
+- [ ] Drag a side grip outward and inward. Group columns are added and
+      removed as they fit.
+- [ ] Close and open Start. It keeps the size you left it.
+- [ ] In Windhawk, set the mod's Full screen setting to On. Start covers the
+      screen above the taskbar; the rail's Pinned tiles and All apps buttons
+      switch views; there are no resize grips.
+- [ ] Set Full screen back to Off. Start returns to its window and size.
+
+
+## 9. Disable and enable (1 min)
+
+- [ ] In Windhawk, disable the mod. Press the Windows key: Windows 11's own
+      Start shows, complete and usable, and typing still opens search.
+- [ ] Enable the mod. Within a few seconds Start shows the mod again, with
+      the same layout as before.
+- [ ] The log shows `[uninit] done` then `init` and `[inject] done`, with no
+      `failed` or `threw` line between them.
+- [ ] `Get-Process StartMenuExperienceHost` shows the same process id as
+      before the disable: Start did not crash on the way.
+
+
+## When something fails
+
+Note the step, copy the last 40 lines of the log, and check whether Start's
+process restarted (`Get-Process StartMenuExperienceHost | Select Id, StartTime`).
+CLAUDE.md's "XAML traps already hit" lists the causes found so far for most
+of these steps.
