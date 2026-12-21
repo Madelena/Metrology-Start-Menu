@@ -74,9 +74,9 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Group column** | A vertical stack of groups. The layout asks for 1 to 6, set by the Group columns setting, Customize Start or resizing Start's width, and the tile area shows as many of those as fit across the monitor Start opens on, beside the rail and the All apps list. Not to be confused with a cell column inside a group. |
 | **Folded columns** | Group columns the layout asks for that do not fit on the monitor Start opened on. Their groups show at the end of the last column that fits, by column and then in layout order, and take drags and drops as usual. The layout keeps their column numbers, so a wider monitor shows them in place again. Only the columns shown have a new group zone and insert bars. |
 | **Group** | A named set of tiles within a group column. |
-| **First group** | The group at the top of the leftmost group column with any groups, as shown on screen, which is not always the first one stored. Pin to Start, Add RSS feed tile and Add gallery tile add to its end. |
+| **First group** | The group at the top of the leftmost group column with any groups, as shown on screen, which is not always the first one stored. Pin to Start adds to its end, and so does the tile area menu when opened outside every group. |
 | **Group header** | The row above a group: the group name, and the drag handle at its right. 32px tall. |
-| **Group name** | Editable in place: click it and type. Empty shows "Name group". |
+| **Group name** | Editable in place: click it and type. Empty shows "Name group". A right-click on it, or Shift+F10 or the Menu key while editing it, opens the tile area menu for its group, in place of the cut, copy and paste menu. |
 | **Drag handle** | The grip at the right of a group header that drags the whole group. The code calls it `grip`. |
 | **New group zone** | The rest of a group column below its groups, a drop target only during a drag. Hovering there with a tile or app row for 1s opens it to show "Drop here to start a new group". A dragged group shows the insert bar there instead. |
 | **Drop slot** | The outlined empty square that marks where a dragged tile or app row would land, while the dragged tile stays home, dimmed. |
@@ -128,7 +128,7 @@ All are right-click menus, also called context menus. With touch or a pen, a hol
 | --- | --- | --- |
 | **Tile menu** | a tile | The Jump List, then Unpin from Start, Resize, Customize... (Customize tile), More (Open in Steam for a Steam tile, then for an app tile Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location; left out when empty), Uninstall |
 | **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More (Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location), Uninstall |
-| **Tile area menu** | empty tile area | Customize... (Customize Start), Add RSS feed tile, Add gallery tile, and Pin a Steam game while an installed Steam game is not pinned |
+| **Tile area menu** | empty tile area, a group name, or a group's empty cells | Customize... (Customize Start), Add RSS feed tile, Add gallery tile, and Pin a Steam game while an installed Steam game is not pinned. A tile they add goes to the end of the group the menu was opened in, or of the first group when it was opened outside every group or that group is gone by the time the dialog closes |
 | **Account menu** | Account button (left click) | Lock, Sign out |
 | **Power menu** | Power button (left click) | Sleep, Shut down, Restart |
 
@@ -141,7 +141,7 @@ All are right-click menus, also called context menus. With touch or a pen, a hol
 | --- | --- |
 | **Launch** | Open an app, a feed link or a gallery tile's folder. Start should close afterwards; today it stays open (#31). |
 | **Pin** | Add an app to the tile area as a tile, from the app menu or by dragging an app row. A new pin goes to the end of the first group. |
-| **Pin a Steam game** | Pin an installed Steam game that is not pinned yet as a Medium tile at the end of the first group, from the tile area menu, picking it in a dialog: typing filters the list, Up and Down move the selection, and a click or Enter pins it. |
+| **Pin a Steam game** | Pin an installed Steam game that is not pinned yet as a Medium tile at the end of the group the tile area menu was opened in (see Tile area menu), picking it in a dialog: typing filters the list, Up and Down move the selection, and a click or Enter pins it. |
 | **Unpin** | Remove a tile from the tile area. The app stays installed. |
 | **Pin to taskbar, Unpin from taskbar** | Add an app to the taskbar or remove it, from More in the tile menu or the app menu; Start closes after either. Each shows only where it applies: for apps, not RSS tiles, documents or web links, as the app is pinned now, including pins made on the taskbar itself. Both go through the class Windows' own Start uses (`TaskbarPinnableSurface`), and both are hidden on a Windows without it. Not to be confused with Pin and Unpin, which are about Start. |
 | **Resize** | Change a tile's size from the tile menu, or with Tile size in Customize tile. |
@@ -161,7 +161,7 @@ All are right-click menus, also called context menus. With touch or a pen, a hol
 | **Add calendar** | Add an ICS calendar to any tile with Add source... > Calendar in Customize tile, then type its `https://` or `webcal://` address in the new group, webcal fetched as https. It refreshes on the RSS refresh interval and is switched, edited or removed like a feed. Its address is never logged, only its host, since a private one, such as Google's secret address, holds a token. |
 | **Add gallery** | Add a picture or a folder of pictures to any tile as a gallery source with Add source... > Gallery in Customize tile, then type or Browse for it in the new group, which also has Include subfolders and Sort order. Each one there can be switched on or off, edited, or removed. |
 | **Add notes** | Add a Markdown file or folder to any tile as a notes source with Add source... > Notes in Customize tile, then type or Browse for it in the new group, which also has Include subfolders. Each one there can be switched on or off, edited, or removed. |
-| **Add gallery tile** | Pin a picture folder as a gallery tile at the end of the first group, from the tile area menu, typing its path or Browsing for it in a dialog. |
+| **Add gallery tile** | Pin a picture folder as a gallery tile at the end of the group the tile area menu was opened in (see Tile area menu), typing its path or Browsing for it in a dialog. |
 | **Change folder** | Point a gallery tile at another folder, with Folder in its Pictures group in Customize tile. |
 | **Order** | Choose a gallery's picture order with Sort order in Customize tile: By name, By date modified, By date created or Shuffled. With Include subfolders on, By name sorts by path, so each subfolder's pictures stay together, and the date orders take the newest from all of them. |
 | **Commit** | Save the layout and redraw the tile area. During a drag, the redraw waits until the drag ends. |
