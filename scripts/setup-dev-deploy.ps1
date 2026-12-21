@@ -24,12 +24,28 @@ $TaskName = 'MetrologyStartMenu-Deploy'
 
 
 # INSTALLER FOLDER SECURER
-# Secures the installer folder so only admins can change what the task runs,
-# and opens the staging folder inside it to the current user.
+# Secures the installer folder so only admins can change what the task runs
+# or turn the staging folder inside it into a link, and lets the current user
+# write that folder's staged files but add none.
 function Set-FolderAccess([string] $user) {
-    New-Item -ItemType Directory $Staging -Force | Out-Null
+    # A link or junction left where a folder or staged file belongs is
+    # removed, not followed.
+    $staged = 'mod.dll', 'mod.wh.cpp', 'result.txt' | ForEach-Object { "$Staging\$_" }
+    foreach ($path in @($Root, $Staging) + $staged) {
+        $item = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            $item.Delete()
+            Write-Host "Removed the link at $path"
+        }
+        if ($path -in $Root, $Staging) {
+            New-Item -ItemType Directory $path -Force | Out-Null
+        }
+    }
 
+    # An owner could change the folder's access whatever it says.
+    $admins = New-Object Security.Principal.SecurityIdentifier('S-1-5-32-544')
     $acl = New-Object Security.AccessControl.DirectorySecurity
+    $acl.SetOwner($admins)
     $acl.SetAccessRuleProtection($true, $false)
     $inherit = 'ContainerInherit,ObjectInherit'
     foreach ($rule in @(
@@ -41,10 +57,20 @@ function Set-FolderAccess([string] $user) {
     }
     Set-Acl $Root $acl
 
-    $stagingAcl = Get-Acl $Staging
+    # For the files in it only: any write access to the folder itself, the
+    # right to add a file included, would let it be made a junction.
+    $stagingAcl = New-Object Security.AccessControl.DirectorySecurity
+    $stagingAcl.SetOwner($admins)
     $stagingAcl.AddAccessRule((New-Object Security.AccessControl.FileSystemAccessRule(
-        $user, 'Modify', $inherit, 'None', 'Allow')))
+        $user, 'Modify', 'ObjectInherit', 'InheritOnly', 'Allow')))
     Set-Acl $Staging $stagingAcl
+
+    # Made here, as deploy.ps1 can then only overwrite them.
+    foreach ($name in 'mod.dll', 'mod.wh.cpp') {
+        if (-not (Test-Path -LiteralPath "$Staging\$name")) {
+            New-Item -ItemType File "$Staging\$name" | Out-Null
+        }
+    }
 }
 
 
