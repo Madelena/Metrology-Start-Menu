@@ -25,6 +25,21 @@
       "problemMatcher": "$gcc"
     },
     {
+      "label": "Run tests",
+      "type": "process",
+      "command": "powershell",
+      "args": ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "${workspaceFolder}\\scripts\\test.ps1"],
+      "group": "test",
+      "problemMatcher": {
+        "owner": "cpp",
+        "fileLocation": "absolute",
+        "pattern": {
+          "regexp": "^(.*\\.(?:cpp|h)):(\\d+):(\\d+):\\s+(warning|error):\\s+(.*)$",
+          "file": 1, "line": 2, "column": 3, "severity": 4, "message": 5
+        }
+      }
+    },
+    {
       "label": "Tail mod log",
       "type": "process",
       "command": "powershell",

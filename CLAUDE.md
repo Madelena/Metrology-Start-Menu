@@ -20,10 +20,25 @@ here, including the PowerShell scripts.
 ```powershell
 .\scripts\deploy.ps1 -BuildOnly   # compile only, prints warnings and errors
 .\scripts\deploy.ps1              # compile and install, no admin prompt
+.\scripts\test.ps1                # unit tests and goldens, no deploy needed
+.\scripts\test.ps1 -Update        # rewrite the goldens from today's output
+.\scripts\smoke.ps1               # after a deploy: is it loaded, and clean?
 ```
 
 VS Code has the same as tasks: Build mod, Deploy mod (default build task),
-Tail mod log.
+Run tests, Tail mod log.
+
+- `test.ps1` builds `tests\run.cpp`, the whole mod as a console exe with the
+  Windhawk API stubbed, and tests its pure logic: parsers, tile placement,
+  URL normalizers, layout JSON. The tests pin today's behavior; a known
+  defect is asserted as it is under a `TODO:` naming its issue, for the fix
+  to flip. `tests\fixtures` is synthetic: never copy a real layout.json in.
+- `smoke.ps1` backs up layout.json beside it, ends SearchHost, then checks
+  the module, version, log, Start's process id and crash events since
+  `-Since`, 2 minutes ago by default. The UI has no tests:
+  `_docs/test-checklist.md` is the manual pass.
+- Builds go to `%TEMP%\windhawk-mod-build\<hash of the mod file's path>`, a
+  folder per checkout, so worktrees can build at once.
 
 - Deploy needs the `MetrologyStartMenu-Deploy` scheduled task, created once by
   `scripts\setup-dev-deploy.ps1` (one admin prompt). It runs a copy of
