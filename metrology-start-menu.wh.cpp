@@ -14495,12 +14495,14 @@ SiteHead ReadSiteHead(std::wstring const& html, std::wstring const& pageUrl) {
 
 
 // PAGE TEXT DECODER
-// Decodes a page's bytes as UTF-8, or as Windows-1252 when they are not
-// UTF-8, after dropping a character HttpGet's cap cut in two.
+// Decodes a page's bytes as UTF-8, without a last character HttpGet's cap
+// cut in two, or whole as Windows-1252 when they are not UTF-8.
 std::wstring DecodePage(std::string bytes) {
     if (bytes.starts_with("\xEF\xBB\xBF")) {
         bytes.erase(0, 3);
     }
+    // The bytes UTF-8 is tried on: all but a cut last character.
+    size_t whole = bytes.size();
     size_t k = bytes.size();
     while (k > 0 && bytes.size() - k < 3 &&
            ((unsigned char)bytes[k - 1] & 0xC0) == 0x80) {
@@ -14512,16 +14514,18 @@ std::wstring DecodePage(std::string bytes) {
                       : lead >= 0xE0 ? 3
                       : lead >= 0xC0 ? 2
                                      : 1;
-        if (bytes.size() - (k - 1) < need) bytes.resize(k - 1);
+        if (bytes.size() - (k - 1) < need) whole = k - 1;
     }
     for (UINT cp : {(UINT)CP_UTF8, 1252u}) {
         DWORD flags = cp == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
-        int len = MultiByteToWideChar(cp, flags, bytes.data(),
-                                      (int)bytes.size(), nullptr, 0);
+        // In Windows-1252 such a last byte is a letter of its own.
+        int size = (int)(cp == CP_UTF8 ? whole : bytes.size());
+        int len = MultiByteToWideChar(cp, flags, bytes.data(), size, nullptr,
+                                      0);
         if (len > 0) {
             std::wstring text(len, L'\0');
-            MultiByteToWideChar(cp, flags, bytes.data(), (int)bytes.size(),
-                                text.data(), len);
+            MultiByteToWideChar(cp, flags, bytes.data(), size, text.data(),
+                                len);
             return text;
         }
     }

@@ -1,7 +1,8 @@
 // =============================================================================
 // UI STATE TESTS
 // =============================================================================
-// Pins the parts of the dialogs that run without XAML; included by run.cpp.
+// Pins what Customize tile and website tiles do without XAML; included by
+// run.cpp.
 
 
 // The mod's layout, emptied for a test to fill and put back after.
@@ -85,4 +86,17 @@ TEST(FindEditedTile_LooksAmongMissingTilesWhenAsked) {
     e = EditOf(0, 5, L"X");
     CHECK(FindEditedTile(e, true) == &g_layout.groups[0].tiles[1]);
     CHECK(!e.hidden);
+}
+
+
+// PAGE DECODER TEST
+// Checks that DecodePage drops a UTF-8 character cut at the end, with or
+// without a byte order mark, and keeps a Windows-1252 page's last letter.
+TEST(DecodePage_DropsOnlyACutUtf8Character) {
+    CHECK_EQ(DecodePage("a\xC3\xA9"), std::wstring(L"a\u00E9"));
+    CHECK_EQ(DecodePage("\xEF\xBB\xBF" "a\xC3\xA9\xE2\x82"),
+             std::wstring(L"a\u00E9"));
+    CHECK_EQ(DecodePage("\xE9t\xE9"), std::wstring(L"\u00E9t\u00E9"));
+    CHECK_EQ(DecodePage("\xE9"), std::wstring(L"\u00E9"));
+    CHECK_EQ(DecodePage(""), std::wstring());
 }
