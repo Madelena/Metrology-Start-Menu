@@ -1731,12 +1731,13 @@ bool ReconcileAllApps() {
 }
 
 
-// CHOICE INDEXER
-// Indexes a value's name among `spec`'s names, returning `fallback` for an
-// unknown or empty name.
-int ChoiceIndex(ChoiceSpec const& spec, std::wstring_view name, int fallback) {
-    for (int i = 0; i < (int)spec.names.size(); i++) {
-        if (spec.names[i] && name == spec.names[i]) return i;
+// KEY INDEXER
+// Indexes `name` in `keys`, a name table that may end in nullptrs, such as
+// kIconSizeKeys or a ChoiceSpec's names; `fallback` when it is not there.
+template <typename Keys>
+int IndexOf(Keys const& keys, std::wstring_view name, int fallback) {
+    for (int i = 0; i < (int)std::size(keys); i++) {
+        if (keys[i] && name == keys[i]) return i;
     }
     return fallback;
 }
@@ -1773,9 +1774,10 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
     // ReconcileAppearance gives them the settings, defaults unless changed.
     for (auto const& spec : kChoices) {
         Choice& c = layout.*spec.field;
-        c.value = ChoiceIndex(spec, root.GetNamedString(spec.key, L""), 0);
-        c.seen = ChoiceIndex(
-            spec, root.GetNamedString(std::wstring(spec.key) + L"Setting", L""), -1);
+        c.value = IndexOf(spec.names, root.GetNamedString(spec.key, L""), 0);
+        c.seen = IndexOf(
+            spec.names,
+            root.GetNamedString(std::wstring(spec.key) + L"Setting", L""), -1);
     }
     layout.picture = root.GetNamedString(L"backgroundPicture", L"");
     if (root.HasKey(L"backgroundPictureSetting")) {
@@ -1813,14 +1815,10 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
             t.steamArt = jt.GetNamedBoolean(L"steamArt", true);
             t.steamLogo = jt.GetNamedBoolean(L"steamLogo", true);
             t.showName = jt.GetNamedBoolean(L"showName", DefaultShowName(t));
-            std::wstring iconSize(jt.GetNamedString(L"iconSize", L""));
-            for (int i = 0; i < (int)std::size(kIconSizeKeys); i++) {
-                if (iconSize == kIconSizeKeys[i]) t.iconSize = i;
-            }
-            std::wstring iconFace(jt.GetNamedString(L"iconFace", L""));
-            for (int i = 0; i < (int)std::size(kIconFaceKeys); i++) {
-                if (iconFace == kIconFaceKeys[i]) t.iconFace = i;
-            }
+            t.iconSize = IndexOf(kIconSizeKeys,
+                                 jt.GetNamedString(L"iconSize", L""), t.iconSize);
+            t.iconFace = IndexOf(kIconFaceKeys,
+                                 jt.GetNamedString(L"iconFace", L""), t.iconFace);
             t.recentCount = std::clamp(
                 (int)jt.GetNamedNumber(L"recentFiles", kRecentDefault), 1,
                 kRecentMax);
@@ -1852,18 +1850,15 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
                 x.path = jx.GetNamedString(L"path", L"");
                 x.on = jx.GetNamedBoolean(L"on", true);
                 x.subfolders = jx.GetNamedBoolean(L"subfolders", false);
-                std::wstring key(jx.GetNamedString(L"order", L""));
-                for (int i = 0; i < (int)std::size(kGalleryOrderKeys); i++) {
-                    if (key == kGalleryOrderKeys[i]) x.order = i;
-                }
+                x.order = IndexOf(kGalleryOrderKeys,
+                                  jx.GetNamedString(L"order", L""), x.order);
                 if (!x.path.empty()) t.galleries.push_back(std::move(x));
             }
             t.gallerySubfolders =
                 jt.GetNamedBoolean(L"gallerySubfolders", false);
-            std::wstring order(jt.GetNamedString(L"galleryOrder", L""));
-            for (int i = 0; i < (int)std::size(kGalleryOrderKeys); i++) {
-                if (order == kGalleryOrderKeys[i]) t.galleryOrder = i;
-            }
+            t.galleryOrder =
+                IndexOf(kGalleryOrderKeys,
+                        jt.GetNamedString(L"galleryOrder", L""), t.galleryOrder);
             t.missingSince = (int64_t)jt.GetNamedNumber(L"missingSince", 0);
             if (t.missingSince > 0) {
                 g.missing.push_back(std::move(t));
@@ -23341,7 +23336,7 @@ void LoadSettings() {
     // A missing or unknown value reads as its first, default, name.
     for (auto const& spec : kChoices) {
         PCWSTR value = Wh_GetStringSetting(spec.key);
-        g_settings.*spec.setting = ChoiceIndex(spec, value, 0);
+        g_settings.*spec.setting = IndexOf(spec.names, value, 0);
         Wh_FreeStringSetting(value);
     }
     // Two cells per Medium tile; a missing value reads "", which is 3.
