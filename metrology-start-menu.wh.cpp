@@ -10090,8 +10090,8 @@ void Commit() {
 // DRAG FINISHER
 // Finishes a drag, dropped, cancelled or timed out: clears its state and the
 // drop preview, stops the edge scroll, undims the dragged tile, closes the
-// new group zones and spare rows, and runs any redraw or ForgetApp it held
-// back.
+// new group zones and spare rows, and queues any redraw, list redraw or
+// ForgetApp it held back for once the current event finishes.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
     g_drag = {};
@@ -10119,12 +10119,26 @@ void FinishDrag(wchar_t const* how) {
     }
     auto forget = std::move(g_pendingForget);
     g_pendingForget.clear();
-    for (auto const& id : forget) {
-        ForgetApp(id);
-    }
-    if (g_listPending) {
-        g_listPending = false;
-        RenderAppList();
+    bool list = std::exchange(g_listPending, false);
+    // Queued, as a touch drag finishes inside its source's own DropCompleted
+    // (EnableDrag), and an app row's list must not be rebuilt under it.
+    if ((list || !forget.empty()) && g_dispatcher) {
+        g_dispatcher.RunAsync(
+            wui::Core::CoreDispatcherPriority::Low,
+            [forget = std::move(forget), list] {
+                if (g_unloading || !g_injected) {
+                    return;
+                }
+                // ForgetApp queues itself again when a new drag has begun.
+                for (auto const& id : forget) {
+                    ForgetApp(id);
+                }
+                if (list && g_dragActive) {
+                    g_listPending = true;
+                } else if (list) {
+                    RenderAppList();
+                }
+            });
     }
     if (g_renderPending) {
         g_renderPending = false;
