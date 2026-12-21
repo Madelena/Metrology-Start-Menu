@@ -3,8 +3,9 @@
 // =============================================================================
 // Runs the synthetic layouts, calendars and feeds in tests/fixtures through
 // LayoutFromJson and LayoutToJson, IcsEvents and ParseFeed, and compares what
-// comes out with the golden file beside each; included by run.cpp after
-// unit_ics.cpp, whose Wall and ShowTime it uses.
+// comes out with the golden file beside each, and checks what SeedLayout
+// first makes; included by run.cpp after unit_ics.cpp, whose Wall and
+// ShowTime it uses.
 
 // A layout fixture: `exact` ones must come back byte for byte, and the others
 // are compared with their .golden.json, what today's code makes of them.
@@ -90,6 +91,48 @@ TEST(LayoutFromJson_BadText) {
         threw = true;
     }
     CHECK(threw);
+}
+
+
+// SEEDED LAYOUT TEST
+// Checks that SeedLayout keeps every appearance choice made before the
+// first layout existed, the icon style among them, and that LayoutPath
+// answers the same file in the run's own folder each time.
+TEST(SeedLayout_KeepsAppearanceChoices) {
+    std::wstring path = LayoutPath();
+    CHECK(path.starts_with(g_test.temp) &&
+          path.ends_with(L"\\MetrologyStartMenu\\layout.json"));
+    CHECK_EQ(LayoutPath(), path);
+    CHECK_EQ(LayoutPath(true), path);
+    CHECK(GetFileAttributesW(path.substr(0, path.rfind(L'\\')).c_str()) &
+          FILE_ATTRIBUTE_DIRECTORY);
+
+    Layout kept = g_layout;
+    bool loaded = g_layoutLoaded;
+    auto names = g_names;
+    TileGrid grid = g_grid;
+    g_layout = Layout();
+    g_names = {{L"MSEdge", L"Edge"}};
+    // SaveLayout arranges the group, which the test exe's grid of 0 cells
+    // cannot hold.
+    g_grid.cells = 6;
+    // Value 1 is each choice's second option, and seen 1 is not the default.
+    for (auto const& choice : kChoices) g_layout.*choice.field = {1, 1};
+    g_layout.height = 700;
+    SeedLayout();
+    for (auto const& choice : kChoices) {
+        CHECK_EQ((g_layout.*choice.field).value, 1);
+        CHECK_EQ((g_layout.*choice.field).seen, 1);
+    }
+    CHECK_EQ(g_layout.height, 700.0);
+    CHECK_EQ(g_layout.groups.size(), 1u);
+    CHECK(ReadBytes(path).value_or("").find("\"iconStyle\":\"glass\"") !=
+          std::string::npos);
+    DeleteFileW(path.c_str());
+    g_layout = std::move(kept);
+    g_layoutLoaded = loaded;
+    g_names = std::move(names);
+    g_grid = grid;
 }
 
 

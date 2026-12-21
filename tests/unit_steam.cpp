@@ -1,8 +1,8 @@
 // =============================================================================
 // STEAM TESTS
 // =============================================================================
-// Pins the VDF parser and the Steam tile id helpers as they behave today;
-// included by run.cpp.
+// Pins the VDF parser, the Steam tile id helpers and which targets Launch
+// runs by their scheme, a Steam game's among them; included by run.cpp.
 
 
 // VDF TEXT PARSER
@@ -122,4 +122,25 @@ TEST(SteamAppId_TileIdsAndUrls) {
     CHECK_EQ(SteamTileId(440), L"steam://rungameid/440");
     CHECK_EQ(SteamNewsUrl(440),
              L"https://store.steampowered.com/feeds/news/app/440/?l=english");
+}
+
+
+// SCHEME TARGET TEST
+// Checks that IsSchemeTarget takes settings pages, shell folders and URLs as
+// schemes, and every AppsFolder id, a drive path among them, as an id.
+TEST(IsSchemeTarget_SchemesNotDrivePaths) {
+    for (auto scheme : {L"ms-settings:", L"ms-settings:yourinfo", L"shell:Personal",
+                        L"shell:My Music", L"steam://rungameid/440",
+                        L"steam://nav/games/details/440", L"https://a.com/page",
+                        L"com.epicgames.launcher://apps/x", L"mailto:a@b.c"}) {
+        CHECK(IsSchemeTarget(scheme));
+    }
+    for (auto id : {L"C:\\Program Files\\App\\app.exe", L"d:/tools/x.exe", L"C:",
+                    L"Microsoft.Windows.Explorer", L"MSEdge",
+                    L"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+                    L"{6D809377-6AF0-444B-8957-A3773F02200E}\\App\\app.exe",
+                    L"\\\\server\\share\\app.exe", L"https://a.com/#!/page",
+                    L"{6D809377}\\odd:name.exe", L"1:x", L":x", L""}) {
+        CHECK(!IsSchemeTarget(id));
+    }
 }

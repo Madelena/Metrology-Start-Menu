@@ -1250,14 +1250,28 @@ void Log(const wchar_t* format, ...) {
 
 
 // LAYOUT PATH BUILDER
-// Builds the layout file's path, creating its folder on the way.
-std::wstring LayoutPath() {
-    wchar_t base[MAX_PATH];
-    GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
-    std::wstring dir = std::wstring(base) + L"\\MetrologyStartMenu";
-    // Adopts the folder used before the rename from "Windows 10 Start Tiles".
-    MoveFileW((std::wstring(base) + L"\\Windows10StartTiles").c_str(), dir.c_str());
-    CreateDirectoryW(dir.c_str(), nullptr);
+// Builds the layout file's path, "" when %LOCALAPPDATA% cannot be read,
+// creating its folder on the first call and again on `remake`, which a save
+// passes in case the folder was deleted since.
+std::wstring LayoutPath(bool remake = false) {
+    // Kept, as the worker asks at every poll, from any thread.
+    static std::mutex mutex;
+    static std::wstring dir;
+    std::lock_guard lock(mutex);
+    if (dir.empty()) {
+        wchar_t base[MAX_PATH];
+        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+        if (!n || n >= MAX_PATH) {
+            return {};
+        }
+        dir = std::wstring(base) + L"\\MetrologyStartMenu";
+        // Adopts the folder used before the rename from "Windows 10 Start
+        // Tiles".
+        MoveFileW((std::wstring(base) + L"\\Windows10StartTiles").c_str(),
+                  dir.c_str());
+        remake = true;
+    }
+    if (remake) CreateDirectoryW(dir.c_str(), nullptr);
     return dir + L"\\layout.json";
 }
 
@@ -1566,7 +1580,7 @@ void SaveLayout() {
     }
 
     std::string utf8 = LayoutToJson(g_layout, g_grid.cells);
-    if (!WriteFileAtomic(LayoutPath(), utf8)) {
+    if (!WriteFileAtomic(LayoutPath(true), utf8)) {
         Log(L"[layout] save failed, layout.json left as it was: %u",
             GetLastError());
     }
@@ -1936,6 +1950,7 @@ void SeedLayout() {
     seeded.picture = g_layout.picture;
     seeded.pictureSeen = g_layout.pictureSeen;
     seeded.fullScreen = g_layout.fullScreen;
+    seeded.iconStyle = g_layout.iconStyle;
     g_layout = std::move(seeded);
     g_layout.columns = g_layout.columnsSetting = g_settings.columns;
     g_layout.groups.push_back(std::move(g));
@@ -2180,16 +2195,42 @@ void CloseStart() {
 }
 
 
+// SCHEME TARGET CHECKER
+// Checks whether a launch target is given with a scheme, as
+// "ms-settings:display", "shell:Personal" and "steam://rungameid/440" are,
+// and is not an AppsFolder id, which a packaged app's and a drive path are.
+bool IsSchemeTarget(std::wstring const& target) {
+    size_t colon = target.find(L':');
+    // One letter before the colon is a drive, as Windows itself reads it.
+    if (colon == std::wstring::npos || colon < 2 ||
+        target.find(L'!') != std::wstring::npos || !iswalpha(target[0])) {
+        return false;
+    }
+    return std::all_of(target.begin(), target.begin() + colon, [](wchar_t c) {
+        return iswalnum(c) || c == L'+' || c == L'-' || c == L'.';
+    });
+}
+
+
 // APP LAUNCHER
-// Launches an AppsFolder id, or any other shell target given with a scheme,
-// then closes Start.
+// Launches an AppsFolder id, or any other shell target given with a scheme
+// (IsSchemeTarget), then closes Start.
 void Launch(std::wstring const& target) {
-    std::wstring t = target.find(L':') != std::wstring::npos &&
-                             target.find(L"!") == std::wstring::npos
-                         ? target
-                         : L"shell:AppsFolder\\" + target;
+    bool scheme = IsSchemeTarget(target);
+    // Through AppsFolder a desktop app starts as its shortcut says, in its
+    // working folder, which running a drive path id directly would lose.
+    std::wstring t = scheme ? target : L"shell:AppsFolder\\" + target;
     auto res = (INT_PTR)ShellExecuteW(nullptr, L"open", t.c_str(), nullptr,
                                       nullptr, SW_SHOWNORMAL);
+    bool drive = target.size() > 2 && iswalpha(target[0]) && target[1] == L':';
+    // A path AppsFolder does not list, as a hand-edited layout may hold,
+    // still runs directly.
+    if (res <= 32 && !scheme && drive) {
+        Log(L"[launch] %s failed: %d, running the path", t.c_str(), (int)res);
+        t = target;
+        res = (INT_PTR)ShellExecuteW(nullptr, L"open", t.c_str(), nullptr,
+                                     nullptr, SW_SHOWNORMAL);
+    }
     if (res <= 32) {
         Log(L"[launch] %s failed: %d", t.c_str(), (int)res);
         return;
@@ -3619,9 +3660,11 @@ void AddSteamGames(std::vector<AppEntry>& apps,
 
 // STEAM ART FOLDER FINDER
 // Finds the folder beside layout.json that downloaded Steam art is cached in,
-// or its subfolder for game `appid` when nonzero, creating them when `create`.
+// or its subfolder for game `appid` when nonzero, creating them when `create`;
+// "" when LayoutPath has none.
 std::wstring SteamArtFolder(uint32_t appid, bool create = true) {
     std::wstring layout = LayoutPath();
+    if (layout.empty()) return {};
     std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\steam";
     if (create) CreateDirectoryW(dir.c_str(), nullptr);
     if (appid) {
@@ -3637,7 +3680,11 @@ std::wstring SteamArtFolder(uint32_t appid, bool create = true) {
 // cache unless it is there, returning its path, or "" when the CDN gave none,
 // which is asked for again only after kSteamArtRetryMs.
 std::wstring DownloadSteamArt(uint32_t appid, wchar_t const* name) {
-    std::wstring path = SteamArtFolder(appid) + L"\\" + name;
+    std::wstring folder = SteamArtFolder(appid);
+    if (folder.empty()) {
+        return {};
+    }
+    std::wstring path = folder + L"\\" + name;
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
         return path;
     }
@@ -3796,7 +3843,9 @@ void PruneSteamArt(std::set<std::wstring> const& keep) {
     }
     std::wstring dir = SteamArtFolder(0, false);
     WIN32_FIND_DATAW fd;
-    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    // With no folder, "\\*" would be the folders at the drive's root.
+    HANDLE find = dir.empty() ? INVALID_HANDLE_VALUE
+                              : FindFirstFileW((dir + L"\\*").c_str(), &fd);
     if (find == INVALID_HANDLE_VALUE) {
         return;
     }
@@ -5233,7 +5282,11 @@ std::map<std::wstring, uint64_t> ReadInstallTimes(
     std::map<std::wstring, uint64_t> times, byId, byTarget;
     ReadShortcutTimes(byId, byTarget);
     wchar_t base[MAX_PATH];
-    GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    // Without it a packaged app has no folder to date, and gets no time.
+    std::wstring packages = length && length < MAX_PATH
+                                ? std::wstring(base) + L"\\Packages\\"
+                                : L"";
     for (auto const& [id, name] : known) {
         if (g_unloading) {
             break;
@@ -5243,9 +5296,9 @@ std::map<std::wstring, uint64_t> ReadInstallTimes(
         WIN32_FILE_ATTRIBUTE_DATA data;
         if (bang != std::wstring::npos) {
             // Its creation survives updates, unlike Package.InstalledDate.
-            std::wstring folder =
-                std::wstring(base) + L"\\Packages\\" + id.substr(0, bang);
-            if (GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &data)) {
+            std::wstring folder = packages + id.substr(0, bang);
+            if (!packages.empty() &&
+                GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &data)) {
                 created = Ticks(data.ftCreationTime);
             }
         } else if (auto it = byId.find(Lower(id)); it != byId.end()) {
@@ -7870,9 +7923,10 @@ std::string ReadThumbnail(wss::IRandomAccessStreamReference const& ref,
 
 // ART FOLDER FINDER
 // Finds the folder beside layout.json that album art is cached in, creating
-// it on the way.
+// it on the way; "" when LayoutPath has none.
 std::wstring ArtFolder() {
     std::wstring layout = LayoutPath();
+    if (layout.empty()) return {};
     std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\art";
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir;
@@ -7894,7 +7948,11 @@ std::wstring SaveArt(std::string const& bytes, std::wstring const& type) {
                        : type == L"image/bmp" ? L".bmp"
                        : type == L"image/gif" ? L".gif"
                                               : L".jpg";
-    std::wstring path = ArtFolder() + L"\\" + name + ext;
+    std::wstring folder = ArtFolder();
+    if (folder.empty()) {
+        return {};
+    }
+    std::wstring path = folder + L"\\" + name + ext;
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
         return path;
     }
@@ -7923,7 +7981,9 @@ void PruneArt(std::set<std::wstring> const& keep) {
     }
     std::wstring dir = ArtFolder();
     WIN32_FIND_DATAW fd;
-    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    // With no folder, "\\*" would be the files at the drive's root.
+    HANDLE find = dir.empty() ? INVALID_HANDLE_VALUE
+                              : FindFirstFileW((dir + L"\\*").c_str(), &fd);
     if (find == INVALID_HANDLE_VALUE) {
         return;
     }
