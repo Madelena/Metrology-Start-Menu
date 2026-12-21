@@ -13149,6 +13149,22 @@ void StyleText(xc::TextBlock const& t, std::wstring style) {
 }
 
 
+// LINE ADDER
+// Adds `text` to `panel` in hint-style `style`, wrapped to at most
+// `maxLines` and trimmed with an ellipsis, skipping an empty text.
+void AddLine(xc::Panel const& panel, std::wstring const& text,
+             wchar_t const* style, int maxLines) {
+    if (text.empty()) return;
+    xc::TextBlock t;
+    t.Text(text);
+    StyleText(t, style);
+    if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
+    t.TextTrimming(TextTrimming::CharacterEllipsis);
+    t.MaxLines(maxLines);
+    panel.Children().Append(t);
+}
+
+
 // LIVE NODE RENDERER
 // Renders adaptive nodes into `panel`: texts and inline images at their
 // hint-align, and groups as weighted columns of subgroups at their
@@ -13484,20 +13500,9 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
     // Low on the face, as on Groove's tile, so the art shows above the text.
     stack.VerticalAlignment(VerticalAlignment::Bottom);
     bool large = tile.size == 3;
-    // Adds a line of the track, skipping an empty one.
-    auto add = [&](std::wstring const& text, wchar_t const* style, int maxLines) {
-        if (text.empty()) return;
-        xc::TextBlock t;
-        t.Text(text);
-        StyleText(t, style);
-        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
-        t.TextTrimming(TextTrimming::CharacterEllipsis);
-        t.MaxLines(maxLines);
-        stack.Children().Append(t);
-    };
-    add(np.title, large ? L"largeHeading" : L"base", 2);
-    add(np.artist, L"captionSubtle", 1);
-    if (large) add(np.album, L"captionSubtle", 1);
+    AddLine(stack, np.title, large ? L"largeHeading" : L"base", 2);
+    AddLine(stack, np.artist, L"captionSubtle", 1);
+    if (large) AddLine(stack, np.album, L"captionSubtle", 1);
     face.Children().Append(stack);
     return face;
 }
@@ -13848,25 +13853,18 @@ FrameworkElement SteamStatsFace(SteamInfo const& info, Tile const& tile,
     std::wstring art = !tile.steamArt ? L"" : tile.size == 2 ? wide : square;
     auto face = FaceFrame(art, 60, chrome, true, true);
     auto stack = ContentStack(true);
-    // Adds a line of stats, up to `maxLines` long.
-    auto add = [&](std::wstring const& text, wchar_t const* style, int maxLines) {
-        xc::TextBlock t;
-        t.Text(text);
-        StyleText(t, style);
-        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
-        t.TextTrimming(TextTrimming::CharacterEllipsis);
-        t.MaxLines(maxLines);
-        stack.Children().Append(t);
-    };
-    add(info.lastPlayed ? L"Last played " + PlayAgeText(info.lastPlayed)
-                        : std::wstring(L"Not played yet"),
-        tile.size == 3 ? L"largeHeading" : L"base", 2);
+    AddLine(stack,
+            info.lastPlayed ? L"Last played " + PlayAgeText(info.lastPlayed)
+                            : std::wstring(L"Not played yet"),
+            tile.size == 3 ? L"largeHeading" : L"base", 2);
     if (info.playtime > 0) {
-        add(PlayTimeText(info.playtime) + L" played", L"captionSubtle", 1);
+        AddLine(stack, PlayTimeText(info.playtime) + L" played",
+                L"captionSubtle", 1);
     }
     if (tile.size >= 2 && info.playtime2wks > 0) {
-        add(PlayTimeText(info.playtime2wks) + L" in the last 2 weeks",
-            L"captionSubtle", 1);
+        AddLine(stack,
+                PlayTimeText(info.playtime2wks) + L" in the last 2 weeks",
+                L"captionSubtle", 1);
     }
     face.Children().Append(stack);
     return face;
@@ -13886,36 +13884,24 @@ FrameworkElement CalendarFace(
     if (events.empty()) return nullptr;
     auto face = FaceFrame({}, 0, chrome, true, true);
     auto stack = ContentStack(true);
-    // Adds a line of text, up to `maxLines` long, skipping an empty one.
-    auto add = [](xc::Panel const& panel, std::wstring const& text,
-                  wchar_t const* style, int maxLines) {
-        if (text.empty()) return;
-        xc::TextBlock t;
-        t.Text(text);
-        StyleText(t, style);
-        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
-        t.TextTrimming(TextTrimming::CharacterEllipsis);
-        t.MaxLines(maxLines);
-        panel.Children().Append(t);
-    };
     if (large) {
         for (size_t i = 0; i < events.size(); ++i) {
             auto const& e = events[i];
             xc::StackPanel entry;
             entry.Margin(ThicknessHelper::FromLengths(0, i ? 8 : 0, 0, 0));
-            add(entry, e.title, L"base", 1);
+            AddLine(entry, e.title, L"base", 1);
             // One line, so the location shows only where it fits.
-            add(entry,
-                CalTimeText(e, now) +
-                    (e.location.empty() ? L"" : L", " + e.location),
-                L"captionSubtle", 1);
+            AddLine(entry,
+                    CalTimeText(e, now) +
+                        (e.location.empty() ? L"" : L", " + e.location),
+                    L"captionSubtle", 1);
             stack.Children().Append(entry);
         }
     } else {
         auto const& e = events[0];
-        add(stack, e.title, L"base", e.location.empty() ? 2 : 1);
-        add(stack, e.location, L"captionSubtle", 1);
-        add(stack, CalTimeText(e, now), L"captionSubtle", 1);
+        AddLine(stack, e.title, L"base", e.location.empty() ? 2 : 1);
+        AddLine(stack, e.location, L"captionSubtle", 1);
+        AddLine(stack, CalTimeText(e, now), L"captionSubtle", 1);
     }
     face.Children().Append(stack);
     return face;
@@ -14044,18 +14030,6 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     auto toasts = (sources & kSourceToasts) && tile.size != 0
                       ? RecentToasts(tile.id)
                       : std::vector<LiveToast const*>{};
-    // Adds a toast's title or body line to a stack, skipping an empty one.
-    auto addText = [](xc::Panel const& stack, std::wstring const& text,
-                      wchar_t const* style, int maxLines) {
-        if (text.empty()) return;
-        xc::TextBlock t;
-        t.Text(text);
-        StyleText(t, style);
-        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
-        t.TextTrimming(TextTrimming::CharacterEllipsis);
-        t.MaxLines(maxLines);
-        stack.Children().Append(t);
-    };
     // Toasts before the icon, so a look at Start within 2 to 8s of a redraw,
     // before the first flip, shows the newest rather than the icon.
     if (!toasts.empty()) {
@@ -14070,8 +14044,8 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         for (size_t i = 0; i < toasts.size() && i < kLargeToasts; ++i) {
             xc::StackPanel entry;
             entry.Margin(ThicknessHelper::FromLengths(0, i ? 8 : 0, 0, 0));
-            addText(entry, toasts[i]->title, L"base", 1);
-            addText(entry, toasts[i]->body, L"captionSubtle", 1);
+            AddLine(entry, toasts[i]->title, L"base", 1);
+            AddLine(entry, toasts[i]->body, L"captionSubtle", 1);
             stack.Children().Append(entry);
         }
         face.Children().Append(stack);
@@ -14081,8 +14055,9 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
             auto face = FaceFrame(toast->image, 45, chrome, true, true,
                                   toast->logo, toast->logoCircle);
             auto stack = ContentStack(true);
-            addText(stack, toast->title, L"base", 1);
-            addText(stack, toast->body, L"captionSubtle", tile.size == 2 ? 3 : 2);
+            AddLine(stack, toast->title, L"base", 1);
+            AddLine(stack, toast->body, L"captionSubtle",
+                    tile.size == 2 ? 3 : 2);
             face.Children().Append(stack);
             faces.push_back(face);
         }
