@@ -358,7 +358,7 @@ TEST(FindStartWindow_FollowsARecreatedWindow) {
     WNDCLASSW cls{};
     cls.lpfnWndProc = DefWindowProcW;
     cls.hInstance = GetModuleHandleW(nullptr);
-    cls.lpszClassName = L"Windows.UI.Core.CoreWindow";
+    cls.lpszClassName = kCoreWindowClass;
     CHECK(RegisterClassW(&cls) != 0);
     // Never shown: a top-level window is found whether visible or not.
     auto make = [&] {

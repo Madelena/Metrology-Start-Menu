@@ -614,6 +614,9 @@ struct DragState {
     double grabY = g_grid.cell;
 };
 
+// The window class of a UWP app's CoreWindow, Start's and Search's among them.
+constexpr wchar_t kCoreWindowClass[] = L"Windows.UI.Core.CoreWindow";
+
 std::atomic<bool> g_unloading{false};
 // Set once Wh_ModUninit returns, after which Windhawk's API must not be called
 // by leftover handlers still running in this pinned DLL (Wh_ModInit).
@@ -21027,7 +21030,7 @@ void CALLBACK WatchCloak(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG,
     if (idObject == OBJID_WINDOW &&
         GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId() &&
         GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
-        wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
+        wcscmp(cls, kCoreWindowClass) == 0) {
         MarkHidden(L"cloak");
     }
 }
@@ -23189,7 +23192,7 @@ bool IsCoreWindowOf(HWND hwnd, DWORD pid) {
     WCHAR cls[64];
     GetWindowThreadProcessId(hwnd, &owner);
     return owner == pid && GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
-           wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0;
+           wcscmp(cls, kCoreWindowClass) == 0;
 }
 
 
@@ -23457,7 +23460,6 @@ void ApplySettings() {
 constexpr wchar_t kStartTopLeftProp[] = L"MetrologyStart.TopLeft";
 constexpr wchar_t kStartBottomRightProp[] = L"MetrologyStart.BottomRight";
 constexpr LONG kCornerBias = 0x10000000;
-constexpr wchar_t kCoreWindowClass[] = L"Windows.UI.Core.CoreWindow";
 // The least width and height in pixels of a rect ReadStartRect accepts.
 constexpr LONG kStartMinPx = 100;
 
