@@ -1262,6 +1262,40 @@ std::wstring LayoutPath() {
 }
 
 
+// ATOMIC FILE WRITER
+// Writes `bytes` as the whole of file `path` through `<path>.part`, renamed
+// over it only once written and flushed; false, with the old file intact and
+// GetLastError saying why, when it cannot.
+bool WriteFileAtomic(std::wstring const& path, std::string_view bytes) {
+    std::wstring part = path + L".part";
+    HANDLE h = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD written = 0;
+    bool ok = WriteFile(h, bytes.data(), (DWORD)bytes.size(), &written, nullptr);
+    if (ok && written != bytes.size()) {
+        // A short write succeeds, so it is given an error of its own.
+        SetLastError(ERROR_WRITE_FAULT);
+        ok = false;
+    }
+    ok = ok && FlushFileBuffers(h);
+    DWORD error = GetLastError();
+    CloseHandle(h);
+    if (ok && !MoveFileExW(part.c_str(), path.c_str(),
+                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        error = GetLastError();
+        ok = false;
+    }
+    if (!ok) {
+        DeleteFileW(part.c_str());
+        SetLastError(error);
+    }
+    return ok;
+}
+
+
 // LAYOUT JSON WRITER
 // Writes `layout` as layout.json's text for LayoutFromJson to read back,
 // `cells` being the cells across a group its tiles are arranged for.
@@ -1455,9 +1489,9 @@ std::string LayoutToJson(Layout const& layout, int cells) {
 
 
 // LAYOUT SAVER
-// Saves g_layout as JSON (LayoutToJson), dropping empty groups first as
-// Windows 10 did, and arranging each group so new or overlapping tiles get
-// cells (ArrangeTiles).
+// Saves g_layout as JSON (LayoutToJson) through a part file
+// (WriteFileAtomic), dropping empty groups first as Windows 10 did, and
+// arranging each group so new or overlapping tiles get cells (ArrangeTiles).
 void SaveLayout() {
     // An unloaded version's leftover handlers must not overwrite newer saves.
     if (g_unloading) {
@@ -1475,15 +1509,10 @@ void SaveLayout() {
     }
 
     std::string utf8 = LayoutToJson(g_layout, g_grid.cells);
-    HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_WRITE, 0, nullptr,
-                           CREATE_ALWAYS, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        Log(L"[layout] save failed: %u", GetLastError());
-        return;
+    if (!WriteFileAtomic(LayoutPath(), utf8)) {
+        Log(L"[layout] save failed, layout.json left as it was: %u",
+            GetLastError());
     }
-    DWORD written;
-    WriteFile(h, utf8.data(), (DWORD)utf8.size(), &written, nullptr);
-    CloseHandle(h);
 }
 
 

@@ -294,6 +294,9 @@ differ from their default:
 
 - `SaveLayout` drops empty groups, as Windows 10 did, but keeps one with
   missing tiles. It arranges each group first, so new tiles get cells.
+  It writes `layout.json.part` and renames it over the file
+  (`WriteFileAtomic`), so an interrupted or failed save leaves the old
+  file whole.
 - `LoadLayout` syncs the grid first, clamps values, reflows groups saved at
   another `cells`, and returns false when the file is missing or does not
   parse. `version` is written but not read.
