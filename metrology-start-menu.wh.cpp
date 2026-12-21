@@ -704,8 +704,9 @@ int g_backdropAsked = -1;
 int g_backdropShown = kAcrylic;
 bool g_backdropTransparency = true;
 // The picture the sprite was last asked to show, "" for none; one that failed
-// to load, shown as acrylic until chosen again or the UI is rebuilt
-// (FailPicture); and the count of picture loads, so a stale one is dropped.
+// to load, shown as acrylic until chosen again, tried again (RetryPicture)
+// or the UI is rebuilt (FailPicture); and the count of picture loads, so a
+// stale one is dropped.
 std::wstring g_backdropPicture;
 std::wstring g_pictureFailed;
 int g_pictureLoads = 0;
@@ -885,7 +886,7 @@ void AddSteamGames(std::vector<AppEntry>& apps,
                    std::set<std::wstring> const* known, HDC dc);
 std::wstring Trim(std::wstring const& s);
 void ApplyPendingFiles();
-void ApplyTheme();
+void ApplyTheme(bool dialog = true);
 void ApplyAppearance();
 bool ChooseBackgroundPicture(std::wstring const& text);
 
@@ -9992,8 +9993,11 @@ bool g_dragActive = false;
 bool g_renderPending = false;
 // Set when the All apps list must render again once the drag ends.
 bool g_listPending = false;
-// When the drag began, or for a touch or pen drag its latest drag event
-// (TrackDragHover), as one may scroll slowly; OnFlipTick times it out.
+// Set when a redraw waits for a group name's edit to end (HoldRenderForName).
+bool g_nameRenderPending = false;
+// When the drag last showed it was alive: its start, its latest drag event
+// over the tile area (TrackDragHover), an edge scroll step, or a tick with
+// the mouse button still held; OnFlipTick times it out.
 ULONGLONG g_dragStartTick = 0;
 // Whether the drag began from touch or a pen, which alone scrolls the tile
 // area near its edges (TrackEdgeScroll), so the mouse's drag is unchanged.
@@ -10254,8 +10258,9 @@ void OnEdgeScrollTick() {
 
 // DRAG HOVER TRACKER
 // Tracks which spare area a drag's pointer is near, from any drag event over
-// the tile area: starts the 1s dwell that opens it, and closes open areas the
-// pointer has left; a touch or pen drag also scrolls near the edges.
+// the tile area: starts the 1s dwell that opens it, closes open areas the
+// pointer has left, and keeps OnFlipTick from timing the drag out; a touch
+// or pen drag also scrolls near the edges.
 //
 // An open area stays open while the pointer is anywhere below it in the same
 // column, since closing it would pull what the pointer is over up and away.
@@ -10263,8 +10268,9 @@ void TrackDragHover(DragEventArgs const& e) {
     if (!g_dragActive) {
         return;
     }
+    // A drag XAML lost raises no drag events, so OnFlipTick still ends it.
+    g_dragStartTick = GetTickCount64();
     if (g_dragTouch) {
-        g_dragStartTick = GetTickCount64();
         TrackEdgeScroll(e);
     }
     bool tiles = g_drag.kind == DragState::App || g_drag.kind == DragState::TileItem;
@@ -10355,8 +10361,8 @@ void Commit() {
 // DRAG FINISHER
 // Finishes a drag, dropped, cancelled or timed out: clears its state and the
 // drop preview, stops the edge scroll, undims the dragged tile, closes the
-// new group zones and spare rows, and runs any redraw or ForgetApp it held
-// back.
+// new group zones and spare rows, and queues any redraw, list redraw or
+// ForgetApp it held back for once the current event finishes.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
     g_drag = {};
@@ -10384,12 +10390,26 @@ void FinishDrag(wchar_t const* how) {
     }
     auto forget = std::move(g_pendingForget);
     g_pendingForget.clear();
-    for (auto const& id : forget) {
-        ForgetApp(id);
-    }
-    if (g_listPending) {
-        g_listPending = false;
-        RenderAppList();
+    bool list = std::exchange(g_listPending, false);
+    // Queued, as a touch drag finishes inside its source's own DropCompleted
+    // (EnableDrag), and an app row's list must not be rebuilt under it.
+    if ((list || !forget.empty()) && g_dispatcher) {
+        g_dispatcher.RunAsync(
+            wui::Core::CoreDispatcherPriority::Low,
+            [forget = std::move(forget), list] {
+                if (g_unloading || !g_injected) {
+                    return;
+                }
+                // ForgetApp queues itself again when a new drag has begun.
+                for (auto const& id : forget) {
+                    ForgetApp(id);
+                }
+                if (list && g_dragActive) {
+                    g_listPending = true;
+                } else if (list) {
+                    RenderAppList();
+                }
+            });
     }
     if (g_renderPending) {
         g_renderPending = false;
@@ -14280,9 +14300,21 @@ ULONGLONG FlipDelay() {
 // Ticks once a second and flips every live tile whose turn has come.
 void OnFlipTick() {
     ULONGLONG now = GetTickCount64();
+    // A mouse held still raises no drag events, and may be off the tile area,
+    // which alone reports them (TrackDragHover), so its held button counts.
+    if (g_dragActive && !g_dragTouch &&
+        GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON
+                                                         : VK_LBUTTON) < 0) {
+        g_dragStartTick = now;
+    }
     // A drag XAML never reports finished must not block redraws for good.
     if (g_dragActive && now - g_dragStartTick > 15000) {
         FinishDrag(L"timed out");
+    }
+    // Tried again here, as an edit can end with no LostFocus, such as by
+    // Start hiding; RenderTiles holds it again while the edit goes on.
+    if (g_nameRenderPending && !g_dragActive) {
+        RenderTiles();
     }
     for (auto const& flip : g_flips) {
         if (now < flip->next || !flip->host.get()) {
@@ -14476,9 +14508,12 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
 constexpr size_t kSitePageCap = 2 << 20;
 // The most icon links one read downloads before it settles for the globe.
 constexpr size_t kSiteIconTries = 8;
-// How long a read waits before it goes again, after its page gave no answer
-// or while it is still under way.
+// How long a read waits before it goes again, after its page or an icon gave
+// no answer or while it is still under way.
 constexpr ULONGLONG kSiteRetryMs = 10 * 60000;
+// The most reads one URL gets for its icon alone, after a read that named
+// the site but whose icon links gave no answer.
+constexpr int kSiteIconRetries = 3;
 
 // An icon link in a page's head or manifest, with the side its `sizes`
 // names, 0 for none.
@@ -14499,18 +14534,22 @@ struct SiteHead {
 };
 
 // A finished website read (ReadWebsite): its name, its icon as a file URI
-// and its feed, or `retry` when the page gave no answer.
+// and its feed, or `retry` when the page gave no answer, and `iconRetry`
+// when no icon saved and an icon link gave none.
 struct SiteFound {
     std::wstring name;
     std::wstring icon;
     std::wstring feed;
     bool retry = false;
+    bool iconRetry = false;
 };
 
-// Website reads done and waiting for ApplyWebsites, and when each URL may be
-// read again; UI thread only.
+// Website reads done and waiting for ApplyWebsites, when each URL may be
+// read again, and the reads each URL still has for its icon alone
+// (kSiteIconRetries); UI thread only.
 std::map<std::wstring, SiteFound> g_sitesFound;
 std::map<std::wstring, ULONGLONG> g_sitesRetry;
+std::map<std::wstring, int> g_sitesIconLeft;
 
 
 // SITE HOST EXTRACTOR
@@ -14726,12 +14765,14 @@ SiteHead ReadSiteHead(std::wstring const& html, std::wstring const& pageUrl) {
 
 
 // PAGE TEXT DECODER
-// Decodes a page's bytes as UTF-8, or as Windows-1252 when they are not
-// UTF-8, after dropping a character HttpGet's cap cut in two.
+// Decodes a page's bytes as UTF-8, without a last character HttpGet's cap
+// cut in two, or whole as Windows-1252 when they are not UTF-8.
 std::wstring DecodePage(std::string bytes) {
     if (bytes.starts_with("\xEF\xBB\xBF")) {
         bytes.erase(0, 3);
     }
+    // The bytes UTF-8 is tried on: all but a cut last character.
+    size_t whole = bytes.size();
     size_t k = bytes.size();
     while (k > 0 && bytes.size() - k < 3 &&
            ((unsigned char)bytes[k - 1] & 0xC0) == 0x80) {
@@ -14743,16 +14784,18 @@ std::wstring DecodePage(std::string bytes) {
                       : lead >= 0xE0 ? 3
                       : lead >= 0xC0 ? 2
                                      : 1;
-        if (bytes.size() - (k - 1) < need) bytes.resize(k - 1);
+        if (bytes.size() - (k - 1) < need) whole = k - 1;
     }
     for (UINT cp : {(UINT)CP_UTF8, 1252u}) {
         DWORD flags = cp == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
-        int len = MultiByteToWideChar(cp, flags, bytes.data(),
-                                      (int)bytes.size(), nullptr, 0);
+        // In Windows-1252 such a last byte is a letter of its own.
+        int size = (int)(cp == CP_UTF8 ? whole : bytes.size());
+        int len = MultiByteToWideChar(cp, flags, bytes.data(), size, nullptr,
+                                      0);
         if (len > 0) {
             std::wstring text(len, L'\0');
-            MultiByteToWideChar(cp, flags, bytes.data(), (int)bytes.size(),
-                                text.data(), len);
+            MultiByteToWideChar(cp, flags, bytes.data(), size, text.data(),
+                                len);
             return text;
         }
     }
@@ -14926,8 +14969,9 @@ std::wstring SaveSiteIcon(std::string const& bytes) {
 
 // WEBSITE APPLIER
 // Applies the reads in g_sitesFound to every website tile of their URL not
-// read yet, adding the feed its page links, and saves them; waits while a
-// dialog shows, since Customize tile's Cancel would undo them.
+// read yet, adding the feed its page links, and an icon found since to one
+// read without it, and saves them; waits while a dialog shows, since
+// Customize tile's Cancel would undo them.
 void ApplyWebsites() {
     if (g_sitesFound.empty() || g_dialogSpec) {
         return;
@@ -14936,8 +14980,16 @@ void ApplyWebsites() {
     for (auto& g : g_layout.groups) {
         for (auto& t : g.tiles) {
             auto it = g_sitesFound.find(SiteUrl(t.id));
-            if (it == g_sitesFound.end() || !t.siteName.empty()) continue;
+            if (it == g_sitesFound.end()) continue;
             SiteFound const& site = it->second;
+            if (!t.siteName.empty()) {
+                // A read again for the icon alone leaves the name and feeds.
+                if (t.siteIcon.empty() && !site.icon.empty()) {
+                    t.siteIcon = site.icon;
+                    changed = true;
+                }
+                continue;
+            }
             t.siteName = site.name;
             t.siteIcon = site.icon;
             bool has = std::any_of(t.feeds.begin(), t.feeds.end(),
@@ -14960,7 +15012,8 @@ void ApplyWebsites() {
 // thread, trying apple-touch-icons, then the manifest's, rel=icon and
 // /favicon.ico until one saves (SaveSiteIcon), then hands them to
 // ApplyWebsites, or, when the page gave no answer, lets RequestWebsites try
-// again after kSiteRetryMs.
+// again after kSiteRetryMs, as it does up to kSiteIconRetries times for the
+// icon alone when an icon link gave none.
 void ReadWebsite(std::wstring const& url) {
     auto found = std::make_shared<SiteFound>();
     RunInBackground(
@@ -15001,6 +15054,9 @@ void ReadWebsite(std::wstring const& url) {
                     std::string bytes = HttpGet(link.url, &got);
                     if (got >= 200 && got < 300) {
                         found->icon = SaveSiteIcon(bytes);
+                    } else if (got == 0 || got == 408 || got == 429 ||
+                               got >= 500) {
+                        found->iconRetry = true;
                     }
                 }
             };
@@ -15022,6 +15078,14 @@ void ReadWebsite(std::wstring const& url) {
                 return;
             }
             g_sitesRetry.erase(url);
+            if (found->icon.empty() && found->iconRetry) {
+                // Counted from the first such read, so a site whose icon
+                // never answers is not read forever.
+                g_sitesIconLeft.try_emplace(url, kSiteIconRetries);
+                g_sitesRetry[url] = GetTickCount64() + kSiteRetryMs;
+            } else {
+                g_sitesIconLeft.erase(url);
+            }
             g_sitesFound[url] = *found;
             ApplyWebsites();
         });
@@ -15029,21 +15093,28 @@ void ReadWebsite(std::wstring const& url) {
 
 
 // WEBSITE REQUESTER
-// Requests a read (ReadWebsite) of each website tile's page not read yet,
-// one at a time per URL, after applying the reads already done.
+// Requests a read (ReadWebsite) of each website tile's page not read yet, or
+// read without an icon that may yet answer (g_sitesIconLeft), one at a time
+// per URL, after applying the reads already done.
 void RequestWebsites() {
     ApplyWebsites();
     ULONGLONG now = GetTickCount64();
     for (auto const& g : g_layout.groups) {
         for (auto const& t : g.tiles) {
             std::wstring url = SiteUrl(t.id);
-            if (url.empty() || !t.siteName.empty() ||
+            auto left = g_sitesIconLeft.find(url);
+            bool iconOnly = !t.siteName.empty() && t.siteIcon.empty() &&
+                            left != g_sitesIconLeft.end() && left->second > 0;
+            if (url.empty() || (!t.siteName.empty() && !iconOnly) ||
                 g_sitesFound.contains(url)) {
                 continue;
             }
             if (auto it = g_sitesRetry.find(url);
                 it != g_sitesRetry.end() && now < it->second) {
                 continue;
+            }
+            if (iconOnly) {
+                left->second--;
             }
             // Also holds off a second read of it while this one runs.
             g_sitesRetry[url] = now + kSiteRetryMs;
@@ -16290,6 +16361,68 @@ void ParkFocus() {
 }
 
 
+// The group name box that has keyboard focus and its group's key, and the
+// layout as RenderTiles last drew it (LayoutToJson); see HoldRenderForName.
+winrt::weak_ref<xc::TextBox> g_nameBox;
+uint64_t g_nameKey = 0;
+std::string g_layoutRendered;
+
+
+// GROUP NAME SETTER
+// Sets the name of the group with `key` and saves the layout when the name
+// changed; does nothing once that group is gone.
+void SetGroupName(uint64_t key, std::wstring const& name) {
+    for (auto& g : g_layout.groups) {
+        if (g.key != key || g.name == name) {
+            continue;
+        }
+        // The name box already shows it, so tiles drawn from the layout as it
+        // was are still current, and a later edit can hold redraws too.
+        bool drawn = g_layoutRendered == LayoutToJson(g_layout, g_grid.cells);
+        g.name = name;
+        if (drawn) {
+            g_layoutRendered = LayoutToJson(g_layout, g_grid.cells);
+        }
+        SaveLayout();
+    }
+}
+
+
+// NAME EDIT TESTER
+// Tests whether a group name is being edited: Start shows, and the box its
+// GotFocus recorded still has keyboard focus.
+bool EditingGroupName() {
+    auto box = g_nameBox.get();
+    if (!box || !IsStartShown()) {
+        return false;
+    }
+    auto focused = xi::FocusManager::GetFocusedElement();
+    return focused && focused.try_as<xc::TextBox>() == box;
+}
+
+
+// NAME EDIT RENDER HOLDER
+// Holds RenderTiles back, returning true, while a group name is being edited
+// and the layout is as last drawn, so live data cannot destroy the box under
+// the typing; the box's LostFocus or OnFlipTick redraws once the edit ends.
+bool HoldRenderForName() {
+    // Only a redraw that moves no tile is held, as tile handlers index the
+    // layout and the user's own changes must show at once.
+    if (EditingGroupName() &&
+        g_layoutRendered == LayoutToJson(g_layout, g_grid.cells)) {
+        g_nameRenderPending = true;
+        return true;
+    }
+    g_nameRenderPending = false;
+    // Kept before the redraw replaces the box, whose LostFocus comes after it.
+    if (auto box = g_nameBox.get()) {
+        g_nameBox = nullptr;
+        SetGroupName(g_nameKey, std::wstring(box.Text()));
+    }
+    return false;
+}
+
+
 // GROUP BUILDER
 // Builds a group: a drag grip, an editable name, its canvas of tiles, each at
 // its own cell, and the gap strip below; registers the canvas in
@@ -16342,12 +16475,21 @@ UIElement BuildGroup(int gi) {
             ParkFocus();
         }
     });
-    name.LostFocus([gi](wf::IInspectable const& s, auto&&) {
+    name.GotFocus([key = group.key](wf::IInspectable const& s, auto&&) {
+        g_nameBox = winrt::make_weak(s.as<xc::TextBox>());
+        g_nameKey = key;
+    });
+    // By key, as the group at its index may be another by the time a box
+    // that a redraw replaced loses focus.
+    name.LostFocus([key = group.key](wf::IInspectable const& s, auto&&) {
         auto box = s.as<xc::TextBox>();
         box.IsTabStop(false);
-        if (gi < (int)g_layout.groups.size()) {
-            g_layout.groups[gi].name = box.Text();
-            SaveLayout();
+        if (g_nameBox.get() == box) {
+            g_nameBox = nullptr;
+        }
+        SetGroupName(key, std::wstring(box.Text()));
+        if (g_nameRenderPending) {
+            RedrawTiles();
         }
     });
     // The tile area menu replaces the box's text menu, shown here as the box
@@ -16779,14 +16921,16 @@ int CountShownColumns() {
 // Renders every group into the group columns that fit (CountShownColumns),
 // then fits Start to them (FitStart), after syncing the tile grid to the
 // settings (SyncGrid), saving the layout when that reflowed it, and reading
-// the pages of website tiles not read yet (RequestWebsites).
+// the pages of website tiles not read yet (RequestWebsites); a redraw that
+// moves no tile waits while a group name is edited (HoldRenderForName).
 void RenderTiles() {
-    if (!g_tileColumns) {
+    if (!g_tileColumns || HoldRenderForName()) {
         return;
     }
     if (SyncGrid() && g_layoutLoaded) {
         SaveLayout();
     }
+    g_layoutRendered = LayoutToJson(g_layout, g_grid.cells);
     PadTileArea();
     g_tileColumns.Children().Clear();
     DetachTileCallbacks();
@@ -18928,11 +19072,38 @@ std::wstring UsablePicture() {
 }
 
 
+// How long each new try of a failed picture waits, in seconds, the picture
+// those tries are for, how many it has had, and their timer (FailPicture).
+constexpr int kPictureRetrySec[] = {30, 120, 600};
+std::wstring g_pictureRetried;
+size_t g_pictureRetries = 0;
+DispatcherTimer g_pictureRetryTimer{nullptr};
+
+
+// PICTURE RETRIER
+// Retries the background picture that failed, when it is still the one
+// chosen, by forgetting its failure and re-theming.
+void RetryPicture() {
+    g_pictureRetryTimer.Stop();
+    if (g_unloading || !g_injected || g_pictureFailed.empty() ||
+        g_pictureFailed != g_layout.picture) {
+        return;
+    }
+    Log(L"[backdrop] trying the picture again, try %d of %d",
+        (int)g_pictureRetries, (int)std::size(kPictureRetrySec));
+    g_pictureFailed.clear();
+    ApplyTheme(false);
+}
+
+
 // PICTURE FAILURE MARKER
 // Marks `picture` failed for the reason `why`, so Start shows acrylic in its
-// place, unless it is no longer the background picture.
+// place, unless it is no longer the background picture; with `again`, for a
+// failure that may pass, such as no network yet at sign-in, RetryPicture
+// tries it after each wait in kPictureRetrySec, then leaves it failed.
 // The re-theme waits for the dispatcher, as this can run inside ApplyTheme.
-void FailPicture(std::wstring const& picture, std::wstring const& why) {
+void FailPicture(std::wstring const& picture, std::wstring const& why,
+                 bool again = false) {
     if (picture != g_layout.picture || picture == g_pictureFailed) {
         return;
     }
@@ -18944,6 +19115,22 @@ void FailPicture(std::wstring const& picture, std::wstring const& why) {
             if (!g_unloading && g_injected) ApplyTheme();
         });
     }
+    // Another picture, or this one after it has loaded, gets every try.
+    if (picture != g_pictureRetried) {
+        g_pictureRetried = picture;
+        g_pictureRetries = 0;
+    }
+    if (!again || g_pictureRetries >= std::size(kPictureRetrySec)) {
+        return;
+    }
+    if (!g_pictureRetryTimer) {
+        g_pictureRetryTimer = DispatcherTimer();
+        g_pictureRetryTimer.Tick([](auto&&, auto&&) { RetryPicture(); });
+    }
+    g_pictureRetryTimer.Stop();
+    g_pictureRetryTimer.Interval(
+        std::chrono::seconds(kPictureRetrySec[g_pictureRetries++]));
+    g_pictureRetryTimer.Start();
 }
 
 
@@ -19033,7 +19220,8 @@ wf::Size PictureCap(wss::IRandomAccessStream const& stream, float side) {
 
 // PICTURE LOAD WATCHER
 // Watches `surface` load `picture`, logging its size, or marking it failed
-// (FailPicture), and returns the surface.
+// (FailPicture), to try again when it is a web picture that did not arrive,
+// and returns the surface.
 xm::LoadedImageSurface WatchPicture(xm::LoadedImageSurface const& surface,
                                     std::wstring const& picture) {
     surface.LoadCompleted(
@@ -19048,13 +19236,18 @@ xm::LoadedImageSurface WatchPicture(xm::LoadedImageSurface const& surface,
                 auto px = sender.DecodedPhysicalSize();
                 Log(L"[backdrop] picture loaded at %.0fx%.0fpx", px.Width,
                     px.Height);
+                g_pictureRetried.clear();
                 return;
             }
-            FailPicture(picture, status == Status::InvalidFormat
-                                     ? L"does not decode"
-                                 : status == Status::NetworkError
-                                     ? L"cannot be downloaded"
-                                     : L"does not load");
+            FailPicture(picture,
+                        status == Status::InvalidFormat
+                            ? L"does not decode"
+                        : status == Status::NetworkError
+                            ? L"cannot be downloaded"
+                            : L"does not load",
+                        // One that arrived but does not decode never will.
+                        IsWebPicture(picture) &&
+                            status != Status::InvalidFormat);
         });
     return surface;
 }
@@ -19307,8 +19500,10 @@ bool ShowFallbackPicture() {
         bitmap.ImageFailed(
             [picture](auto&&, ExceptionRoutedEventArgs const& e) {
                 if (!g_unloading) {
-                    FailPicture(picture, L"does not load: " +
-                                             std::wstring(e.ErrorMessage()));
+                    FailPicture(picture,
+                                L"does not load: " +
+                                    std::wstring(e.ErrorMessage()),
+                                IsWebPicture(picture));
                 }
             });
         bitmap.UriSource(
@@ -19337,9 +19532,9 @@ bool ShowFallbackPicture() {
 // THEME APPLIER
 // Applies the theme, background and frame corners to the root: XAML theme,
 // backdrop and its tint, or XAML acrylic or a picture when the composition
-// backdrop failed; redraws an open dialog and remakes Reveal's lights to
-// match.
-void ApplyTheme() {
+// backdrop failed; redraws an open dialog, unless `dialog` is false, and
+// remakes Reveal's lights to match.
+void ApplyTheme(bool dialog) {
     g_dark = IsDarkMode();
     if (!g_root) {
         return;
@@ -19389,7 +19584,9 @@ void ApplyTheme() {
     }
     RoundFrame();
     RestyleReveal();
-    RedrawDialog();
+    if (dialog) {
+        RedrawDialog();
+    }
 }
 
 
@@ -19488,7 +19685,10 @@ bool ChooseBackgroundPicture(std::wstring const& text) {
     if (switched) {
         ApplyAppearance();
     } else {
-        ApplyTheme();
+        // The dialog is left as it is, since its picture box commits as OK
+        // or Cancel is pressed, and a new card under the pointer loses the
+        // click.
+        ApplyTheme(false);
     }
     return true;
 }
@@ -19558,8 +19758,11 @@ void ShowCustomizeStart() {
     int columnsSetting = g_layout.columnsSetting;
     std::wstring picture = g_layout.picture;
     auto pictureSeen = g_layout.pictureSeen;
+    // Set once OK or Cancel ends the dialog, as the picture box can still
+    // commit after that, as it loses focus.
+    auto done = std::make_shared<bool>(false);
     auto page = std::make_shared<SettingsPage>();
-    page->fill = [](xc::StackPanel const& rows) {
+    page->fill = [done](xc::StackPanel const& rows) {
         // Makes kChoices[`ci`]'s dropdown, which previews each pick.
         auto choice = [](int ci) {
             std::vector<std::wstring> names;
@@ -19583,12 +19786,12 @@ void ShowCustomizeStart() {
                       L"Transparency effects is off. Picture shows the "
                       L"background picture.",
                       choice(kBackgroundChoice),
-                      [](xc::StackPanel const& kids) {
+                      [done](xc::StackPanel const& kids) {
             auto box = SettingsTextBox(
                 BackgroundPicture(), L"Picture path or http(s) URL",
-                [](std::wstring const& text) {
+                [done](std::wstring const& text) {
                     // Unchanged text, as on losing focus, does not reload it.
-                    if (PictureSource(text) == g_layout.picture) {
+                    if (*done || PictureSource(text) == g_layout.picture) {
                         return std::wstring();
                     }
                     return ChooseBackgroundPicture(text)
@@ -19623,10 +19826,13 @@ void ShowCustomizeStart() {
                 RedrawTiles();
             })));
     };
-    page->ok = [] {
+    page->ok = [done] {
+        *done = true;
         if (g_layoutLoaded) SaveLayout();
     };
-    page->cancel = [before, columns, columnsSetting, picture, pictureSeen] {
+    page->cancel = [done, before, columns, columnsSetting, picture,
+                    pictureSeen] {
+        *done = true;
         bool appearance = false;
         // As for the choices, unless the backgroundPicture setting has won.
         if (g_layout.pictureSeen == pictureSeen &&
@@ -19680,36 +19886,44 @@ struct TileEdit {
 
 
 // EDITED TILE FINDER
-// Finds the tile `e` edits at its place or else by its id, updating both,
-// and with `hidden` also among missing tiles (ReconcileMissingTiles); null
-// once it is unpinned.
+// Finds the tile `e` edits at its place, or else, once the layout has
+// shifted under the dialog, by its id when only one tile has it, updating
+// both, and with `hidden` also among missing tiles (ReconcileMissingTiles);
+// null once it is unpinned or cannot be told from another with its id.
 Tile* FindEditedTile(TileEdit& e, bool hidden = false) {
     e.hidden = false;
     if (Tile* t = TileAt(e.gi, e.ti, e.id)) {
         return t;
     }
-    for (int gi = 0; gi < (int)g_layout.groups.size(); gi++) {
-        auto& tiles = g_layout.groups[gi].tiles;
-        for (int ti = 0; ti < (int)tiles.size(); ti++) {
-            if (tiles[ti].id == e.id) {
-                e.gi = gi;
-                e.ti = ti;
-                return &tiles[ti];
+    auto& groups = g_layout.groups;
+    int count = 0, foundGi = 0, foundTi = 0;
+    bool foundHidden = false;
+    for (bool inMissing : {false, true}) {
+        // Missing tiles are searched only when no shown tile has the id.
+        if (inMissing && (!hidden || count > 0)) {
+            break;
+        }
+        for (int gi = 0; gi < (int)groups.size(); gi++) {
+            auto& list = inMissing ? groups[gi].missing : groups[gi].tiles;
+            for (int ti = 0; ti < (int)list.size(); ti++) {
+                if (list[ti].id == e.id && ++count == 1) {
+                    foundGi = gi;
+                    foundTi = ti;
+                    foundHidden = inMissing;
+                }
             }
         }
     }
-    for (int gi = 0; hidden && gi < (int)g_layout.groups.size(); gi++) {
-        auto& missing = g_layout.groups[gi].missing;
-        for (int ti = 0; ti < (int)missing.size(); ti++) {
-            if (missing[ti].id == e.id) {
-                e.gi = gi;
-                e.ti = ti;
-                e.hidden = true;
-                return &missing[ti];
-            }
-        }
+    // Ids are not unique, and Cancel restoring the wrong tile is worse than
+    // restoring none.
+    if (count != 1) {
+        return nullptr;
     }
-    return nullptr;
+    e.gi = foundGi;
+    e.ti = foundTi;
+    e.hidden = foundHidden;
+    return foundHidden ? &groups[foundGi].missing[foundTi]
+                       : &groups[foundGi].tiles[foundTi];
 }
 
 

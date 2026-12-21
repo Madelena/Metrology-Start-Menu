@@ -90,6 +90,7 @@ DWORD TestTimeZone(DYNAMIC_TIME_ZONE_INFORMATION* tz) {
 #include "golden.cpp"
 #include "unit_feeds.cpp"
 #include "unit_layout_io.cpp"
+#include "unit_ui.cpp"
 
 
 
