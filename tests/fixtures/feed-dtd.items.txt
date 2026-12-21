@@ -1,0 +1,8 @@
+title: Fixture DTD Feed
+items: 1
+---
+title: An internal entity, expanded: Fixture DTD Feed and Fixture DTD Feed
+link: https://dtd.example.com/posts/1
+image: 
+published: 1733850000 (2024-12-10T17:00:00Z)
+description: The parser allows a DOCTYPE today

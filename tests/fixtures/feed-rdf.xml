@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns="http://purl.org/rss/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/">
+  <channel rdf:about="https://rdf.example.com/">
+    <title>Fixture RSS 1.0 Feed</title>
+    <link>https://rdf.example.com/</link>
+    <description>RSS 1.0 keeps its items beside the channel, not inside it</description>
+  </channel>
+  <item rdf:about="https://rdf.example.com/posts/1">
+    <title>An item beside the channel</title>
+    <link>https://rdf.example.com/posts/1</link>
+    <dc:date>2024-12-10T17:00:00Z</dc:date>
+    <description>Not reached by the parser today</description>
+  </item>
+</rdf:RDF>

@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:media="http://search.yahoo.com/mrss/" xmlns:content="http://purl.org/rss/1.0/modules/content/" xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Fixture News &amp; Notes</title>
+    <link>https://news.example.com/</link>
+    <atom:link href="https://news.example.com/feed.xml" rel="self" type="application/rss+xml"/>
+    <description>A synthetic feed for the parser tests</description>
+    <image>
+      <url>https://news.example.com/logo.png</url>
+      <title>Not the channel title</title>
+    </image>
+    <item>
+      <title>Plain item with an enclosure &amp; an entity</title>
+      <link>https://news.example.com/posts/1</link>
+      <pubDate>Tue, 10 Dec 2024 18:00:00 +0100</pubDate>
+      <description><![CDATA[<p>First <b>paragraph</b>.</p><p>Second&nbsp;paragraph &amp; more.</p><script>alert(1)</script>]]></description>
+      <enclosure url="https://news.example.com/img/1.jpg" length="1234" type="image/jpeg"/>
+    </item>
+    <item>
+      <title>Thumbnail, dc:date and content:encoded</title>
+      <link>https://news.example.com/posts/2</link>
+      <dc:date>2024-12-09T08:30:00Z</dc:date>
+      <description></description>
+      <content:encoded><![CDATA[<div>Body from <em>content:encoded</em><br/>on two lines</div>]]></content:encoded>
+      <media:thumbnail url="https://news.example.com/img/2-thumb.jpg" width="120" height="90"/>
+      <media:content url="https://news.example.com/img/2-full.jpg" medium="image"/>
+    </item>
+    <item>
+      <title>Double-escaped description and a named zone</title>
+      <link>  https://news.example.com/posts/3  </link>
+      <pubDate>Sun, 08 Dec 2024 12:00:00 EST</pubDate>
+      <description>&amp;lt;p&amp;gt;Escaped twice &amp;amp;amp; still text&amp;lt;/p&amp;gt;</description>
+      <media:content url="https://news.example.com/img/3.jpg" medium="image"/>
+    </item>
+    <item>
+      <title>A link and an image that are not web addresses</title>
+      <link>javascript:alert(document.domain)</link>
+      <description>No date at all</description>
+      <enclosure url="file://fileserver.example.com/share/x.png" type="image/png"/>
+    </item>
+    <item>
+      <description>Sentence number 1 of a long description. Sentence number 2 of a long description. Sentence number 3 of a long description. Sentence number 4 of a long description. Sentence number 5 of a long description. Sentence number 6 of a long description. Sentence number 7 of a long description. Sentence number 8 of a long description. Sentence number 9 of a long description. Sentence number 10 of a long description. Sentence number 11 of a long description. Sentence number 12 of a long description. Sentence number 13 of a long description. Sentence number 14 of a long description. Sentence number 15 of a long description. Sentence number 16 of a long description. Sentence number 17 of a long description. Sentence number 18 of a long description. Sentence number 19 of a long description. Sentence number 20 of a long description. Sentence number 21 of a long description. Sentence number 22 of a long description. Sentence number 23 of a long description. Sentence number 24 of a long description. Sentence number 25 of a long description. Sentence number 26 of a long description. Sentence number 27 of a long description. Sentence number 28 of a long description. Sentence number 29 of a long description. Sentence number 30 of a long description.</description>
+    </item>
+    <item>
+      <title>The sixth item is not kept</title>
+      <link>https://news.example.com/posts/6</link>
+    </item>
+  </channel>
+</rss>

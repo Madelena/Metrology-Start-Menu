@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE rss [
+  <!ENTITY site "Fixture DTD Feed">
+  <!ENTITY twice "&site; and &site;">
+]>
+<rss version="2.0">
+  <channel>
+    <title>&site;</title>
+    <item>
+      <title>An internal entity, expanded: &twice;</title>
+      <link>https://dtd.example.com/posts/1</link>
+      <pubDate>Tue, 10 Dec 2024 17:00:00 GMT</pubDate>
+      <description>The parser allows a DOCTYPE today</description>
+    </item>
+  </channel>
+</rss>

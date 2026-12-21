@@ -1,0 +1,35 @@
+{
+  "version": 1,
+  "columns": 99,
+  "allApps": false,
+  "unknownKey": "dropped on the next save",
+  "theme": "sepia",
+  "background": "mica",
+  "backgroundSetting": "nonsense",
+  "height": -5,
+  "groups": [
+    {
+      "name": "Saved without cells",
+      "tiles": [
+        {"id": "MSEdge"},
+        {
+          "id": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+          "size": 9, "live": false, "row": 1, "col": 3,
+          "sources": 255,
+          "iconSize": "huge", "iconFace": "always",
+          "recentFiles": 0,
+          "galleryOrder": "random",
+          "feedLook": {"headlineLines": 99},
+          "feeds": [{"url": ""}, {"url": "https://example.com/a.xml"}, {"on": false}],
+          "notes": [{"path": ""}, {"path": "C:\\Notes"}],
+          "galleries": [{"path": "C:\\Pics", "order": "date"}, {"on": true}]
+        },
+        {"id": "rss:https://example.com/feed.xml", "size": -1, "sources": 8, "nowPlaying": false},
+        {"id": "steam://rungameid/440", "showName": false},
+        {"id": "", "size": 0}
+      ]
+    },
+    {"name": "Empty group", "column": 2, "tiles": []},
+    {"column": -1}
+  ]
+}
