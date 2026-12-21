@@ -1,0 +1,276 @@
+// =============================================================================
+// HELPER TESTS
+// =============================================================================
+// Pins the directory walks, status describers and settings reads that #88
+// moved onto shared helpers, and those helpers; included by run.cpp.
+
+
+// TEST FILE MAKER
+// Makes file `name` in `dir`, making `dir` too, holding "x".
+static void MakeFile(std::wstring const& dir, std::wstring const& name) {
+    std::filesystem::create_directories(dir);
+    CHECK(WriteBytes(dir + L"\\" + name, "x"));
+}
+
+
+// FOUND NAME LISTER
+// Lists the paths ListFolder found, below `root` and sorted, as "a\b.md".
+static std::vector<std::wstring> FoundNames(std::vector<FoundFile> const& files,
+                                            std::wstring const& root) {
+    std::vector<std::wstring> names;
+    for (auto const& f : files) names.push_back(f.path.substr(root.size() + 1));
+    std::sort(names.begin(), names.end());
+    return names;
+}
+
+
+// FOLDER LISTER TEST
+// Checks that ListFolder lists only `exts` files, never hidden ones, dot
+// folders or junctions, and subfolders only with `deep`, kListDepth deep.
+TEST(ListFolder_SkipsHiddenDotFoldersAndLinks) {
+    std::wstring root = g_test.temp + L"\\list-folder";
+    std::wstring outside = g_test.temp + L"\\list-outside";
+    MakeFile(root, L"a.md");
+    MakeFile(root, L"b.MARKDOWN");
+    MakeFile(root, L"c.txt");
+    MakeFile(root, L"h.md");
+    SetFileAttributesW((root + L"\\h.md").c_str(), FILE_ATTRIBUTE_HIDDEN);
+    MakeFile(root + L"\\sub", L"d.md");
+    MakeFile(root + L"\\.dot", L"e.md");
+    MakeFile(outside, L"f.md");
+    std::wstring link = L"cmd /c mklink /J \"" + root + L"\\link\" \"" +
+                        outside + L"\" >nul";
+    CHECK_EQ(_wsystem(link.c_str()), 0);
+    std::wstring nest = root + L"\\sub";
+    for (int i = 1; i <= kListDepth + 1; i++) {
+        nest += L"\\n" + std::to_wstring(i);
+        MakeFile(nest, L"n.md");
+    }
+
+    std::vector<FoundFile> files;
+    CHECK(ListFolder(root, kNoteTypes, files));
+    CHECK(FoundNames(files, root) ==
+          (std::vector<std::wstring>{L"a.md", L"b.MARKDOWN"}));
+    CHECK_EQ(files[0].name.size(), (size_t)4);
+
+    // A trailing backslash lists the same, without doubling it in paths.
+    files.clear();
+    CHECK(ListFolder(root + L"\\", kNoteTypes, files, true));
+    auto names = FoundNames(files, root);
+    std::vector<std::wstring> deep{L"a.md", L"b.MARKDOWN", L"sub\\d.md"};
+    // Depth 1 is sub, so its chain n1 to n7 fits within kListDepth.
+    std::wstring chain = L"sub";
+    for (int i = 1; i < kListDepth; i++) {
+        chain += L"\\n" + std::to_wstring(i);
+        deep.push_back(chain + L"\\n.md");
+    }
+    std::sort(deep.begin(), deep.end());
+    CHECK(names == deep);
+    CHECK_EQ(names.size(), deep.size());
+
+    files.clear();
+    CHECK(!ListFolder(root + L"\\missing", kNoteTypes, files));
+    CHECK(files.empty());
+
+    RemoveDirectoryW((root + L"\\link").c_str());
+    std::error_code ignored;
+    std::filesystem::remove_all(root, ignored);
+    std::filesystem::remove_all(outside, ignored);
+}
+
+
+// QUALIFIED FILE SCANNER TEST
+// Checks that ScanQualified takes the best qualified variant, from a
+// qualifier subfolder only when asked, and never a folder named like a file.
+TEST(ScanQualified_TakesTheBestVariant) {
+    std::wstring dir = g_test.temp + L"\\scan-qualified";
+    MakeFile(dir, L"logo.scale-100.png");
+    MakeFile(dir, L"logo.scale-400.png");
+    MakeFile(dir, L"other.scale-200.png");
+    MakeFile(dir + L"\\scale-200", L"logo.png");
+    MakeFile(dir + L"\\bogus", L"logo.png");
+    std::filesystem::create_directories(dir + L"\\logo.scale-200.png");
+    AssetContext ctx;
+    ctx.scale = 200;
+
+    std::wstring best;
+    int score = -1;
+    ScanQualified(dir, L"logo", L".png", L"", ctx, true, best, score);
+    CHECK_EQ(best, dir + L"\\scale-200\\logo.png");
+    CHECK_EQ(score, 1000);
+
+    best.clear();
+    score = -1;
+    ScanQualified(dir, L"logo", L".png", L"", ctx, false, best, score);
+    CHECK_EQ(best, dir + L"\\logo.scale-100.png");
+
+    best.clear();
+    score = -1;
+    ScanQualified(dir + L"\\missing", L"logo", L".png", L"", ctx, true, best,
+                  score);
+    CHECK_EQ(best, L"");
+    CHECK_EQ(score, -1);
+
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+}
+
+
+// STEAM CACHE LISTER TEST
+// Checks that ListSteamCache lists a game's folder, one level of its hashed
+// subfolders and its flat "<appid>_" files, and nothing of other games.
+TEST(ListSteamCache_ListsTheGamesFiles) {
+    std::wstring steam = g_test.temp + L"\\steam-cache";
+    std::wstring cache = steam + L"\\appcache\\librarycache";
+    MakeFile(cache + L"\\440", L"Header.jpg");
+    MakeFile(cache + L"\\440\\hash", L"abc.jpg");
+    MakeFile(cache + L"\\440\\hash\\deeper", L"z.jpg");
+    MakeFile(cache, L"440_icon.jpg");
+    MakeFile(cache, L"570_icon.jpg");
+    std::filesystem::create_directories(cache + L"\\440_folder");
+
+    auto files = ListSteamCache(steam, 440);
+    std::vector<std::wstring> names;
+    for (auto const& [name, path] : files) names.push_back(name);
+    CHECK(names ==
+          (std::vector<std::wstring>{L"abc.jpg", L"header.jpg", L"icon.jpg"}));
+    CHECK_EQ(files[L"header.jpg"], cache + L"\\440\\Header.jpg");
+    CHECK_EQ(files[L"abc.jpg"], cache + L"\\440\\hash\\abc.jpg");
+    CHECK_EQ(files[L"icon.jpg"], cache + L"\\440_icon.jpg");
+    CHECK(ListSteamCache(g_test.temp + L"\\no-steam", 440).empty());
+
+    std::error_code ignored;
+    std::filesystem::remove_all(steam, ignored);
+}
+
+
+// ART PRUNER TEST
+// Checks that PruneArt deletes the art folder's files `keep` lacks and
+// leaves its folders and what they hold.
+TEST(PruneArt_DeletesOnlyUnkeptFiles) {
+    std::wstring dir = ArtFolder();
+    CHECK(!dir.empty());
+    MakeFile(dir, L"keep.jpg");
+    MakeFile(dir, L"drop.jpg");
+    MakeFile(dir + L"\\sub", L"inner.jpg");
+
+    PruneArt({dir + L"\\keep.jpg"});
+    CHECK(std::filesystem::exists(dir + L"\\keep.jpg"));
+    CHECK(!std::filesystem::exists(dir + L"\\drop.jpg"));
+    CHECK(std::filesystem::exists(dir + L"\\sub\\inner.jpg"));
+
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+}
+
+
+// SOURCE STATUS COUNT TEST
+// Checks that SourceStatus counts Recent files as "none", "1 file" or
+// "2 files", from thumbnails, else from the Recent category.
+TEST(SourceStatus_CountsRecentFiles) {
+    Tile tile{L"helpers.test!App"};
+    JumpData& data = g_jumpCache[tile.id];
+    data.categories.push_back({L"Recent", kJumpRecent, {}});
+    CHECK_EQ(SourceStatus(tile, kSourceRecent), L"none");
+    data.thumbs.push_back(std::make_shared<JumpThumb>());
+    CHECK_EQ(SourceStatus(tile, kSourceRecent), L"1 file");
+    data.thumbs.clear();
+    data.categories[0].entries.resize(2);
+    CHECK_EQ(SourceStatus(tile, kSourceRecent), L"2 files");
+    g_jumpCache.erase(tile.id);
+}
+
+
+// FEED STATUS COUNT TEST
+// Checks that FeedStatus counts items and a calendar's upcoming events as
+// "no", "1" or "2" of them, and says when only old items are left.
+TEST(FeedStatus_CountsItemsAndEvents) {
+    std::wstring url = L"https://helpers.test/feed";
+    Feed& f = g_live.feeds[url];
+    f.parsed = GetTickCount64();
+    CHECK_EQ(FeedStatus(url), L"no items, just now");
+    f.items.push_back({L"old"});
+    f.items.back().published = 1;
+    CHECK_EQ(FeedStatus(url, 60), L"no recent items, just now");
+    CHECK_EQ(FeedStatus(url), L"1 item, just now");
+    f.items.push_back({L"new"});
+    CHECK_EQ(FeedStatus(url), L"2 items, just now");
+    g_live.feeds.erase(url);
+
+    std::wstring ics = L"ics:https://helpers.test/cal.ics";
+    Feed& cal = g_live.feeds[ics];
+    cal.parsed = GetTickCount64();
+    CHECK_EQ(FeedStatus(ics), L"no upcoming events, just now");
+    int64_t soon = UnixNow() + 3600;
+    cal.events.push_back({L"a", L"", soon, soon + 3600});
+    CHECK_EQ(FeedStatus(ics), L"1 upcoming event, just now");
+    cal.events.push_back({L"b", L"", soon, soon + 3600});
+    CHECK_EQ(FeedStatus(ics), L"2 upcoming events, just now");
+    g_live.feeds.erase(ics);
+}
+
+
+// GALLERY AND NOTES STATUS TEST
+// Checks that GalleryStatus and NotesStatus count pictures and notes, one
+// and many, and a gallery's capped share of what its folder holds.
+TEST(GalleryAndNotesStatus_CountPicturesAndNotes) {
+    Gallery g;
+    CHECK_EQ(GalleryStatus(&g), L"none");
+    g.images.push_back(nullptr);
+    g.found = 1;
+    CHECK_EQ(GalleryStatus(&g), L"1 picture");
+    g.images.push_back(nullptr);
+    g.found = 2;
+    CHECK_EQ(GalleryStatus(&g), L"2 pictures");
+    g.found = 5;
+    CHECK_EQ(GalleryStatus(&g), L"2 of 5 pictures");
+
+    TileNote source{L"C:\\helpers-test-notes", true, false};
+    NoteSet& set = g_files.notes[NotesKey(source.path, source.subfolders)];
+    CHECK_EQ(NotesStatus(source), L"no notes");
+    set.notes.resize(1);
+    CHECK_EQ(NotesStatus(source), L"1 note");
+    set.notes.resize(2);
+    CHECK_EQ(NotesStatus(source), L"2 notes");
+    g_files.notes.erase(NotesKey(source.path, source.subfolders));
+}
+
+
+// STRING SETTINGS LOAD TEST
+// Checks that LoadSettings reads string settings into g_settings, a missing
+// or unknown value as its default, and frees every one it read.
+TEST(LoadSettings_ReadsAndFreesStringSettings) {
+    g_testStringSettings = {
+        {L"theme", L"dark"},
+        {L"background", L"nonsense"},
+        {L"mediumTilesAcross", L"4"},
+        {L"horizontalPosition", L"right"},
+        {L"liveTileAnimation", L"flip"},
+        {L"backgroundPicture", L" https://helpers.test/a.jpg "},
+    };
+    g_testStringsRead = 0;
+    LoadSettings();
+    CHECK(g_testStringsRead > 0);
+    CHECK_EQ(g_testStringsHeld, 0);
+    CHECK_EQ(g_settings.theme.load(), 2);
+    CHECK_EQ(g_settings.background.load(), 0);
+    CHECK_EQ(g_settings.tileStyle.load(), 0);
+    CHECK_EQ(g_settings.groupCells.load(), 8);
+    CHECK_EQ(g_settings.across.load(), 2);
+    CHECK_EQ(g_settings.position.load(), 0);
+    CHECK_EQ(g_settings.tileAnimation.load(), 1);
+    {
+        std::lock_guard lock(g_settings.pictureMutex);
+        CHECK_EQ(g_settings.picture, L"https://helpers.test/a.jpg");
+    }
+
+    g_testStringSettings.clear();
+    LoadSettings();
+    CHECK_EQ(g_testStringsHeld, 0);
+    CHECK_EQ(g_settings.theme.load(), 0);
+    CHECK_EQ(g_settings.groupCells.load(), 6);
+    CHECK_EQ(g_settings.across.load(), 0);
+    CHECK_EQ(g_settings.tileAnimation.load(), 0);
+    std::lock_guard lock(g_settings.pictureMutex);
+    CHECK_EQ(g_settings.picture, L"");
+}

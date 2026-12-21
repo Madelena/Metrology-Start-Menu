@@ -5,6 +5,8 @@
 // in the files included below; built and run by scripts/test.ps1.
 
 #include <filesystem>
+#include <map>
+#include <string>
 
 
 
@@ -12,7 +14,14 @@
 // WINDHAWK STUBS
 // =============================================================================
 // The engine functions windhawk_api.h's wrappers call, in place of
-// windhawk.lib: logging is off and every setting reads as missing.
+// windhawk.lib: logging is off and a setting reads as missing unless a test
+// set it in g_testStringSettings.
+
+// String settings a test has set, by name.
+std::map<std::wstring, std::wstring> g_testStringSettings;
+// String settings read in all, and read but not yet freed.
+int g_testStringsRead = 0;
+int g_testStringsHeld = 0;
 
 extern "C" {
 
@@ -37,15 +46,20 @@ int InternalWh_GetIntSetting(void*, PCWSTR, va_list) {
 
 
 // STRING SETTING STUB
-// Reads every string setting as missing, "".
-PCWSTR InternalWh_GetStringSetting(void*, PCWSTR, va_list) {
-    return L"";
+// Reads a string setting from g_testStringSettings, "" when a test set none.
+PCWSTR InternalWh_GetStringSetting(void*, PCWSTR name, va_list) {
+    g_testStringsRead++;
+    g_testStringsHeld++;
+    auto it = g_testStringSettings.find(name);
+    return it == g_testStringSettings.end() ? L"" : it->second.c_str();
 }
 
 
 // STRING SETTING FREE STUB
-// Frees nothing, as the stub above hands out a literal.
-void InternalWh_FreeStringSetting(void*, PCWSTR) {}
+// Counts a string setting freed; the stub above owns what it hands out.
+void InternalWh_FreeStringSetting(void*, PCWSTR) {
+    g_testStringsHeld--;
+}
 
 
 // SYMBOL HOOK STUB
@@ -92,6 +106,7 @@ DWORD TestTimeZone(DYNAMIC_TIME_ZONE_INFORMATION* tz) {
 #include "unit_layout_io.cpp"
 #include "unit_ui.cpp"
 #include "unit_memory.cpp"
+#include "unit_helpers.cpp"
 
 
 
