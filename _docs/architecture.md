@@ -346,7 +346,8 @@ Customize Start choice sets `Choice::value` and leaves `seen` alone.
   sharper one for a large tile. Images in notifications are resolved on the
   worker (`ResolveImageUri`), so the UI only loads web and file URIs.
 - **Menus.** The tile menu (`BuildTile`) and app menu (`BuildAppRow`) are
-  refilled on opening. `AddJumpItems` heads them with the Jump List from
+  filled only when first requested or pressed by touch or pen, and refilled
+  on opening (`AttachMenu`). `AddJumpItems` heads them with the Jump List from
   `GetJumpList`, which waits up to `kJumpWait` for a fresh read;
   `OpenJumpEntry` launches on the jump thread, which holds the entries'
   COM objects. `AddAppItems` adds More from the shell's verbs

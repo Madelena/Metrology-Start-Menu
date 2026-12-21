@@ -11411,6 +11411,54 @@ xc::MenuFlyoutItem MenuItem(wchar_t const* text, std::function<void()> onClick,
 }
 
 
+// MENU ATTACHER
+// Attaches a context menu to `el` that fill(menu, true) refills on every
+// opening, first given fill(menu, false)'s quick items at once, or with
+// `lazy` only when a press or request could show it.
+//
+// A lazy menu is never empty when shown: the mouse and keyboard reach it
+// through ContextRequested, and touch and pen through EnableDrag's ShowAt
+// after a press.
+void AttachMenu(UIElement const& el,
+                std::function<void(xc::MenuFlyout const&, bool)> fill,
+                bool lazy) {
+    xc::MenuFlyout menu;
+    menu.Opening([fill](wf::IInspectable const& sender, auto&&) {
+        fill(sender.as<xc::MenuFlyout>(), true);
+    });
+    el.ContextFlyout(menu);
+    if (!lazy) {
+        fill(menu, false);
+        return;
+    }
+    // Weak, as the element already holds its menu.
+    auto prefill = [fill, weak = winrt::make_weak(menu)] {
+        auto menu = weak.get();
+        if (menu && menu.Items().Size() == 0) {
+            fill(menu, false);
+        }
+    };
+    // Handled ones too, as a handler before this one may mark them.
+    el.AddHandler(UIElement::ContextRequestedEvent(),
+                  winrt::box_value(wf::TypedEventHandler<
+                                   UIElement, xi::ContextRequestedEventArgs>(
+                      [prefill](auto&&, auto&&) { prefill(); })),
+                  true);
+    el.AddHandler(UIElement::PointerPressedEvent(),
+                  winrt::box_value(xi::PointerEventHandler(
+                      [prefill](wf::IInspectable const&,
+                                xi::PointerRoutedEventArgs const& e) {
+                          // A mouse shows it only through ContextRequested.
+                          if (e.Pointer().PointerDeviceType() !=
+                              winrt::Windows::Devices::Input::
+                                  PointerDeviceType::Mouse) {
+                              prefill();
+                          }
+                      })),
+                  true);
+}
+
+
 // Side of the account picture on the account button, as in Windows 10.
 constexpr double kAccountPicture = 24;
 
@@ -12179,12 +12227,7 @@ UIElement BuildAppRow(AppEntry const& app) {
             AddAppItems(menu, xc::MenuFlyoutSubItem(), id);
         }
     };
-    xc::MenuFlyout menu;
-    fillMenu(menu, false);
-    menu.Opening([fillMenu](wf::IInspectable const& sender, auto&&) {
-        fillMenu(sender.as<xc::MenuFlyout>(), true);
-    });
-    row.ContextFlyout(menu);
+    AttachMenu(row, fillMenu, true);
 
     EnableDrag(row);
     row.DragStarting([id](UIElement const&, DragStartingEventArgs const& e) {
@@ -16509,12 +16552,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
             menu.Items().Append(more);
         }
     };
-    xc::MenuFlyout menu;
-    fillMenu(menu, false);
-    menu.Opening([fillMenu](wf::IInspectable const& sender, auto&&) {
-        fillMenu(sender.as<xc::MenuFlyout>(), true);
-    });
-    t.ContextFlyout(menu);
+    AttachMenu(t, fillMenu, true);
 
     EnableDrag(t);
     t.DragStarting([gi, ti, id](UIElement const& sender,
@@ -17325,7 +17363,7 @@ UIElement BuildTileArea() {
     // Refilled on opening, so Pin a Steam game shows only while a game is
     // not pinned, and each item keeps the group BuildGroup marked through
     // its dialog.
-    auto fillMenu = [](xc::MenuFlyout const& menu) {
+    auto fillMenu = [](xc::MenuFlyout const& menu, bool) {
         uint64_t key = std::exchange(g_menuGroupKey, 0);
         menu.Items().Clear();
         menu.Items().Append(MenuItem(L"Customize...", [] {
@@ -17361,12 +17399,8 @@ UIElement BuildTileArea() {
             }));
         }
     };
-    xc::MenuFlyout menu;
-    fillMenu(menu);
-    menu.Opening([fillMenu](wf::IInspectable const& sender, auto&&) {
-        fillMenu(sender.as<xc::MenuFlyout>());
-    });
-    scroll.ContextFlyout(menu);
+    // Not lazy, as a fill takes the key BuildGroup's ContextRequested sets.
+    AttachMenu(scroll, fillMenu, false);
     WatchReveal(scroll, g_tileReveal);
     RenderTiles();
     return scroll;
