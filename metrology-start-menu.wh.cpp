@@ -322,6 +322,9 @@ constexpr int kBigIconPx[] = {128, 192, 256};
 constexpr int kGlassUriPx[] = {32, 64, 128, 256, 512};
 // How long a custom icon that may load later waits to be tried again in glass.
 constexpr ULONGLONG kGlassRetryMs = 60000;
+// The glass custom icons kept without a prune (PruneGlassUris): a toast
+// logo's is 4KB, a Large tile's icon at most 1MB.
+constexpr size_t kGlassUriKeep = 64;
 
 // Tile sizes in cells, indexed by Tile::size.
 constexpr int kSpanCols[] = {1, 2, 4, 4};  // Small, Medium, Wide, Large
@@ -662,6 +665,8 @@ int g_glassGeneration = 0;
 // that failed; the keys asked; and the queue of URIs and sides.
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_glassUris;
 std::set<std::wstring> g_glassUrisAsked;
+// The keys asked for or decoded since the last prune (PruneGlassUris).
+std::set<std::wstring> g_glassUrisUsed;
 std::vector<std::pair<std::wstring, int>> g_glassUriQueue;
 // Keys that failed in a way that may pass, by the tick they are tried again.
 std::map<std::wstring, ULONGLONG> g_glassUriRetry;
@@ -886,6 +891,7 @@ void AddSteamGames(std::vector<AppEntry>& apps,
                    std::set<std::wstring> const* known, HDC dc);
 std::wstring Trim(std::wstring const& s);
 void ApplyPendingFiles();
+void PruneSiteIcons();
 void ApplyTheme(bool dialog = true);
 void ApplyAppearance();
 bool ChooseBackgroundPicture(std::wstring const& text);
@@ -1240,9 +1246,33 @@ void ReflowTiles(std::vector<Tile>& tiles) {
 // A log file in %TEMP% and the layout JSON in %LOCALAPPDATA%.
 
 
+// The size past which the log file becomes its one .old copy (RotateLog), so
+// the two never hold much over 8MB together.
+constexpr ULONGLONG kLogMaxBytes = 4 * 1024 * 1024;
+// The lines Log writes between two checks of the file's size.
+constexpr unsigned kLogCheckLines = 1024;
+
+
+// LOG ROTATOR
+// Rotates the log file at `path` to `path`.old, replacing the last one, once
+// it is over `maxBytes`; false when it is not, or when another writer or a
+// reader holds the file open, which leaves it for the next check.
+bool RotateLog(std::wstring const& path, ULONGLONG maxBytes) {
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) {
+        return false;
+    }
+    ULONGLONG size = ((ULONGLONG)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    return size > maxBytes &&
+           MoveFileExW(path.c_str(), (path + L".old").c_str(),
+                       MOVEFILE_REPLACE_EXISTING);
+}
+
+
 // FILE LOGGER
 // Logs a printf-style line to Windhawk and appends it to
-// %TEMP%\metrology-start-menu.log, which survives when no Windhawk log viewer is open.
+// %TEMP%\metrology-start-menu.log, which survives when no Windhawk log
+// viewer is open and is kept under kLogMaxBytes (RotateLog).
 void Log(const wchar_t* format, ...) {
     wchar_t line[2048];
     va_list args;
@@ -1260,6 +1290,11 @@ void Log(const wchar_t* format, ...) {
         return;
     }
     wcscat_s(path, L"metrology-start-menu.log");
+    // On this instance's first line, so at mod start, and now and then.
+    static unsigned lines = 0;
+    if (lines++ % kLogCheckLines == 0) {
+        RotateLog(path, kLogMaxBytes);
+    }
     HANDLE h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
                            OPEN_ALWAYS, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -9402,6 +9437,7 @@ void ForgetGlass(bool uris) {
     if (uris) {
         g_glassUris.clear();
         g_glassUrisAsked.clear();
+        g_glassUrisUsed.clear();
         g_glassUriQueue.clear();
         g_glassUriRetry.clear();
     }
@@ -9473,9 +9509,26 @@ void ShowGlassIcon(xc::Image const& img, std::wstring const& key,
 }
 
 
+// The most pixels an image may declare and still be decoded as an icon
+// (IconSizeOk): past an 8K screenshot's 33 million, and 144MB as BGRA.
+constexpr uint64_t kIconMaxPixels = 36'000'000;
+// The frames of an .ico that DecodeIconBytes looks through for the largest;
+// real ones hold about ten, and the format allows 65535.
+constexpr uint32_t kIcoMaxFrames = 64;
+
+
+// ICON SIZE CHECKER
+// Checks that an image `w` by `h` pixels is one DecodeIconBytes may decode:
+// not empty and within kIconMaxPixels, which a few bytes can claim to pass.
+bool IconSizeOk(uint32_t w, uint32_t h) {
+    return w && h && (uint64_t)w * h <= kIconMaxPixels;
+}
+
+
 // ICON BYTES DECODER
 // Decodes image `bytes` into `icon` as premultiplied BGRA within `px`
-// square, from an .ico its largest frame, or returns false when it cannot;
+// square, from an .ico the largest of its first kIcoMaxFrames frames, or
+// returns false when it cannot or the image is too large (IconSizeOk);
 // blocks, so never call it on the UI thread.
 bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
     if (bytes.empty()) {
@@ -9494,13 +9547,15 @@ bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
     // An .ico holds a frame per size, often the smallest first.
     if (decoder.DecoderInformation().CodecId() ==
         wgi::BitmapDecoder::IcoDecoderId()) {
-        for (uint32_t i = 1; i < decoder.FrameCount(); i++) {
+        uint32_t frames = std::min(decoder.FrameCount(), kIcoMaxFrames);
+        for (uint32_t i = 1; i < frames; i++) {
             auto next = decoder.GetFrameAsync(i).get();
             if (next.PixelWidth() > frame.PixelWidth()) frame = next;
         }
     }
     uint32_t w = frame.PixelWidth(), h = frame.PixelHeight();
-    if (!w || !h) {
+    // Before any pixel is decoded, which is where a huge image costs.
+    if (!IconSizeOk(w, h)) {
         return false;
     }
     double scale = std::min(1.0, (double)px / std::max(w, h));
@@ -9614,6 +9669,9 @@ void DecodeGlassUris() {
                     icon.id, icon.bgra.empty()
                                  ? xm::Imaging::WriteableBitmap{nullptr}
                                  : IconBitmap(icon));
+                // Else a prune before the redraw below would drop it, and the
+                // redraw decode it again, without end.
+                g_glassUrisUsed.insert(icon.id);
                 made = made || !icon.bgra.empty();
             }
             // A failure leaves the app icon that is already drawn.
@@ -9621,6 +9679,24 @@ void DecodeGlassUris() {
                 RedrawTiles();
             }
         });
+}
+
+
+// GLASS URI PRUNER
+// Prunes g_glassUris, once it holds over kGlassUriKeep icons, down to those
+// asked for or decoded since the last prune, and forgets the retry times
+// that have passed; call it only after a full render (ScheduleRender), which
+// asks for every icon on screen.
+void PruneGlassUris() {
+    if (g_glassUris.size() > kGlassUriKeep) {
+        std::erase_if(g_glassUris, [](auto const& e) {
+            return !g_glassUrisUsed.contains(e.first);
+        });
+    }
+    g_glassUrisUsed.clear();
+    ULONGLONG now = GetTickCount64();
+    std::erase_if(g_glassUriRetry,
+                  [now](auto const& e) { return now >= e.second; });
 }
 
 
@@ -9636,6 +9712,7 @@ xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
     }
     int px = PickSide((int)std::ceil(side * g_iconScale), kGlassUriPx);
     std::wstring key = BigIconKey(uri, px);
+    g_glassUrisUsed.insert(key);
     if (auto it = g_glassUris.find(key); it != g_glassUris.end()) {
         if (failed) *failed = !it->second;
         return it->second;
@@ -9974,12 +10051,17 @@ xm::Brush TileFill() {
 
 // RENDER SCHEDULER
 // Schedules RenderTiles after the current event finishes, so a drop handler
-// never tears down the element that raised it.
+// never tears down the element that raised it, then prunes the glass custom
+// icons the render did not ask for (PruneGlassUris) and, now and then, the
+// site icon files no tile uses (PruneSiteIcons).
 void ScheduleRender() {
     if (g_dispatcher) {
         g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
             if (!g_unloading && g_injected) {
                 RenderTiles();
+                // Only after tiles were built, else nothing was asked for.
+                if (g_tileColumns) PruneGlassUris();
+                PruneSiteIcons();
             }
         });
     }
@@ -12992,18 +13074,41 @@ std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
 }
 
 
+// The widest picture, as width over height, that a filled tile face draws
+// unstretched (FaceDecodeWidth): past 21:9, Steam's 460x215 and 16:9.
+constexpr double kFillAspect = 2.5;
+
+
+// FACE DECODE WIDTH PICKER
+// Picks the width, in XAML pixels, UriImage decodes a picture at for a tile
+// of `size`: the face's width, which fits any picture drawn whole, or with
+// `fill` the width at which a picture up to kFillAspect wide still covers
+// the face's height.
+int FaceDecodeWidth(int size, bool fill) {
+    double w = kSpanCols[size] * g_grid.cell - g_grid.gap;
+    double h = kSpanRows[size] * g_grid.cell - g_grid.gap;
+    return (int)std::ceil(fill ? std::max(w, h * kFillAspect) : w);
+}
+
+
 // URI IMAGE MAKER
 // Makes an Image for a web or file URL (IsLoadableImageUri, a file on a
-// network path only with `network`), or nullptr for anything else, such as
-// a package image that ResolveAppImages found no file for.
+// network path only with `network`), decoded `decodeWidth` XAML pixels wide
+// (FaceDecodeWidth) and not at the picture's own size, or nullptr for
+// anything else, such as a package image that ResolveAppImages found no
+// file for.
 xc::Image UriImage(std::wstring const& src, xm::Stretch stretch,
-                   bool network = false) {
+                   int decodeWidth, bool network = false) {
     if (!IsLoadableImageUri(src, network)) {
         return nullptr;
     }
     try {
+        xm::Imaging::BitmapImage bitmap;
+        bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+        bitmap.DecodePixelWidth(std::max(1, decodeWidth));
+        bitmap.UriSource(wf::Uri(src));
         xc::Image img;
-        img.Source(xm::Imaging::BitmapImage(wf::Uri(src)));
+        img.Source(bitmap);
         img.Stretch(stretch);
         return img;
     } catch (...) {
@@ -13056,7 +13161,9 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
                                                   : TextAlignment::Left);
             panel.Children().Append(t);
         } else if (n.kind == LiveNode::Image) {
-            if (auto img = UriImage(n.src, xm::Stretch::Uniform)) {
+            // The widest face's width, as this is told no tile's size.
+            if (auto img = UriImage(n.src, xm::Stretch::Uniform,
+                                    FaceDecodeWidth(3, false))) {
                 img.MaxHeight(64);
                 using HA = HorizontalAlignment;
                 img.HorizontalAlignment(n.align == L"center"    ? HA::Center
@@ -13272,7 +13379,8 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
                    TileChrome& chrome, bool name, bool logo,
                    std::wstring const& logoSrc = {}, bool logoCircle = false) {
     xc::Grid face;
-    if (auto img = UriImage(background, xm::Stretch::UniformToFill)) {
+    if (auto img = UriImage(background, xm::Stretch::UniformToFill,
+                            FaceDecodeWidth(chrome.size, true))) {
         face.Children().Append(img);
         xc::Grid shade;
         shade.Background(Brush((uint8_t)(std::clamp(overlay, 0, 100) * 255 / 100), 0, 0, 0));
@@ -13402,12 +13510,9 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
         img = xc::Image();
         img.Source(IconBitmap(thumb.image));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb.uri, xm::Stretch::UniformToFill,
-                               true))) {
-        // Decoded near tile size, not at the photo's own.
-        if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
-            bitmap.DecodePixelWidth(512);
-        }
+    } else {
+        img = UriImage(thumb.uri, xm::Stretch::UniformToFill,
+                       FaceDecodeWidth(chrome.size, true), true);
     }
     if (img) {
         face.Children().Append(img);
@@ -13467,12 +13572,9 @@ xc::Grid GalleryFace(std::shared_ptr<JumpThumb const> const& thumb,
         img = xc::Image();
         img.Source(GalleryBitmap(thumb));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb->uri, xm::Stretch::UniformToFill,
-                               true))) {
-        // Decoded near tile size, not at the photo's own.
-        if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
-            bitmap.DecodePixelWidth(kGalleryPx[std::size(kGalleryPx) - 1]);
-        }
+    } else {
+        img = UriImage(thumb->uri, xm::Stretch::UniformToFill,
+                       FaceDecodeWidth(chrome.size, true), true);
     }
     if (img) {
         face.Children().Append(img);
@@ -13635,7 +13737,7 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
     } else {
         base = hero;
     }
-    auto img = UriImage(logo, xm::Stretch::Uniform, true);
+    auto img = UriImage(logo, xm::Stretch::Uniform, (int)std::ceil(w), true);
     // In glass the logo waits for its decode (DecodeGlassUris redraws), on
     // the icon face, and is left out if it cannot be decoded.
     bool glassLogo = img && GlassIcons();
@@ -13909,7 +14011,8 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     auto live = FindLive(tile.id);
     if ((sources & kSourceTile) && live) {
         for (auto const& b : live->tiles[tile.size]) {
-            if (auto peek = UriImage(b.peek, xm::Stretch::UniformToFill)) {
+            if (auto peek = UriImage(b.peek, xm::Stretch::UniformToFill,
+                                     FaceDecodeWidth(tile.size, true))) {
                 xc::Grid face;
                 face.Children().Append(peek);
                 faces.push_back(face);
@@ -14566,6 +14669,38 @@ std::wstring SiteHost(std::wstring const& url) {
 }
 
 
+// The most characters of a site's name kept (CapSiteName): a Wide tile's
+// label shows about 30, and its tooltip the rest.
+constexpr size_t kSiteNameMax = 80;
+
+
+// SITE NAME CAPPER
+// Caps a site's name, as its page gives it, to kSiteNameMax characters on
+// one line: control characters and bidi marks dropped, since they could
+// reorder or hide a label's text, and each run of spaces made one.
+std::wstring CapSiteName(std::wstring const& name) {
+    std::wstring out;
+    for (wchar_t c : name) {
+        // Bidi marks, embeddings, overrides and isolates, and the BOM.
+        bool mark = c == 0x061C || c == 0x200E || c == 0x200F ||
+                    (c >= 0x202A && c <= 0x202E) ||
+                    (c >= 0x2066 && c <= 0x2069) || c == 0xFEFF;
+        bool space = iswspace(c) || c == 0xA0 || c == 0x2028 || c == 0x2029;
+        bool control = c < 0x20 || (c >= 0x7F && c <= 0x9F);
+        if (space) {
+            if (!out.empty() && out.back() != L' ') out += L' ';
+        } else if (!mark && !control) {
+            out += c;
+        }
+        if (out.size() >= kSiteNameMax) break;
+    }
+    // Never half of a surrogate pair, which would draw as a box.
+    if (!out.empty() && IS_HIGH_SURROGATE(out.back())) out.pop_back();
+    while (!out.empty() && out.back() == L' ') out.pop_back();
+    return out;
+}
+
+
 // WEB URL RESOLVER
 // Resolves link `href`, absolute or relative, against page URL `base`;
 // empty unless the result is http(s), which drops data: and javascript:.
@@ -14886,11 +15021,128 @@ std::string IcoToPng(std::string const& bytes) {
 }
 
 
+// How old a site icon file no tile uses must be before PruneSiteFiles
+// deletes it, as a website read may have saved it for a tile not yet set.
+constexpr ULONGLONG kSiteIconMinAgeMs = 10 * 60 * 1000;
+// How long PruneSiteIcons waits between two prunes.
+constexpr ULONGLONG kSitePruneMs = 60 * 60 * 1000;
+// When PruneSiteIcons last pruned, 0 before the first; UI thread only.
+ULONGLONG g_sitesPrunedAt = 0;
+// Held while SaveSiteIcon makes or adopts a file and while PruneSiteFiles
+// deletes one, so an icon is never deleted just as a read adopts it.
+std::mutex g_siteIconMutex;
+
+
+// SITE ICON NAME EXTRACTOR
+// Extracts the lowercased file name from a site icon's file URI or path,
+// which PruneSiteFiles matches the sites folder's files against.
+std::wstring SiteIconName(std::wstring const& uri) {
+    size_t slash = uri.find_last_of(L"/\\");
+    return Lower(slash == std::wstring::npos ? uri : uri.substr(slash + 1));
+}
+
+
+// SITE FILE PRUNER
+// Prunes folder `dir` of the files whose names `keep` lacks (SiteIconName)
+// and that were made and written over `minAgeMs` ago, returning how many it
+// deleted; folders, links and a `dir` that is itself a link are left alone.
+int PruneSiteFiles(std::wstring const& dir, std::set<std::wstring> const& keep,
+                   ULONGLONG minAgeMs) {
+    DWORD attrs = GetFileAttributesW(dir.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return 0;
+    }
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    // Whether a file's times are both over minAgeMs before now.
+    auto old = [minAgeMs](FILETIME const& made, FILETIME const& written) {
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        auto ticks = [](FILETIME const& t) {
+            return ((ULONGLONG)t.dwHighDateTime << 32) | t.dwLowDateTime;
+        };
+        ULONGLONG newest = std::max(ticks(made), ticks(written));
+        return ticks(now) > newest &&
+               ticks(now) - newest > minAgeMs * 10000;
+    };
+    int deleted = 0;
+    do {
+        constexpr DWORD kSkip =
+            FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+        if (g_unloading) {
+            break;
+        }
+        if ((fd.dwFileAttributes & kSkip) ||
+            keep.contains(Lower(fd.cFileName)) ||
+            !old(fd.ftCreationTime, fd.ftLastWriteTime)) {
+            continue;
+        }
+        std::wstring path = dir + L"\\" + fd.cFileName;
+        std::lock_guard lock(g_siteIconMutex);
+        // Read again under the lock, as SaveSiteIcon may have adopted it.
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) &&
+            !(info.dwFileAttributes & kSkip) &&
+            old(info.ftCreationTime, info.ftLastWriteTime) &&
+            DeleteFileW(path.c_str())) {
+            deleted++;
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    return deleted;
+}
+
+
+// SITE ICON PRUNER
+// Prunes the sites folder, off the UI thread and at most once every
+// kSitePruneMs, of the icon files that no tile and no website read waiting
+// in g_sitesFound uses (PruneSiteFiles); waits while the layout is not
+// loaded or a dialog shows, whose Cancel can bring back a tile's old icon.
+void PruneSiteIcons() {
+    ULONGLONG now = GetTickCount64();
+    if (!g_layoutLoaded || g_dialogSpec || g_unloading ||
+        (g_sitesPrunedAt && now - g_sitesPrunedAt < kSitePruneMs)) {
+        return;
+    }
+    // Never 0, which means not pruned yet.
+    g_sitesPrunedAt = std::max<ULONGLONG>(now, 1);
+    auto keep = std::make_shared<std::set<std::wstring>>();
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            // A custom icon too, which the user may have picked from there.
+            keep->insert(SiteIconName(t.siteIcon));
+            keep->insert(SiteIconName(t.image));
+        }
+    }
+    for (auto const& [url, site] : g_sitesFound) {
+        keep->insert(SiteIconName(site.icon));
+    }
+    RunInBackground(
+        [keep] {
+            std::wstring layout = LayoutPath();
+            // Empty would make the folder "\sites" on the current drive.
+            if (layout.empty()) return;
+            int deleted = PruneSiteFiles(
+                layout.substr(0, layout.rfind(L'\\')) + L"\\sites", *keep,
+                kSiteIconMinAgeMs);
+            if (deleted) {
+                Log(L"[site] %d unused icon files deleted", deleted);
+            }
+        },
+        [] {});
+}
+
+
 // SITE ICON SAVER
 // Saves a downloaded site icon in the sites folder beside layout.json under
 // a name hashed from its bytes, an .ico as a PNG of its largest frame
 // (IcoToPng), returning its file URI, or "" when it is no image a tile can
-// draw (DecodeIcon), such as an SVG or an error page.
+// draw (DecodeIcon), such as an SVG or an error page; PruneSiteIcons deletes
+// the file once no tile uses it.
 std::wstring SaveSiteIcon(std::string const& bytes) {
     auto is = [&](std::string_view magic, size_t at = 0) {
         return bytes.size() >= at + magic.size() &&
@@ -14917,6 +15169,9 @@ std::wstring SaveSiteIcon(std::string const& bytes) {
     }
     std::string const& data = png.empty() ? bytes : png;
     std::wstring layout = LayoutPath();
+    if (layout.empty()) {
+        return {};
+    }
     std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\sites";
     CreateDirectoryW(dir.c_str(), nullptr);
     std::wstring name;
@@ -14925,19 +15180,36 @@ std::wstring SaveSiteIcon(std::string const& bytes) {
         name += L"0123456789abcdef"[hash & 15];
     }
     std::wstring path = dir + L"\\" + name + ext;
-    // CREATE_NEW leaves alone the same icon saved for another tile.
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                           0, nullptr);
-    bool created = h != INVALID_HANDLE_VALUE;
-    if (created) {
-        DWORD written = 0;
-        bool ok = WriteFile(h, data.data(), (DWORD)data.size(), &written,
-                            nullptr) &&
-                  written == data.size();
-        CloseHandle(h);
-        if (!ok) {
-            DeleteFileW(path.c_str());
-            return {};
+    bool created = false;
+    {
+        std::lock_guard lock(g_siteIconMutex);
+        // CREATE_NEW leaves alone the same icon saved for another tile.
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                               CREATE_NEW, 0, nullptr);
+        created = h != INVALID_HANDLE_VALUE;
+        if (created) {
+            DWORD written = 0;
+            bool ok = WriteFile(h, data.data(), (DWORD)data.size(), &written,
+                                nullptr) &&
+                      written == data.size();
+            CloseHandle(h);
+            if (!ok) {
+                DeleteFileW(path.c_str());
+                return {};
+            }
+        } else {
+            // Stamped now, so PruneSiteFiles leaves an old file no tile
+            // used alone until this read's tile has it.
+            h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE |
+                                FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                FILETIME now;
+                GetSystemTimeAsFileTime(&now);
+                SetFileTime(h, nullptr, nullptr, &now);
+                CloseHandle(h);
+            }
         }
     }
     std::wstring uri = FileUri(path);
@@ -15036,10 +15308,16 @@ void ReadWebsite(std::wstring const& url) {
             if (status >= 200 && status < 300) {
                 head = ReadSiteHead(DecodePage(body), page);
             }
-            found->name = !head.siteName.empty() ? head.siteName
-                          : !head.appName.empty() ? head.appName
-                          : !head.title.empty()   ? head.title
-                                                  : host;
+            // The first the page names that is not blank once capped.
+            found->name = host;
+            for (auto const* text :
+                 {&head.siteName, &head.appName, &head.title}) {
+                std::wstring name = CapSiteName(*text);
+                if (!name.empty()) {
+                    found->name = name;
+                    break;
+                }
+            }
             found->feed = head.feed;
             std::set<std::wstring> tried;
             // Tries links in turn until one saves or the tries run out.
@@ -19177,6 +19455,12 @@ wss::IRandomAccessStream ReadPictureStream(std::wstring const& path,
 }
 
 
+// How far past PictureSide a web background picture may decode, its shape
+// being unknown until loaded: on a 16:9 monitor a picture from 3:4 to 21:9
+// still fills Start unstretched, in at most 105MB at 4K.
+constexpr float kWebPictureFit = 4.0f / 3;
+
+
 // PICTURE SIDE MEASURER
 // Measures the longer side of Start's monitor in DIPs, which PictureCap
 // decodes a background picture's shorter side to cover.
@@ -19256,7 +19540,7 @@ xm::LoadedImageSurface WatchPicture(xm::LoadedImageSurface const& surface,
 // PICTURE BRUSH MAKER
 // Makes the backdrop sprite's brush for `picture`, filling the sprite cropped
 // and centered as it resizes, and starts loading the picture into it, a web
-// picture capped at twice PictureSide, as its shape is unknown until loaded.
+// picture capped at kWebPictureFit times PictureSide.
 // A file is read on a thread of its own, as a share that cannot be reached
 // would block the UI thread.
 wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
@@ -19272,7 +19556,8 @@ wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
         try {
             brush.Surface(WatchPicture(
                 xm::LoadedImageSurface::StartLoadFromUri(
-                    wf::Uri(picture), {side * 2, side * 2}),
+                    wf::Uri(picture),
+                    {side * kWebPictureFit, side * kWebPictureFit}),
                 picture));
         } catch (winrt::hresult_error const& e) {
             FailPicture(picture, L"does not load (" +
@@ -22895,27 +23180,41 @@ void DropInjection(bool keepDialog) {
 // Gets onto Start's XAML thread, the pattern used by Start Menu Groups.
 
 
+// CORE WINDOW CHECKER
+// Checks whether `hwnd` is a CoreWindow of process `pid`.
+bool IsCoreWindowOf(HWND hwnd, DWORD pid) {
+    DWORD owner = 0;
+    WCHAR cls[64];
+    GetWindowThreadProcessId(hwnd, &owner);
+    return owner == pid && GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
+           wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0;
+}
+
+
 // START WINDOW FINDER
-// Finds this process's CoreWindow, which hosts Start's XAML.
+// Finds this process's CoreWindow, which hosts Start's XAML, enumerating the
+// desktop's windows only when the one found last is gone; any thread.
 HWND FindStartWindow() {
+    static std::atomic<HWND> last{nullptr};
     struct Find {
         DWORD pid;
         HWND found;
     } f{GetCurrentProcessId(), nullptr};
+    // Checked whole, as Windows hands a destroyed window's handle out again.
+    if (HWND wnd = last; wnd && IsCoreWindowOf(wnd, f.pid)) {
+        return wnd;
+    }
     EnumWindows(
         [](HWND hwnd, LPARAM lp) -> BOOL {
             auto* f = (Find*)lp;
-            DWORD pid = 0;
-            WCHAR cls[64];
-            GetWindowThreadProcessId(hwnd, &pid);
-            if (pid == f->pid && GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
-                wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
+            if (IsCoreWindowOf(hwnd, f->pid)) {
                 f->found = hwnd;
                 return FALSE;
             }
             return TRUE;
         },
         (LPARAM)&f);
+    last = f.found;
     return f.found;
 }
 
