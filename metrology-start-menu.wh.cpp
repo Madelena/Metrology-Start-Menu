@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.17.3
+// @version         0.17.4
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
