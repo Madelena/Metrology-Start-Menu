@@ -349,3 +349,13 @@ TEST(WindowDpi_FallsBackAsAsked) {
     CHECK_EQ(WindowDpi(wnd, 96), GetDpiForWindow(wnd));
     DestroyWindow(wnd);
 }
+
+
+// COUNT FORMATTER TEST
+// Checks that CountText says none, one and many of a noun.
+TEST(CountText_SaysNoneOneAndMany) {
+    CHECK_EQ(CountText(0, L"note"), L"no notes");
+    CHECK_EQ(CountText(1, L"note"), L"1 note");
+    CHECK_EQ(CountText(2, L"upcoming event"), L"2 upcoming events");
+    CHECK_EQ(CountText(50000, L"file"), L"50000 files");
+}

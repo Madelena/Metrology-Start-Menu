@@ -16070,6 +16070,14 @@ void DropRepeatFeeds(Tile& t) {
 }
 
 
+// COUNT FORMATTER
+// Formats `n` of `noun` as "no notes", "1 note" or "2 notes".
+std::wstring CountText(size_t n, std::wstring const& noun) {
+    if (!n) return L"no " + noun + L"s";
+    return std::to_wstring(n) + L" " + noun + (n == 1 ? L"" : L"s");
+}
+
+
 // AGE FORMATTER
 // Formats an age in milliseconds as "just now" or minutes, hours or days ago.
 std::wstring AgeText(int64_t ms) {
@@ -16110,9 +16118,7 @@ std::wstring SourceStatus(Tile const& tile, int bit) {
         for (auto const& c : it->second.categories) {
             if (!n && c.kind == kJumpRecent) n = c.entries.size();
         }
-        return n == 0 ? std::wstring(L"none")
-               : n == 1 ? std::wstring(L"1 file")
-                        : std::to_wstring(n) + L" files";
+        return n ? CountText(n, L"file") : L"none";
     }
     auto live = FindLive(tile.id);
     if (bit == kSourceTile) {
@@ -16150,19 +16156,13 @@ std::wstring FeedStatus(std::wstring const& url, int64_t maxAge = 0) {
     if (!f.parsed) return L"failed";
     if (IsCalendar(url)) {
         size_t n = UpcomingEvents({&f.events}, UnixNow(), SIZE_MAX).size();
-        std::wstring count = std::to_wstring(n) + L" upcoming events";
-        if (n < 2) {
-            count = n ? L"1 upcoming event" : L"no upcoming events";
-        }
-        return count + L", " + AgeText((int64_t)(GetTickCount64() - f.parsed));
+        return CountText(n, L"upcoming event") + L", " +
+               AgeText((int64_t)(GetTickCount64() - f.parsed));
     }
     size_t n = std::count_if(f.items.begin(), f.items.end(),
                              [&](FeedItem const& i) { return FeedItemFresh(i, maxAge); });
-    std::wstring count = n == 0   ? std::wstring(maxAge && !f.items.empty()
-                                                     ? L"no recent items"
-                                                     : L"no items")
-                         : n == 1 ? std::wstring(L"1 item")
-                                  : std::to_wstring(n) + L" items";
+    std::wstring count = !n && maxAge && !f.items.empty() ? L"no recent items"
+                                                          : CountText(n, L"item");
     return count + L", " + AgeText((int64_t)(GetTickCount64() - f.parsed));
 }
 
@@ -16179,8 +16179,7 @@ std::wstring GalleryStatus(Gallery const* gallery) {
         return std::to_wstring(n) + L" of " + std::to_wstring(gallery->found) +
                L" pictures";
     }
-    return n == 1 ? std::wstring(L"1 picture")
-                  : std::to_wstring(n) + L" pictures";
+    return CountText(n, L"picture");
 }
 
 
@@ -16192,9 +16191,7 @@ std::wstring NotesStatus(TileNote const& source) {
     if (it == g_files.notes.end()) return L"not read yet";
     if (it->second.missing) return L"not found";
     size_t n = it->second.notes.size();
-    return n == 0   ? std::wstring(L"no notes")
-           : n == 1 ? std::wstring(L"1 note")
-                    : std::to_wstring(n) + L" notes";
+    return CountText(n, L"note");
 }
 
 
