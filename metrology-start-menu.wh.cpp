@@ -1222,9 +1222,33 @@ void ReflowTiles(std::vector<Tile>& tiles) {
 // A log file in %TEMP% and the layout JSON in %LOCALAPPDATA%.
 
 
+// The size past which the log file becomes its one .old copy (RotateLog), so
+// the two never hold much over 8MB together.
+constexpr ULONGLONG kLogMaxBytes = 4 * 1024 * 1024;
+// The lines Log writes between two checks of the file's size.
+constexpr unsigned kLogCheckLines = 1024;
+
+
+// LOG ROTATOR
+// Rotates the log file at `path` to `path`.old, replacing the last one, once
+// it is over `maxBytes`; false when it is not, or when another writer or a
+// reader holds the file open, which leaves it for the next check.
+bool RotateLog(std::wstring const& path, ULONGLONG maxBytes) {
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) {
+        return false;
+    }
+    ULONGLONG size = ((ULONGLONG)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    return size > maxBytes &&
+           MoveFileExW(path.c_str(), (path + L".old").c_str(),
+                       MOVEFILE_REPLACE_EXISTING);
+}
+
+
 // FILE LOGGER
 // Logs a printf-style line to Windhawk and appends it to
-// %TEMP%\metrology-start-menu.log, which survives when no Windhawk log viewer is open.
+// %TEMP%\metrology-start-menu.log, which survives when no Windhawk log
+// viewer is open and is kept under kLogMaxBytes (RotateLog).
 void Log(const wchar_t* format, ...) {
     wchar_t line[2048];
     va_list args;
@@ -1242,6 +1266,11 @@ void Log(const wchar_t* format, ...) {
         return;
     }
     wcscat_s(path, L"metrology-start-menu.log");
+    // On this instance's first line, so at mod start, and now and then.
+    static unsigned lines = 0;
+    if (lines++ % kLogCheckLines == 0) {
+        RotateLog(path, kLogMaxBytes);
+    }
     HANDLE h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
                            OPEN_ALWAYS, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) {

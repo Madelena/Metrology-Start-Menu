@@ -59,7 +59,7 @@ Run tests, Tail mod log.
   - `(Get-Process StartMenuExperienceHost).Modules | ? ModuleName -like 'metrology*'`
   - `Get-Content $env:TEMP\metrology-start-menu.log -Tail 20`. The mod writes
     its own log because Wh_Log output is lost unless Windhawk's log viewer is
-    open.
+    open, and moves it to `.log.old` once it passes 4MB (`RotateLog`).
 - The user's layout is `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.
 - Mod settings are in the `==WindhawkModSettings==` block and stored under
   the mod's registry key in `Settings`, which `install.ps1` never touches, so
