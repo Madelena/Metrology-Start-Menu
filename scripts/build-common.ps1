@@ -1,9 +1,8 @@
 # =============================================================================
 # BUILD HELPERS
 # =============================================================================
-# The metadata reader and the clang++ flags and runner that deploy.ps1 (the
+# The metadata reader, clang++ flags and compiler runner that deploy.ps1 (the
 # mod's DLL) and test.ps1 (the test exe) dot-source, so both build alike.
-# Build flags mirror windhawk-core (Rust), services/compiler/flags.rs.
 
 $WhRoot = 'C:\Program Files\Windhawk'
 
@@ -37,13 +36,13 @@ function Read-ModMetadata([string] $path) {
 # =============================================================================
 # BUILD
 # =============================================================================
-# Runs clang++ with the same flags Windhawk 1.7 uses for an x64 mod.
+# Runs clang++ with the flags Windhawk 1.7 uses for an x64 mod, which mirror
+# windhawk-core (Rust), services/compiler/flags.rs.
 
 
 # BUILD FOLDER FINDER
-# Finds, creating it, the build folder for the checkout holding $modFile:
-# %TEMP%\windhawk-mod-build\<hash of its path>, so builds running in several
-# worktrees at once do not overwrite each other's output.
+# Finds, creating it, the build folder of the checkout holding $modFile, named
+# by a hash of its path so worktrees building at once keep their own output.
 function Get-BuildDir([string] $modFile) {
     $path = (Resolve-Path $modFile).Path.ToLowerInvariant()
     $sha = [System.Security.Cryptography.SHA256]::Create()
@@ -57,8 +56,8 @@ function Get-BuildDir([string] $modFile) {
 
 # COMPILER ARGUMENT LISTER
 # Lists clang++'s arguments for compiling $source to $output with the mod's
-# flags and its @compilerOptions: the mod's DLL with -Dll, else a console exe
-# with the C++ runtime linked in, which needs neither Windhawk nor its DLLs.
+# @compilerOptions: its DLL with -Dll, else a console exe with the C++
+# runtime linked in.
 function Get-CompilerArgs($meta, [string] $source, [string] $output, [switch] $Dll) {
     $ini = Get-Content "$WhRoot\windhawk.ini"
     $enginePath = ($ini | Where-Object { $_ -like 'EnginePath=*' }) -replace '^EnginePath=', ''

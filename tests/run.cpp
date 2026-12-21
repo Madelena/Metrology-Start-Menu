@@ -1,9 +1,8 @@
 // =============================================================================
 // TEST RUNNER
 // =============================================================================
-// Builds the whole mod into a console exe with the Windhawk API stubbed, and
-// runs the tests in the files included at the bottom; scripts/test.ps1 builds
-// and runs it.
+// The whole mod as a console exe, its Windhawk API stubbed, running the tests
+// in the files included below; built and run by scripts/test.ps1.
 
 #include <filesystem>
 
@@ -12,8 +11,8 @@
 // =============================================================================
 // WINDHAWK STUBS
 // =============================================================================
-// The engine functions windhawk_api.h's inline wrappers call, which the mod
-// gets from windhawk.lib: logging is off and every setting reads as missing.
+// The engine functions windhawk_api.h's wrappers call, in place of
+// windhawk.lib: logging is off and every setting reads as missing.
 
 extern "C" {
 
@@ -26,7 +25,7 @@ BOOL InternalWh_IsLogEnabled(void*) {
 
 
 // LOG STUB
-// Drops a Wh_Log line.
+// Drops a log line.
 void InternalWh_Log(void*, PCWSTR, va_list) {}
 
 
@@ -45,7 +44,7 @@ PCWSTR InternalWh_GetStringSetting(void*, PCWSTR, va_list) {
 
 
 // STRING SETTING FREE STUB
-// Frees nothing, as InternalWh_GetStringSetting hands out a literal.
+// Frees nothing, as the stub above hands out a literal.
 void InternalWh_FreeStringSetting(void*, PCWSTR) {}
 
 
@@ -63,25 +62,17 @@ BOOL InternalWh_HookSymbols(void*, HMODULE, const WH_SYMBOL_HOOK*, size_t,
 // =============================================================================
 // FIXED TIME ZONE
 // =============================================================================
-// The zone the mod's IcsLocalToUnix and IcsUnixToLocal see in place of the
-// machine's, so the calendar tests and goldens are the same everywhere.
+// The zone IcsLocalToUnix and IcsUnixToLocal see in place of the machine's,
+// so calendar goldens are the same everywhere.
 
 
 // TEST TIME ZONE
-// Fills `tz` with Adelaide's rules, held for every year: UTC+9:30, and
-// UTC+10:30 from October's first Sunday at 2:00 to April's first at 3:00.
+// Names Windows' Adelaide zone in `tz`: UTC+9:30, and UTC+10:30 from
+// October's first Sunday at 2:00 to April's first at 3:00.
 DWORD TestTimeZone(DYNAMIC_TIME_ZONE_INFORMATION* tz) {
     *tz = {};
-    tz->Bias = -570;
-    tz->StandardDate.wMonth = 4;
-    tz->StandardDate.wDay = 1;
-    tz->StandardDate.wHour = 3;
-    tz->DaylightDate.wMonth = 10;
-    tz->DaylightDate.wDay = 1;
-    tz->DaylightDate.wHour = 2;
-    tz->DaylightBias = -60;
-    // No key name, so Windows applies these dates and not its registry's.
-    tz->DynamicDaylightTimeDisabled = TRUE;
+    // Windows reads the rules from its registry by this name alone.
+    wcscpy_s(tz->TimeZoneKeyName, L"Cen. Australia Standard Time");
     return TIME_ZONE_ID_UNKNOWN;
 }
 
@@ -91,14 +82,18 @@ DWORD TestTimeZone(DYNAMIC_TIME_ZONE_INFORMATION* tz) {
 #undef GetDynamicTimeZoneInformation
 
 #include "harness.h"
+#include "unit_tiles.cpp"
 #include "unit_text.cpp"
+#include "unit_urls.cpp"
+#include "unit_steam.cpp"
+#include "unit_ics.cpp"
 
 
 
 // =============================================================================
 // MAIN
 // =============================================================================
-// Runs every registered test and exits non-zero when any check failed.
+// Runs the registered tests.
 
 
 // TEMP FOLDER MAKER
@@ -117,8 +112,8 @@ void MakeTestTemp() {
 
 
 // THE TEST RUNNER
-// Runs the tests whose names contain --filter's text, reading fixtures from
-// --fixtures and rewriting goldens with --update; returns 1 on any failure.
+// Runs the tests whose names contain --filter's text, with fixtures from
+// --fixtures and goldens rewritten on --update; returns 1 on any failure.
 int main() {
     int argc = 0;
     wchar_t** argv = CommandLineToArgvW(GetCommandLineW(), &argc);

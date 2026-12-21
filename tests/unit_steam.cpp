@@ -1,0 +1,125 @@
+// =============================================================================
+// STEAM TESTS
+// =============================================================================
+// Pins the VDF parser and the Steam tile id helpers as they behave today;
+// included by run.cpp.
+
+
+// VDF TEXT PARSER
+// Parses KeyValues `text` into a root node, keeping what `path` allows.
+static VdfNode ParseVdfText(std::string const& text,
+                            std::vector<std::string> const& path = {}) {
+    VdfNode root;
+    char const* p = text.data();
+    ParseVdf(p, p + text.size(), &root, path);
+    return root;
+}
+
+// An app manifest in the shape Steam writes, with the oddities it allows.
+static char const* const kManifest =
+    "\"AppState\"\n"
+    "{\n"
+    "\t\"appid\"\t\t\"440\"\n"
+    "\t\"name\"\t\t\"Team \\\"Fortress\\\" 2\"\n"
+    "\t\"StateFlags\"\t\t\"4\"\n"
+    "\t\"installdir\"\t\t\"C:\\\\Games\\\\tf2\"\n"
+    "\t// a comment \"with\" { braces }\n"
+    "\t\"UserConfig\"\n"
+    "\t{\n"
+    "\t\t\"language\"\t\t\"english\"\n"
+    "\t}\n"
+    "\tbare value\n"
+    "\t\"mac\" \"only\" [$OSX]\n"
+    "\t\"multi\" \"a\\nb\\tc\"\n"
+    "}\n";
+
+
+// VDF PARSE TEST
+// Checks that ParseVdf reads keys lowercased, values as written, escapes,
+// comments, bare tokens, platform conditions and subtrees.
+TEST(ParseVdf_ReadsManifest) {
+    VdfNode root = ParseVdfText(kManifest);
+    CHECK_EQ(root.children.size(), 1u);
+    CHECK(root.values.empty());
+    VdfNode const* state = VdfChild(&root, "appstate");
+    CHECK(state != nullptr);
+    CHECK(VdfChild(&root, "AppState") == nullptr);
+    CHECK_EQ(VdfValue(state, "appid"), "440");
+    CHECK_EQ(VdfValue(state, "name"), "Team \"Fortress\" 2");
+    CHECK_EQ(VdfValue(state, "stateflags"), "4");
+    CHECK_EQ(VdfValue(state, "installdir"), "C:\\Games\\tf2");
+    CHECK_EQ(VdfValue(state, "bare"), "value");
+    CHECK_EQ(VdfValue(state, "mac"), "only");
+    CHECK_EQ(VdfValue(state, "multi"), "a\nb\tc");
+    CHECK_EQ(VdfValue(state, "missing"), "");
+    CHECK_EQ(state ? state->values.size() : 0, 7u);
+    CHECK_EQ(VdfValue(VdfChild(state, "userconfig"), "language"), "english");
+    CHECK(VdfChild(nullptr, "x") == nullptr);
+    CHECK_EQ(VdfValue(nullptr, "x"), "");
+}
+
+
+// VDF PATH TEST
+// Checks that a `path` keeps only the subtree it names, without the values
+// of the keys on the way down.
+TEST(ParseVdf_PathKeepsOneSubtree) {
+    VdfNode root = ParseVdfText(kManifest, {"appstate", "userconfig"});
+    VdfNode const* state = VdfChild(&root, "appstate");
+    CHECK(state != nullptr);
+    CHECK_EQ(state ? state->values.size() : 99, 0u);
+    CHECK_EQ(VdfValue(VdfChild(state, "userconfig"), "language"), "english");
+
+    root = ParseVdfText(kManifest, {"nothere"});
+    CHECK(root.children.empty());
+    root = ParseVdfText("\"a\" { \"k\" \"1\" } \"b\" { \"k\" \"2\" }", {"b"});
+    CHECK_EQ(root.children.size(), 1u);
+    CHECK_EQ(VdfValue(VdfChild(&root, "b"), "k"), "2");
+}
+
+
+// VDF MALFORMED TEST
+// Checks that ParseVdf keeps what it read of text that ends early, takes the
+// last of a repeated value, and stops at 64 levels of nesting.
+TEST(ParseVdf_MalformedText) {
+    VdfNode root = ParseVdfText("\"a\" { \"b\" \"c\" \"d\"");
+    CHECK_EQ(VdfValue(VdfChild(&root, "a"), "b"), "c");
+    CHECK_EQ(VdfChild(&root, "a")->values.size(), 1u);
+
+    root = ParseVdfText("\"k\" \"1\" \"K\" \"2\" \"open");
+    CHECK_EQ(VdfValue(&root, "k"), "2");
+    CHECK_EQ(root.values.size(), 1u);
+
+    CHECK(ParseVdfText("").children.empty());
+    CHECK(ParseVdfText("}").children.empty());
+
+    std::string deep;
+    for (int i = 0; i < 80; i++) deep += "\"n\" { ";
+    deep += "\"leaf\" \"1\"";
+    root = ParseVdfText(deep);
+    int depth = 0;
+    for (VdfNode const* n = &root; n; n = VdfChild(n, "n")) depth++;
+    CHECK_EQ(depth, 66);
+
+    // A null node parses and keeps nothing.
+    char const* p = kManifest;
+    ParseVdf(p, p + strlen(kManifest), nullptr, {});
+    CHECK(p == kManifest + strlen(kManifest));
+}
+
+
+// STEAM ID TEST
+// Checks that SteamAppId reads only a 32-bit decimal appid from a Steam tile
+// id, and the ids and URLs made from one.
+TEST(SteamAppId_TileIdsAndUrls) {
+    CHECK_EQ(SteamAppId(L"steam://rungameid/440"), 440u);
+    CHECK_EQ(SteamAppId(L"steam://rungameid/4294967295"), 4294967295u);
+    CHECK_EQ(SteamAppId(L"steam://rungameid/4294967296"), 0u);
+    CHECK_EQ(SteamAppId(L"steam://rungameid/12345678901234567890"), 0u);
+    CHECK_EQ(SteamAppId(L"steam://rungameid/"), 0u);
+    CHECK_EQ(SteamAppId(L"steam://rungameid/44x"), 0u);
+    CHECK_EQ(SteamAppId(L"Steam://rungameid/440"), 0u);
+    CHECK_EQ(SteamAppId(L"MSEdge"), 0u);
+    CHECK_EQ(SteamTileId(440), L"steam://rungameid/440");
+    CHECK_EQ(SteamNewsUrl(440),
+             L"https://store.steampowered.com/feeds/news/app/440/?l=english");
+}
