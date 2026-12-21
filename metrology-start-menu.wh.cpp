@@ -15496,6 +15496,8 @@ UIElement BuildTileArea() {
                 Commit();
             });
         }));
+        // TODO: when #55 merges, its Add website tile... item must capture
+        // key and add through MenuGroupTiles(key) too, not FirstGroupTiles.
         if (!UnpinnedSteamGames().empty()) {
             menu.Items().Append(MenuItem(L"Pin a Steam game...", [key] {
                 ShowSteamPicker(key);
