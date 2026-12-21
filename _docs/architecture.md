@@ -93,7 +93,9 @@ FrameRoot and build the UI if the mod's root is not there. So:
 
 - New data reaches the screen within 2s, or at once from a thread that hops
   onto the UI thread itself.
-- If Start rebuilds its frame, the next pass injects again.
+- If Start rebuilds its frame, the next pass injects again, first dropping
+  the timers, handlers and hooks of the old injection (`DropInjection`), and
+  removing a root of the mod's name that is not its own.
 - During a drag, each applier leaves its redraw to `FinishDrag`.
 
 **The other threads**, started by `Wh_ModInit` and joined by

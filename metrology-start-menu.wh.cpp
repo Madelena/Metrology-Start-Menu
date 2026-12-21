@@ -21990,6 +21990,7 @@ int g_injectFailures = 0;
 constexpr int kInjectTries = 3;
 // Defined below Inject.
 void Remove();
+void DropInjection(bool keepDialog);
 
 
 // HIDDEN CHILD RESTORER
@@ -22031,8 +22032,9 @@ void AbandonInjection(xc::Panel const& frame) {
 
 // THE INJECTOR
 // Injects the mod's UI into Start once FrameRoot exists, hiding Start's own
-// children, or removes what it built if building throws (AbandonInjection);
-// safe to call repeatedly.
+// children, after dropping an injection whose root Start has since dropped
+// (DropInjection), or removes what it built if building throws
+// (AbandonInjection); safe to call repeatedly.
 void Inject() {
     xc::Panel frame{nullptr};
     // Set from before Windows' children are hidden until the UI is complete.
@@ -22049,19 +22051,37 @@ void Inject() {
         if (!frame) {
             return;
         }
-        for (auto const& child : frame.Children()) {
-            auto fe = child.try_as<FrameworkElement>();
-            if (fe && fe.Name() == kRootName) {
-                return;
-            }
+        uint32_t at = 0;
+        // By identity, as a root an older copy of this DLL left has the name.
+        if (g_root && frame.Children().IndexOf(g_root, at)) {
+            return;
         }
         if (g_injectFailures >= kInjectTries) {
             return;
         }
 
         building = true;
+        if (g_injected || g_root) {
+            Log(L"[inject] Start dropped the mod's root; dropping the rest of "
+                L"that injection");
+            // Kept, as a dialog outlives Start rebuilding its UI.
+            if (g_dialogSpec && g_dialogBox) {
+                g_dialogSpec->text = g_dialogBox.Text();
+            }
+            DropInjection(true);
+        }
+        // Backwards, so a removal leaves the indices still to visit alone.
+        for (uint32_t i = frame.Children().Size(); i-- > 0;) {
+            auto fe = frame.Children().GetAt(i).try_as<FrameworkElement>();
+            if (fe && fe.Name() == kRootName) {
+                // A DLL still holding it keeps its handlers, now out of the tree.
+                frame.Children().RemoveAt(i);
+                Log(L"[inject] removed a root this copy of the mod did not "
+                    L"build");
+            }
+        }
         SetStartDispatcher(Window::Current().Dispatcher());
-        // Left on the tree of a Start that rebuilt its UI.
+        // Empty by now, unless a removal that threw left some behind.
         RestoreOverrides();
         ForgetCompanion();
         // Restored, not dropped, so g_hidden never records the mod's collapse.
@@ -22112,10 +22132,7 @@ void Inject() {
         }
         g_root.ColumnDefinitions().Append(xc::ColumnDefinition());
         // Before ApplyTheme, which would redraw a card left in a UI that
-        // Start dropped when it rebuilt, but after saving what was typed in it.
-        if (g_dialogSpec && g_dialogBox) {
-            g_dialogSpec->text = g_dialogBox.Text();
-        }
+        // Start dropped when it rebuilt.
         ForgetDialogCard();
         g_dialog = BuildDialogHost();
         xc::Grid::SetColumnSpan(g_dialog, 3);
@@ -22161,6 +22178,8 @@ void Inject() {
         ApplyPlacement();
         RequestButtonRead();
 
+        // Every timer, token and hook from here on is null or zero by now
+        // (DropInjection), so none is overwritten while still running.
         g_flipTimer = DispatcherTimer();
         g_flipTimer.Interval(std::chrono::seconds(1));
         g_flipTimer.Tick([](auto&&, auto&&) { OnFlipTick(); });
@@ -22183,6 +22202,10 @@ void Inject() {
         WatchOpenings();
         g_activatedToken = Window::Current().Activated(
             [](auto&&, wui::Core::WindowActivatedEventArgs const& e) {
+                // Still subscribed if the mod unloaded without Remove running.
+                if (g_unloading) {
+                    return;
+                }
                 static ULONGLONG deactivatedAt = 0;
                 auto state = e.WindowActivationState();
                 ULONGLONG now = GetTickCount64();
@@ -22259,6 +22282,15 @@ void Inject() {
 // placement overrode, when the mod unloads or an injection failed
 // (AbandonInjection).
 void Remove() {
+    DropInjection(false);
+}
+
+
+// INJECTION DROPPER
+// Drops everything Inject built or subscribed to, wherever its root is by
+// now, and restores Start's own children and the properties placement
+// overrode, closing an open dialog unless `keepDialog`.
+void DropInjection(bool keepDialog) {
     Log(L"[remove] on thread %u, UI %s", GetCurrentThreadId(),
         g_injected ? L"injected" : L"not injected");
     try {
@@ -22304,17 +22336,27 @@ void Remove() {
         g_closeTimer = nullptr;
     }
     // Closed, so a file picker still open drops its answer.
-    if (g_dialogSpec) {
+    if (g_dialogSpec && !keepDialog) {
         g_dialogSpec->closed = true;
         g_dialogSpec = nullptr;
     }
     ForgetDialogCard();
     g_settingsTimer = nullptr;
     g_dialog = nullptr;
+    // One try each, so a revoke that throws leaves no other handler attached.
     try {
         if (g_uiSettings) g_uiSettings.ColorValuesChanged(g_colorToken);
+    } catch (...) {
+    }
+    try {
         if (g_uiSettings) g_uiSettings.AdvancedEffectsEnabledChanged(g_effectsToken);
+    } catch (...) {
+    }
+    try {
         if (g_activatedToken) Window::Current().Activated(g_activatedToken);
+    } catch (...) {
+    }
+    try {
         if (g_windowSizeToken) Window::Current().SizeChanged(g_windowSizeToken);
     } catch (...) {
     }
