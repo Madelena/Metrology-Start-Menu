@@ -11633,7 +11633,7 @@ UIElement BuildRail() {
         std::wstring target = place.target;
         add(RailButton(place.glyph, place.name, [target] { Launch(target); }));
     }
-    auto powerButton = RailButton(L"", L"Power", [] {});
+    auto powerButton = RailButton(L"\uE7E8", L"Power", [] {});
     powerButton.Click([power](wf::IInspectable const& sender, auto&&) {
         ShowPowerMenu(sender.as<xc::Button>(), power);
     });
@@ -14202,12 +14202,12 @@ FrameworkElement MakeBadge(std::wstring const& value) {
         return nullptr;
     }
     static const std::map<std::wstring, wchar_t const*> kGlyphs = {
-        {L"newMessage", L""}, {L"alert", L""},
-        {L"attention", L""},  {L"activity", L""},
-        {L"alarm", L""},      {L"available", L""},
-        {L"away", L""},       {L"busy", L""},
-        {L"error", L""},      {L"paused", L""},
-        {L"playing", L""},    {L"unavailable", L""},
+        {L"newMessage", L"\uE715"}, {L"alert", L"\uE7BA"},
+        {L"attention", L"\uE7BA"},  {L"activity", L"\uE9D9"},
+        {L"alarm", L"\uE787"},      {L"available", L"\uE73E"},
+        {L"away", L"\uE823"},       {L"busy", L"\uE7BA"},
+        {L"error", L"\uE783"},      {L"paused", L"\uE769"},
+        {L"playing", L"\uE768"},    {L"unavailable", L"\uE711"},
     };
     FrameworkElement badge{nullptr};
     if (iswdigit(value[0])) {
@@ -14219,7 +14219,7 @@ FrameworkElement MakeBadge(std::wstring const& value) {
         badge = t;
     } else {
         auto it = kGlyphs.find(value);
-        badge = Glyph(it == kGlyphs.end() ? L"" : it->second, 12);
+        badge = Glyph(it == kGlyphs.end() ? L"\uE915" : it->second, 12);
     }
     badge.IsHitTestVisible(false);
     // Centered in a strip placed like a branding row, to line up with the name,
@@ -16812,7 +16812,7 @@ UIElement BuildGroup(int gi) {
     header.Children().Append(name);
 
     xc::Grid grip;
-    grip.Children().Append(Glyph(L"", 14));
+    grip.Children().Append(Glyph(L"\uE76F", 14));
     xc::ToolTipService::SetToolTip(grip, winrt::box_value(L"Drag to move group"));
     xc::Grid::SetColumn(grip, 1);
     grip.Background(Brush(0, 0, 0, 0));
