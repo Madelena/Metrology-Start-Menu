@@ -2528,7 +2528,7 @@ bool ResolvePinHelper() {
 
 // STA RUNNER
 // Runs `fn` on a short-lived single-threaded apartment and waits for it, for
-// shell calls that fail on the taskbar thread's multithreaded one.
+// shell calls that fail on the taskbar and media threads' multithreaded one.
 void RunOnSta(std::function<void()> const& fn) {
     std::thread sta([&fn] {
         HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -5462,6 +5462,8 @@ constexpr int64_t kIcsSlack = 14 * 3600;
 // Caps on one series' periods and instances, against runaway rules.
 constexpr int64_t kIcsMaxPeriods = 100000;
 constexpr int kIcsMaxInstances = 200000;
+// The longest DURATION read, a century, which also keeps its sum in range.
+constexpr int64_t kIcsMaxDuration = 36525LL * 86400;
 // Caps on one calendar: the VEVENTs read, and the periods and instances all
 // its series and zone rules may take between them (IcsRecur's budget).
 constexpr size_t kIcsMaxEvents = 50000;
@@ -5693,7 +5695,7 @@ std::wstring IcsText(std::wstring const& v) {
 
 // ICS TIME PARSER
 // Parses one DATE or DATE-TIME value of `line`, by its TZID and VALUE
-// parameters; not ok when unreadable.
+// parameters; not ok when unreadable or a day its month does not have.
 //
 // Example: "20261221T100000Z" gives wall 1797847200 with utc set.
 IcsTime IcsParseTime(std::wstring_view v, IcsLine const& line) {
@@ -5710,7 +5712,9 @@ IcsTime IcsParseTime(std::wstring_view v, IcsLine const& line) {
         return x;
     };
     int y = num(0, 4), mo = num(4, 2), d = num(6, 2);
-    if (y < 0 || mo < 1 || mo > 12 || d < 1 || d > 31) return t;
+    if (y < 0 || mo < 1 || mo > 12 || d < 1 || d > IcsMonthLength(y, mo)) {
+        return t;
+    }
     t.wall = IcsDays(y, mo, d) * 86400;
     t.date = v.size() < 15 || v[8] != L'T' || line.Param(L"VALUE") == L"DATE";
     if (!t.date) {
@@ -5747,7 +5751,7 @@ void IcsParseTimes(IcsLine const& line, std::vector<IcsTime>& out) {
 
 // ICS DURATION READER
 // Reads a DURATION such as "PT1H30M" or "P1W" in seconds, days counting
-// 86400; -1 when unreadable.
+// 86400; -1 when unreadable or over kIcsMaxDuration.
 int64_t IcsDuration(std::wstring_view v) {
     bool negative = !v.empty() && v[0] == L'-';
     if (!v.empty() && (v[0] == L'-' || v[0] == L'+')) v.remove_prefix(1);
@@ -5758,6 +5762,8 @@ int64_t IcsDuration(std::wstring_view v) {
         wchar_t c = v[i];
         if (iswdigit(c)) {
             n = n * 10 + (c - L'0');
+            // Checked at every digit, so no run of them can overflow.
+            if (n > kIcsMaxDuration) return -1;
             digits = true;
             continue;
         }
@@ -5767,6 +5773,7 @@ int64_t IcsDuration(std::wstring_view v) {
                      : c == L'M' ? 60 : c == L'S' ? 1 : 0;
         if (!unit) return -1;
         total += n * unit;
+        if (total > kIcsMaxDuration) return -1;
         n = 0;
         digits = false;
     }
@@ -7204,8 +7211,9 @@ std::wstring FeedDescription(wx::IXmlNode const& item, bool atom) {
 
 
 // FEED DATE PARSER
-// Parses an RSS or Atom item's date to Unix seconds, 0 when unreadable; a
-// zone named by letters, such as EST, counts as UTC.
+// Parses an RSS or Atom item's date to Unix seconds, 0 when unreadable or a
+// day its month does not have; a zone named by letters, such as EST, counts
+// as UTC.
 //
 // Example: "Tue, 10 Dec 2024 18:00:00 +0100" and "2024-12-10T17:00:00Z"
 // both give 1733850000.
@@ -7238,7 +7246,7 @@ int64_t FeedDate(std::wstring const& text) {
         y = number(4);
         if (y < 100) y += 2000;
     }
-    if (!y || mo < 1 || mo > 12 || !d) return 0;
+    if (!y || mo < 1 || mo > 12 || !d || d > IcsMonthLength(y, mo)) return 0;
     int hh = number(2), mi = number(2), ss = 0;
     if (i < text.size() && text[i] == L':') ss = number(2);
     int offset = 0;
@@ -7460,15 +7468,16 @@ std::wstring FeedLogName(std::wstring const& url) {
 
 
 // CALENDAR FETCHER
-// Fetches a calendar by its feed key and expands its events from a day ago to
-// 8 days ahead, enough for its faces between refreshes; the returned feed has
-// no `parsed` time when the fetch or parse fails.
+// Fetches a calendar by its feed key, its first 16 MB, and expands its events
+// from a day ago to 8 days ahead, enough for its faces between refreshes; the
+// returned feed has no `parsed` time when the fetch or parse fails.
 Feed FetchCalendar(std::wstring const& url) {
     Feed feed;
     feed.fetched = GetTickCount64();
     std::wstring host = CalendarHost(url);
     // A calendar with years of history outgrows HttpGet's usual cap.
-    std::string body = HttpGet(url.substr(4), nullptr, 16 << 20);
+    constexpr size_t kCap = 16 << 20;
+    std::string body = HttpGet(url.substr(4), nullptr, kCap);
     std::wstring text(winrt::to_hstring(body));
     if (!text.empty() && text[0] == 0xFEFF) text.erase(0, 1);
     if (body.empty()) {
@@ -7478,6 +7487,11 @@ Feed FetchCalendar(std::wstring const& url) {
     if (text.find(L"BEGIN:VCALENDAR") == std::wstring::npos) {
         Log(L"[ics] %s: not a calendar", host.c_str());
         return feed;
+    }
+    // HttpGet gives a body cut at its cap as whole.
+    if (body.size() >= kCap) {
+        Log(L"[ics] %s: longer than %zu MB, the events past that are left out",
+            host.c_str(), kCap >> 20);
     }
     int64_t now = UnixNow();
     bool cut = false;
@@ -7711,6 +7725,7 @@ struct MediaWatch {
     std::map<std::wstring, std::wstring> logged;  // tile id per source logged
     std::map<std::wstring, ArtEntry> arts;        // by source and track
     std::map<std::wstring, std::wstring> exes;    // TileExe's, by tile id
+    std::map<std::wstring, ULONGLONG> exeFailed;  // tick TileExe found no item
     std::map<std::wstring, int32_t> errors;       // last logged per source
     // Of the tracks last published; no poll yields the sentinel, so the first
     // publishes even an empty map over g_nowPlaying's pre-reload tracks.
@@ -7720,27 +7735,56 @@ struct MediaWatch {
 };
 
 
+// How long TileExe waits before asking again for a shell item it did not get.
+constexpr ULONGLONG kExeRetryMs = 60000;
+
+
 // TILE EXE FINDER
 // Finds the lowercased exe name a desktop app tile starts, from its id when
 // that is a path, else from its shortcut's target; "" for packaged apps and
-// entries with no exe, cached in `w`.
+// entries with no exe, cached in `w`, and "" for kExeRetryMs, logged once,
+// for an id that has no shell item.
 std::wstring TileExe(std::wstring const& id, MediaWatch& w) {
     if (auto it = w.exes.find(id); it != w.exes.end()) {
         return it->second;
     }
+    ULONGLONG now = GetTickCount64();
+    auto failed = w.exeFailed.find(id);
+    if (failed != w.exeFailed.end() && now - failed->second < kExeRetryMs) {
+        return {};
+    }
     std::wstring path;
+    HRESULT hr = S_OK;
     if (id.find(L'!') == std::wstring::npos) {
         path = id;
         if (!Lower(path).ends_with(L".exe")) {
             path.clear();
-            PWSTR str = nullptr;
-            auto item = ParseAppItem(id);
-            if (item && SUCCEEDED(item->GetString(kPkeyLinkTarget, &str))) {
-                path = str;
-                CoTaskMemFree(str);
-            }
+            hr = E_UNEXPECTED;
+            // Inside Start, AppsFolder answers E_NOINTERFACE to an MTA caller,
+            // which WatchMedia's thread is.
+            RunOnSta([&] {
+                winrt::com_ptr<IShellItem2> item;
+                hr = SHCreateItemFromParsingName(
+                    (L"shell:AppsFolder\\" + id).c_str(), nullptr,
+                    IID_PPV_ARGS(item.put()));
+                PWSTR str = nullptr;
+                if (SUCCEEDED(hr) &&
+                    SUCCEEDED(item->GetString(kPkeyLinkTarget, &str))) {
+                    path = str;
+                    CoTaskMemFree(str);
+                }
+            });
         }
     }
+    if (FAILED(hr)) {
+        if (failed == w.exeFailed.end()) {
+            Log(L"[media] %s: no shell item to read its exe from: 0x%08X",
+                id.c_str(), (unsigned)hr);
+        }
+        w.exeFailed[id] = now;
+        return {};
+    }
+    w.exeFailed.erase(id);
     // With no separator, npos + 1 wraps to 0 and keeps the whole string.
     std::wstring exe = Lower(path.substr(path.find_last_of(L"\\/") + 1));
     return w.exes[id] = exe.ends_with(L".exe") ? exe : L"";
@@ -8749,8 +8793,13 @@ Note ParseNote(std::wstring const& text, std::wstring const& fallback) {
 
 // NOTE TEXT READER
 // Reads up to kNoteBytes of a UTF-8 file, with or without a BOM, as text;
-// nullopt when it cannot be read.
-std::optional<std::wstring> ReadNoteText(std::wstring const& path) {
+// nullopt when it cannot be read, or when `attrs`, its attributes, say it
+// is a cloud file not on disk, which opening would download.
+std::optional<std::wstring> ReadNoteText(std::wstring const& path,
+                                         DWORD attrs) {
+    if (attrs & (kRecallOnAccess | FILE_ATTRIBUTE_OFFLINE)) {
+        return std::nullopt;
+    }
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN,
@@ -8816,7 +8865,7 @@ std::optional<NoteSet> ReadNotes(std::wstring const& path, bool deep,
     set.missing = !found;
     for (auto const& f : files) {
         if (g_unloading) break;
-        if (auto text = ReadNoteText(f.path)) {
+        if (auto text = ReadNoteText(f.path, f.attrs)) {
             set.notes.push_back(ParseNote(*text, PathTitle(f.path)));
         }
     }

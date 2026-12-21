@@ -2,8 +2,9 @@
 // FEED TESTS
 // =============================================================================
 // Pins which link and items ParseFeed takes, what LiveFingerprint covers of a
-// feed and FetchGuarded's answer to a throw; included by run.cpp after
-// golden.cpp, which checks whole feed documents.
+// feed, FetchGuarded's answer to a throw, and two readers beside them,
+// ReadNoteText and TileExe; included by run.cpp after golden.cpp, which
+// checks whole feed documents.
 
 
 // ATOM LINK TEST
@@ -121,4 +122,39 @@ TEST(FetchGuarded_CountsAThrowAsFetched) {
         CHECK_EQ(failed.parsed, 0u);
         CHECK(failed.items.empty() && failed.events.empty());
     }
+}
+
+
+// NOTE TEXT TEST
+// Checks that ReadNoteText reads a file on disk, BOM dropped, and leaves one
+// whose attributes say it is in the cloud unopened.
+TEST(ReadNoteText_SkipsCloudOnlyFiles) {
+    std::wstring path = g_test.temp + L"\\note.md";
+    CHECK(WriteBytes(path, "\xEF\xBB\xBF# Title\nbody"));
+    auto text = ReadNoteText(path, FILE_ATTRIBUTE_ARCHIVE);
+    CHECK(text && *text == L"# Title\nbody");
+    CHECK(!ReadNoteText(path, FILE_ATTRIBUTE_ARCHIVE | kRecallOnAccess));
+    CHECK(!ReadNoteText(path, FILE_ATTRIBUTE_OFFLINE));
+    CHECK(!ReadNoteText(path + L".missing", FILE_ATTRIBUTE_ARCHIVE));
+    DeleteFileW(path.c_str());
+}
+
+
+// TILE EXE TEST
+// Checks that TileExe reads an exe from a path id and none from a packaged
+// one, caching both, and caches no answer for an id with no shell item.
+TEST(TileExe_DoesNotCacheAMissingItem) {
+    MediaWatch w;
+    CHECK_EQ(TileExe(L"C:\\Apps\\Spotify\\Spotify.EXE", w), L"spotify.exe");
+    CHECK_EQ(TileExe(L"Family_abc!App", w), L"");
+    CHECK_EQ(w.exes.size(), 2u);
+    std::wstring missing = L"Metrology.Tests.NoSuchApp";
+    CHECK_EQ(TileExe(missing, w), L"");
+    CHECK(!w.exes.contains(missing));
+    CHECK(w.exeFailed.contains(missing));
+    // Within kExeRetryMs the shell is not asked again.
+    ULONGLONG asked = w.exeFailed[missing];
+    Sleep(20);
+    CHECK_EQ(TileExe(missing, w), L"");
+    CHECK_EQ(w.exeFailed[missing], asked);
 }

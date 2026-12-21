@@ -118,6 +118,14 @@ TEST(Ics_ValueReaders) {
     CHECK_EQ(IcsDuration(L"P1X"), -1);
     CHECK_EQ(IcsDuration(L"PH"), -1);
     CHECK_EQ(IcsDuration(L""), -1);
+    // A century is the most, however the digits are spread.
+    CHECK_EQ(IcsDuration(L"P36525D"), kIcsMaxDuration);
+    CHECK_EQ(IcsDuration(L"P36525DT1S"), -1);
+    CHECK_EQ(IcsDuration(L"P5218W"), -1);
+    CHECK_EQ(IcsDuration(L"PT" + std::wstring(4000, L'9') + L"S"), -1);
+    std::wstring many = L"P";
+    for (int i = 0; i < 100000; i++) many += L"3000000000S";
+    CHECK_EQ(IcsDuration(many), -1);
 
     CHECK_EQ(IcsOffset(L"-0500"), -18000);
     CHECK_EQ(IcsOffset(L"+0930"), 34200);
@@ -139,6 +147,12 @@ TEST(Ics_ValueReaders) {
     CHECK_EQ(t.wall, Wall(2026, 12, 21, 10));
     CHECK(!IcsParseTime(L"20261321T100000Z", plain).ok);
     CHECK(!IcsParseTime(L"2026-12-21", plain).ok);
+    // A day its month does not have is not carried into the next month.
+    CHECK(!IcsParseTime(L"20260231", plain).ok);
+    CHECK(!IcsParseTime(L"20260431T100000Z", plain).ok);
+    CHECK(!IcsParseTime(L"20260229", plain).ok);
+    CHECK(IcsParseTime(L"20240229", plain).ok);
+    CHECK(IcsParseTime(L"20261231", plain).ok);
     // A time cut short is read as its date alone.
     CHECK(IcsParseTime(L"20261221T1000", plain).date);
 }
