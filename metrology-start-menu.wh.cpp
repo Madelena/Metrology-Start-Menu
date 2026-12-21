@@ -2070,6 +2070,46 @@ bool EnsureLayout() {
 // the actions the shell offers on an app.
 
 
+// ITEM NAME READER
+// Reads a shell item's name of kind `sigdn`, "" when it has none.
+std::wstring ItemName(IShellItem* item, SIGDN sigdn) {
+    std::wstring s;
+    PWSTR str = nullptr;
+    if (SUCCEEDED(item->GetDisplayName(sigdn, &str)) && str) {
+        s = str;
+    }
+    CoTaskMemFree(str);
+    return s;
+}
+
+
+// ITEM STRING READER
+// Reads a string property of a shell item, "" when it or the item is missing.
+std::wstring ItemString(IShellItem2* item, PROPERTYKEY const& key) {
+    std::wstring s;
+    PWSTR str = nullptr;
+    if (item && SUCCEEDED(item->GetString(key, &str)) && str) {
+        s = str;
+    }
+    CoTaskMemFree(str);
+    return s;
+}
+
+
+// KNOWN FOLDER PATH READER
+// Reads known folder `folder`'s path, "" when it has none.
+std::wstring KnownFolderPath(GUID const& folder) {
+    std::wstring s;
+    PWSTR str = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(folder, 0, nullptr, &str)) && str) {
+        s = str;
+    }
+    // Freed on failure too, as SHGetKnownFolderPath asks.
+    CoTaskMemFree(str);
+    return s;
+}
+
+
 // IMAGE READER
 // Reads a shell item's image up to `px` square, as `flags` asks for an icon or
 // a thumbnail, into `app`'s premultiplied pixels, returning false when the
@@ -2143,15 +2183,8 @@ std::vector<AppEntry> EnumerateApps(
             break;
         }
         AppEntry app;
-        PWSTR str = nullptr;
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) {
-            app.name = str;
-            CoTaskMemFree(str);
-        }
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &str))) {
-            app.id = str;
-            CoTaskMemFree(str);
-        }
+        app.name = ItemName(item.get(), SIGDN_NORMALDISPLAY);
+        app.id = ItemName(item.get(), SIGDN_PARENTRELATIVEPARSING);
         auto bang = app.id.find(L'!');
         bool fresh = !known || !known->contains(app.id) ||
                      (bang != std::wstring::npos &&
@@ -2393,18 +2426,13 @@ bool LooksLikeApp(std::wstring const& id) {
 // Reads a packaged app's package full name, or returns "" when it has none
 // or cannot be uninstalled.
 std::wstring ReadPackageFullName(IShellItem2* item) {
-    std::wstring name;
-    PWSTR str = nullptr;
+    std::wstring name = ItemString(item, kPkeyPackageFullName);
     BOOL removable = TRUE;
-    if (item && SUCCEEDED(item->GetString(kPkeyPackageFullName, &str))) {
+    if (!name.empty()) {
         // System apps such as Settings say no; a missing value is not a no.
         item->GetBool(kPkeyIsUninstallable, &removable);
-        if (removable) {
-            name = str;
-        }
-        CoTaskMemFree(str);
     }
-    return name;
+    return removable ? name : std::wstring();
 }
 
 
@@ -4105,17 +4133,17 @@ AppWatch WatchApps() {
         w.catalog = nullptr;
     }
     for (GUID const& folder : {FOLDERID_Programs, FOLDERID_CommonPrograms}) {
-        PWSTR path = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(folder, 0, nullptr, &path))) {
+        std::wstring path = KnownFolderPath(folder);
+        if (!path.empty()) {
             HANDLE h = FindFirstChangeNotificationW(
-                path, TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+                path.c_str(), TRUE,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
             if (h != INVALID_HANDLE_VALUE) {
                 w.folders.push_back(h);
             } else {
-                Log(L"[apps] cannot watch %s: %u", path, GetLastError());
+                Log(L"[apps] cannot watch %s: %u", path.c_str(), GetLastError());
             }
         }
-        CoTaskMemFree(path);
     }
     // Steam's libraries, where a game's manifest comes and goes with it.
     size_t steamLibs = 0;
@@ -4743,18 +4771,10 @@ std::wstring LoadIndirect(std::wstring const& s, std::wstring const& package) {
 // an explicit one, and the known-folder path Windows derives one from if not;
 // fills `package` with a packaged app's package full name.
 std::wstring JumpAppId(std::wstring const& id, std::wstring& package) {
-    std::wstring appId = id;
-    PWSTR str = nullptr;
     auto item = ParseAppItem(id);
-    if (item && SUCCEEDED(item->GetString(kPkeyAppUserModelId, &str))) {
-        if (*str) appId = str;
-        CoTaskMemFree(str);
-    }
-    if (item && SUCCEEDED(item->GetString(kPkeyPackageFullName, &str))) {
-        package = str;
-        CoTaskMemFree(str);
-    }
-    return appId;
+    std::wstring appId = ItemString(item.get(), kPkeyAppUserModelId);
+    package = ItemString(item.get(), kPkeyPackageFullName);
+    return appId.empty() ? id : appId;
 }
 
 
@@ -4769,10 +4789,7 @@ bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
         if (FAILED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) return false;
         entry.name = str;
         CoTaskMemFree(str);
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
-            key = Lower(str);
-            CoTaskMemFree(str);
-        }
+        key = Lower(ItemName(item.get(), SIGDN_DESKTOPABSOLUTEPARSING));
         entry.file = true;
         return true;
     }
@@ -5029,13 +5046,13 @@ std::vector<std::shared_ptr<JumpThumb const>> ReadThumbs(
     HDC dc = GetDC(nullptr);
     for (UINT i = 0; i < n && thumbs.size() < kThumbMax && !g_unloading; i++) {
         winrt::com_ptr<IShellItem> item;
-        PWSTR str = nullptr;
-        if (FAILED(list->GetAt(i, IID_PPV_ARGS(item.put()))) ||
-            FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &str))) {
+        if (FAILED(list->GetAt(i, IID_PPV_ARGS(item.put())))) {
             continue;
         }
-        std::wstring path = str;
-        CoTaskMemFree(str);
+        std::wstring path = ItemName(item.get(), SIGDN_FILESYSPATH);
+        if (path.empty()) {
+            continue;
+        }
         if (!cache.contains(path)) {
             auto t = std::make_shared<JumpThumb>();
             // The list's own items are bare paths that often make no
@@ -5043,10 +5060,7 @@ std::vector<std::shared_ptr<JumpThumb const>> ReadThumbs(
             winrt::com_ptr<IShellItem> file;
             if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr,
                                                       IID_PPV_ARGS(file.put())))) {
-                if (SUCCEEDED(file->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) {
-                    t->name = str;
-                    CoTaskMemFree(str);
-                }
+                t->name = ItemName(file.get(), SIGDN_NORMALDISPLAY);
                 if (!ReadImage(file.get(), 256, SIIGBF_THUMBNAILONLY, dc, t->image) &&
                     IsXamlImage(path)) {
                     t->uri = FileUri(path);
@@ -5087,16 +5101,9 @@ bool OpenJumpFile(std::wstring const& id, std::wstring const& appId,
     } else {
         // The handler whose program is the app's own exe, if it registered one.
         PWSTR str = nullptr;
-        std::wstring exe, ext;
-        if (auto app = ParseAppItem(id);
-            app && SUCCEEDED(app->GetString(kPkeyLinkTarget, &str))) {
-            exe = str;
-            CoTaskMemFree(str);
-        }
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &str))) {
-            ext = PathFindExtensionW(str);
-            CoTaskMemFree(str);
-        }
+        std::wstring exe = ItemString(ParseAppItem(id).get(), kPkeyLinkTarget);
+        std::wstring ext =
+            PathFindExtensionW(ItemName(item, SIGDN_FILESYSPATH).c_str());
         winrt::com_ptr<IEnumAssocHandlers> handlers;
         if (!exe.empty() && !ext.empty() &&
             SUCCEEDED(SHAssocEnumHandlers(ext.c_str(), ASSOC_FILTER_NONE, handlers.put()))) {
@@ -5325,13 +5332,11 @@ uint64_t Ticks(FILETIME const& ft) {
 void ReadShortcutTimes(std::map<std::wstring, uint64_t>& byId,
                        std::map<std::wstring, uint64_t>& byTarget) {
     for (GUID const& folder : {FOLDERID_Programs, FOLDERID_CommonPrograms}) {
-        PWSTR root = nullptr;
-        if (FAILED(SHGetKnownFolderPath(folder, 0, nullptr, &root))) {
-            CoTaskMemFree(root);
+        std::wstring root = KnownFolderPath(folder);
+        if (root.empty()) {
             continue;
         }
         std::vector<std::wstring> dirs{root};
-        CoTaskMemFree(root);
         while (!dirs.empty() && !g_unloading) {
             std::wstring dir = std::move(dirs.back());
             dirs.pop_back();
@@ -5356,13 +5361,12 @@ void ReadShortcutTimes(std::map<std::wstring, uint64_t>& byId,
                 uint64_t created = Ticks(fd.ftCreationTime);
                 for (auto [key, map] : {std::pair{&kPkeyAppUserModelId, &byId},
                                         std::pair{&kPkeyLinkTarget, &byTarget}}) {
-                    PWSTR value = nullptr;
-                    if (SUCCEEDED(item->GetString(*key, &value)) && value && *value) {
+                    std::wstring value = ItemString(item.get(), *key);
+                    if (!value.empty()) {
                         auto [it, added] = map->emplace(Lower(value), created);
                         // Of several shortcuts sharing a key, the earliest wins.
                         if (!added) it->second = std::min(it->second, created);
                     }
-                    CoTaskMemFree(value);
                 }
             } while (FindNextFileW(find, &fd));
             FindClose(find);
@@ -5401,12 +5405,9 @@ std::map<std::wstring, uint64_t> ReadInstallTimes(
         } else if (auto it = byId.find(Lower(id)); it != byId.end()) {
             created = it->second;
         } else if (auto item = ParseAppItem(id)) {
-            PWSTR target = nullptr;
-            if (SUCCEEDED(item->GetString(kPkeyLinkTarget, &target)) && target) {
-                auto hit = byTarget.find(Lower(target));
-                if (hit != byTarget.end()) created = hit->second;
-            }
-            CoTaskMemFree(target);
+            // byTarget holds no "", so a missing target finds nothing.
+            auto hit = byTarget.find(Lower(ItemString(item.get(), kPkeyLinkTarget)));
+            if (hit != byTarget.end()) created = hit->second;
         }
         if (created) {
             times[id] = created;
@@ -7917,11 +7918,8 @@ std::wstring TileExe(std::wstring const& id, MediaWatch& w) {
                 hr = SHCreateItemFromParsingName(
                     (L"shell:AppsFolder\\" + id).c_str(), nullptr,
                     IID_PPV_ARGS(item.put()));
-                PWSTR str = nullptr;
-                if (SUCCEEDED(hr) &&
-                    SUCCEEDED(item->GetString(kPkeyLinkTarget, &str))) {
-                    path = str;
-                    CoTaskMemFree(str);
+                if (SUCCEEDED(hr)) {
+                    path = ItemString(item.get(), kPkeyLinkTarget);
                 }
             });
         }
@@ -17681,11 +17679,8 @@ void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec, int kind) {
                     }
                     hr = dialog->Show(owner);
                     winrt::com_ptr<IShellItem> item;
-                    PWSTR p = nullptr;
-                    if (SUCCEEDED(hr) && SUCCEEDED(dialog->GetResult(item.put())) &&
-                        SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
-                        path = p;
-                        CoTaskMemFree(p);
+                    if (SUCCEEDED(hr) && SUCCEEDED(dialog->GetResult(item.put()))) {
+                        path = ItemName(item.get(), SIGDN_FILESYSPATH);
                     }
                 }
             }

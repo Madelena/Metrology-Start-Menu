@@ -274,3 +274,29 @@ TEST(LoadSettings_ReadsAndFreesStringSettings) {
     std::lock_guard lock(g_settings.pictureMutex);
     CHECK_EQ(g_settings.picture, L"");
 }
+
+
+// SHELL STRING READERS TEST
+// Checks that ItemName, ItemString and KnownFolderPath read what the shell
+// has, and "" for a name, property or folder it has none of.
+TEST(ShellStrings_ReadOrGiveEmpty) {
+    std::wstring dir = g_test.temp + L"\\shell-strings";
+    MakeFile(dir, L"plain.txt");
+    std::wstring path = dir + L"\\plain.txt";
+    winrt::com_ptr<IShellItem2> item;
+    CHECK(SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr,
+                                                IID_PPV_ARGS(item.put()))));
+    CHECK_EQ(ItemName(item.get(), SIGDN_FILESYSPATH), path);
+    CHECK_EQ(ItemName(item.get(), SIGDN_PARENTRELATIVEPARSING), L"plain.txt");
+    CHECK_EQ(ItemString(item.get(), kPkeyLinkTarget), L"");
+    CHECK_EQ(ItemString(nullptr, kPkeyLinkTarget), L"");
+
+    wchar_t windows[MAX_PATH];
+    GetWindowsDirectoryW(windows, MAX_PATH);
+    CHECK_EQ(Lower(KnownFolderPath(FOLDERID_Windows)), Lower(windows));
+    CHECK_EQ(KnownFolderPath(GUID{}), L"");
+
+    item = nullptr;
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+}
