@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.16.1
+// @version         0.16.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -12525,7 +12525,8 @@ constexpr double kDescriptionGap = 2;
 // DESCRIPTION BODY MAKER
 // Makes a feed face's text with a description, in ContentStack's margins:
 // `headline`, its lines already capped, over `description` in captionSubtle,
-// trimmed with an ellipsis to the whole lines left under it.
+// or with no headline (nullptr) the description alone in body text, trimmed
+// with an ellipsis to the whole lines left.
 xc::Grid DescriptionBody(xc::TextBlock const& headline,
                          std::wstring const& description,
                          bool roomForBranding) {
@@ -12537,16 +12538,20 @@ xc::Grid DescriptionBody(xc::TextBlock const& headline,
     rest.Height(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
     body.RowDefinitions().Append(top);
     body.RowDefinitions().Append(rest);
-    body.Children().Append(headline);
     xc::TextBlock text;
     text.Text(description);
-    StyleText(text, L"captionSubtle");
     text.TextWrapping(TextWrapping::WrapWholeWords);
     text.TextTrimming(TextTrimming::CharacterEllipsis);
-    // A fixed line height, so the lines that fit can be counted.
-    text.LineStackingStrategy(LineStackingStrategy::BlockLineHeight);
-    text.LineHeight(kDescriptionLine);
-    text.Margin(ThicknessHelper::FromLengths(0, kDescriptionGap, 0, 0));
+    if (headline) {
+        body.Children().Append(headline);
+        StyleText(text, L"captionSubtle");
+        // Evenly spaced whatever the glyphs, as a caption under a headline.
+        text.LineStackingStrategy(LineStackingStrategy::BlockLineHeight);
+        text.LineHeight(kDescriptionLine);
+        text.Margin(ThicknessHelper::FromLengths(0, kDescriptionGap, 0, 0));
+    } else {
+        StyleText(text, L"body");
+    }
     text.VerticalAlignment(VerticalAlignment::Top);
     // Bounded by the star row, so its trimming ends it on a whole line.
     xc::Grid::SetRow(text, 1);
@@ -13053,6 +13058,11 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         int room = tile.size == 3 ? kHeadlineLinesMax : 3;
         for (auto const& item : it->second.items) {
             if (!FeedItemFresh(item, maxAge)) continue;
+            // A post with no title, as Mastodon's are, shows its text alone.
+            bool untitled = item.title.empty();
+            if (untitled && item.description.empty() && item.image.empty()) {
+                continue;
+            }
             bool picture = look.picture || small;
             auto face = FaceFrame(picture ? item.image : std::wstring(), 45,
                                   chrome, true, true);
@@ -13061,7 +13071,13 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
             StyleText(t, tile.size == 3 ? L"largeHeading" : L"base");
             t.TextWrapping(TextWrapping::WrapWholeWords);
             t.TextTrimming(TextTrimming::CharacterEllipsis);
-            if (!small && look.description && !item.description.empty()) {
+            if (untitled) {
+                if (!small && !item.description.empty()) {
+                    face.Children().Append(
+                        DescriptionBody(nullptr, item.description, branded));
+                }
+            } else if (!small && look.description &&
+                       !item.description.empty()) {
                 int cap = look.headlineLines;
                 t.MaxLines(cap > 0 ? std::min(cap, room) : room);
                 face.Children().Append(
