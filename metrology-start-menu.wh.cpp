@@ -22691,11 +22691,14 @@ constexpr wchar_t kStartBottomRightProp[] = L"MetrologyStart.BottomRight";
 constexpr LONG kCornerBias = 0x10000000;
 constexpr wchar_t kCoreWindowClass[] = L"Windows.UI.Core.CoreWindow";
 
-// SearchHost only: whether this DLL loaded there, Search's CoreWindow, the
-// rect Windows last asked for it, and the thread that attaches to it.
+// SearchHost only: whether this DLL loaded there, the window an AttachSearch
+// or DetachSearch call is for, and the thread that attaches to Search.
 bool g_searchSide = false;
 std::atomic<HWND> g_searchWnd{nullptr};
-std::optional<RECT> g_searchWindows;
+// Every window subclassed, each with the rect Windows last asked for it;
+// under g_searchMutex, as the search thread and the windows' threads use it.
+std::mutex g_searchMutex;
+std::map<HWND, std::optional<RECT>> g_searchWindows;
 HANDLE g_searchWake = nullptr;
 // How far below Search's visible panel its window reaches in DIPs: its
 // shadow's 12 plus a 12 DIP TaskbarMargin, measured on build 26300.
@@ -22877,8 +22880,17 @@ void FitSearch(HWND hwnd, WINDOWPOS* wp) {
     RECT asked{x, y, x + cx, y + cy};
     auto target = SearchTarget(hwnd, {cx, cy});
     if (!target || EqualRect(&asked, &*target)) return;
-    if (!g_searchWindows || !EqualRect(&asked, &*g_searchWindows)) {
-        g_searchWindows = asked;
+    bool changed = false;
+    {
+        std::lock_guard lock(g_searchMutex);
+        auto it = g_searchWindows.find(hwnd);
+        if (it != g_searchWindows.end() &&
+            (!it->second || !EqualRect(&asked, &*it->second))) {
+            it->second = asked;
+            changed = true;
+        }
+    }
+    if (changed) {
         Log(L"[search] Windows asked for %s, fitting to %s",
             FormatRect(asked).c_str(), FormatRect(target).c_str());
     }
@@ -22898,6 +22910,8 @@ void FitSearch(HWND hwnd, WINDOWPOS* wp) {
 // Fits Search to SearchTarget while it shows, in case Windows uncloaked it
 // without a move.
 void CALLBACK WatchSearch(HWND hwnd, UINT, UINT_PTR, DWORD) {
+    // Still ticking if the detach at unload never reached this window.
+    if (g_unloading) return;
     DWORD cloaked = 0;
     DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
     if (cloaked || !IsWindowVisible(hwnd)) return;
@@ -22922,20 +22936,25 @@ LRESULT CALLBACK SearchSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     } else if (msg == WM_NCDESTROY) {
         KillTimer(hwnd, kSearchTimer);
         RemoveWindowSubclass(hwnd, SearchSubclassProc, 0);
-        g_searchWnd = nullptr;
+        std::lock_guard lock(g_searchMutex);
+        g_searchWindows.erase(hwnd);
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
 
 // SEARCH ATTACHER
-// Attaches to Search's window on its own thread: subclasses it and starts
+// Attaches to the window in g_searchWnd on its own thread: subclasses it,
+// records it in g_searchWindows only once that worked, and starts
 // WatchSearch.
 void AttachSearch() {
     HWND hwnd = g_searchWnd;
     if (!hwnd || !SetWindowSubclass(hwnd, SearchSubclassProc, 0, 0)) {
-        Log(L"[search] could not subclass %p", hwnd);
         return;
+    }
+    {
+        std::lock_guard lock(g_searchMutex);
+        g_searchWindows.try_emplace(hwnd);
     }
     SetTimer(hwnd, kSearchTimer, kSearchTimerMs, WatchSearch);
     RECT now{};
@@ -22946,14 +22965,22 @@ void AttachSearch() {
 
 
 // SEARCH DETACHER
-// Detaches from Search's window on its own thread, and puts it back where
-// Windows last asked for it.
+// Detaches from the window in g_searchWnd on its own thread, forgets it, and
+// puts it back where Windows last asked for it.
 void DetachSearch() {
     HWND hwnd = g_searchWnd;
     if (!hwnd) return;
     KillTimer(hwnd, kSearchTimer);
     RemoveWindowSubclass(hwnd, SearchSubclassProc, 0);
-    if (auto r = g_searchWindows) {
+    std::optional<RECT> asked;
+    {
+        std::lock_guard lock(g_searchMutex);
+        if (auto it = g_searchWindows.find(hwnd); it != g_searchWindows.end()) {
+            asked = it->second;
+            g_searchWindows.erase(it);
+        }
+    }
+    if (auto r = asked) {
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left,
                      r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
@@ -22961,27 +22988,94 @@ void DetachSearch() {
 }
 
 
-// SEARCH THREAD RUNNER
-// Runs SearchHost's one thread until the mod unloads: attaches to each new
-// Search window, checking every 2s, then detaches.
-void RunSearchThread() {
-    while (!g_unloading) {
-        HWND own = nullptr;
-        while ((own = FindWindowExW(nullptr, own, kCoreWindowClass, nullptr))) {
-            DWORD pid = 0;
-            GetWindowThreadProcessId(own, &pid);
-            if (pid == GetCurrentProcessId()) break;
+// OWN SEARCH WINDOW FINDER
+// Finds Search's CoreWindow in this process, SearchHost, counting its
+// CoreWindows into `count`: the one titled "Search", else the only one.
+HWND FindOwnSearchWindow(int& count) {
+    HWND only = nullptr, wnd = nullptr;
+    count = 0;
+    while ((wnd = FindWindowExW(nullptr, wnd, kCoreWindowClass, nullptr))) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(wnd, &pid);
+        if (pid != GetCurrentProcessId()) continue;
+        count++;
+        only = wnd;
+        wchar_t title[64];
+        // Read from the window itself, so a busy Search thread cannot stall it.
+        if (InternalGetWindowText(wnd, title, ARRAYSIZE(title)) > 0 &&
+            wcscmp(title, L"Search") == 0) {
+            return wnd;
         }
-        if (own && own != g_searchWnd) {
-            g_searchWnd = own;
-            g_searchWindows.reset();
-            RunFromWindowThread(own, AttachSearch);
+    }
+    // Windows translates the title, so a lone CoreWindow is taken as Search.
+    return count == 1 ? only : nullptr;
+}
+
+
+// SEARCH WINDOW CHECKER
+// Checks whether `hwnd` is in g_searchWindows, so subclassed.
+bool IsSearchAttached(HWND hwnd) {
+    std::lock_guard lock(g_searchMutex);
+    return g_searchWindows.contains(hwnd);
+}
+
+
+// SEARCH THREAD RUNNER
+// Runs SearchHost's one thread until the mod unloads: attaches to Search's
+// window (FindOwnSearchWindow) when it is new, checking every 2s, then
+// detaches from every window attached.
+void RunSearchThread() {
+    // The last window that would not subclass, and whether several
+    // CoreWindows with no Search among them were logged, each logged once.
+    HWND failed = nullptr;
+    bool ambiguous = false;
+    while (!g_unloading) {
+        int count = 0;
+        HWND search = FindOwnSearchWindow(count);
+        if (search && !IsSearchAttached(search)) {
+            g_searchWnd = search;
+            // Without g_searchMutex, which AttachSearch takes on that thread.
+            RunFromWindowThread(search, AttachSearch);
+            if (IsSearchAttached(search)) {
+                Log(L"[search] %p taken as Search, of %d CoreWindows here",
+                    search, count);
+            } else if (search != failed) {
+                failed = search;
+                Log(L"[search] could not subclass %p, trying again every 2s",
+                    search);
+            }
+        } else if (!search && count > 1 && !ambiguous) {
+            ambiguous = true;
+            Log(L"[search] %d CoreWindows and none titled Search, so attached "
+                L"to none", count);
         }
         WaitForSingleObject(g_searchWake, 2000);
     }
-    HWND wnd = g_searchWnd;
-    if (wnd && IsWindow(wnd)) {
-        RunFromWindowThread(wnd, DetachSearch);
+    std::vector<HWND> attached;
+    {
+        std::lock_guard lock(g_searchMutex);
+        for (auto const& [wnd, asked] : g_searchWindows) attached.push_back(wnd);
+    }
+    for (HWND wnd : attached) {
+        if (IsWindow(wnd)) {
+            g_searchWnd = wnd;
+            RunFromWindowThread(wnd, DetachSearch);
+        }
+    }
+    bool left;
+    {
+        std::lock_guard lock(g_searchMutex);
+        std::erase_if(g_searchWindows,
+                      [](auto const& e) { return !IsWindow(e.first); });
+        left = !g_searchWindows.empty();
+    }
+    // A subclass left behind would call into this DLL once it is unmapped.
+    if (left) {
+        HMODULE self;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(&RunSearchThread), &self);
+        Log(L"[search] a window stays subclassed, so the DLL stays loaded");
     }
 }
 
@@ -23232,8 +23326,9 @@ BOOL Wh_ModInit() {
     Log(L"init %s", WH_MOD_VERSION);
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
-    // SearchHost runs only the search side, and its DLL is not pinned, as
-    // DetachSearch leaves nothing there to call back into it.
+    // SearchHost runs only the search side, and its DLL is not pinned unless
+    // a detach fails (RunSearchThread), as DetachSearch leaves nothing there
+    // to call back into it.
     if (_wcsicmp(PathFindFileNameW(exe), L"SearchHost.exe") == 0) {
         g_searchSide = true;
         g_searchWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
