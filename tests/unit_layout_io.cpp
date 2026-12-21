@@ -183,8 +183,8 @@ TEST(LayoutFromJson_EveryTileKeyTypeChecked) {
     // Parses a layout of one tile whose keys after its id are `keys`.
     auto parse = [](std::string const& keys) {
         int cells = 0;
-        LayoutFromJson("{\"groups\":[{\"tiles\":[{\"id\":\"a\"," + keys + "}]}]}",
-                       cells);
+        LayoutFromJson(
+            "{\"groups\":[{\"tiles\":[{\"id\":\"a\"," + keys + "}]}]}", cells);
     };
     for (char const* keys : {
              "\"size\":\"1\"", "\"live\":1", "\"col\":\"1\"", "\"label\":1",
@@ -215,7 +215,9 @@ TEST(LayoutFromJson_EveryTileKeyTypeChecked) {
             threw = true;
         }
         g_test.checks++;
-        if (!threw) Fail(__FILE__, __LINE__, std::string("no throw on ") + keys);
+        if (!threw) {
+            Fail(__FILE__, __LINE__, std::string("no throw on ") + keys);
+        }
     }
     for (char const* keys : {
              "\"feeds\":[{\"url\":\"\",\"on\":1,\"showPicture\":1}]",
