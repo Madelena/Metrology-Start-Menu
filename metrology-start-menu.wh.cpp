@@ -14238,9 +14238,12 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
 constexpr size_t kSitePageCap = 2 << 20;
 // The most icon links one read downloads before it settles for the globe.
 constexpr size_t kSiteIconTries = 8;
-// How long a read waits before it goes again, after its page gave no answer
-// or while it is still under way.
+// How long a read waits before it goes again, after its page or an icon gave
+// no answer or while it is still under way.
 constexpr ULONGLONG kSiteRetryMs = 10 * 60000;
+// The most reads one URL gets for its icon alone, after a read that named
+// the site but whose icon links gave no answer.
+constexpr int kSiteIconRetries = 3;
 
 // An icon link in a page's head or manifest, with the side its `sizes`
 // names, 0 for none.
@@ -14261,18 +14264,22 @@ struct SiteHead {
 };
 
 // A finished website read (ReadWebsite): its name, its icon as a file URI
-// and its feed, or `retry` when the page gave no answer.
+// and its feed, or `retry` when the page gave no answer, and `iconRetry`
+// when no icon saved and an icon link gave none.
 struct SiteFound {
     std::wstring name;
     std::wstring icon;
     std::wstring feed;
     bool retry = false;
+    bool iconRetry = false;
 };
 
-// Website reads done and waiting for ApplyWebsites, and when each URL may be
-// read again; UI thread only.
+// Website reads done and waiting for ApplyWebsites, when each URL may be
+// read again, and the reads each URL still has for its icon alone
+// (kSiteIconRetries); UI thread only.
 std::map<std::wstring, SiteFound> g_sitesFound;
 std::map<std::wstring, ULONGLONG> g_sitesRetry;
+std::map<std::wstring, int> g_sitesIconLeft;
 
 
 // SITE HOST EXTRACTOR
@@ -14688,8 +14695,9 @@ std::wstring SaveSiteIcon(std::string const& bytes) {
 
 // WEBSITE APPLIER
 // Applies the reads in g_sitesFound to every website tile of their URL not
-// read yet, adding the feed its page links, and saves them; waits while a
-// dialog shows, since Customize tile's Cancel would undo them.
+// read yet, adding the feed its page links, and an icon found since to one
+// read without it, and saves them; waits while a dialog shows, since
+// Customize tile's Cancel would undo them.
 void ApplyWebsites() {
     if (g_sitesFound.empty() || g_dialogSpec) {
         return;
@@ -14698,8 +14706,16 @@ void ApplyWebsites() {
     for (auto& g : g_layout.groups) {
         for (auto& t : g.tiles) {
             auto it = g_sitesFound.find(SiteUrl(t.id));
-            if (it == g_sitesFound.end() || !t.siteName.empty()) continue;
+            if (it == g_sitesFound.end()) continue;
             SiteFound const& site = it->second;
+            if (!t.siteName.empty()) {
+                // A read again for the icon alone leaves the name and feeds.
+                if (t.siteIcon.empty() && !site.icon.empty()) {
+                    t.siteIcon = site.icon;
+                    changed = true;
+                }
+                continue;
+            }
             t.siteName = site.name;
             t.siteIcon = site.icon;
             bool has = std::any_of(t.feeds.begin(), t.feeds.end(),
@@ -14722,7 +14738,8 @@ void ApplyWebsites() {
 // thread, trying apple-touch-icons, then the manifest's, rel=icon and
 // /favicon.ico until one saves (SaveSiteIcon), then hands them to
 // ApplyWebsites, or, when the page gave no answer, lets RequestWebsites try
-// again after kSiteRetryMs.
+// again after kSiteRetryMs, as it does up to kSiteIconRetries times for the
+// icon alone when an icon link gave none.
 void ReadWebsite(std::wstring const& url) {
     auto found = std::make_shared<SiteFound>();
     RunInBackground(
@@ -14763,6 +14780,9 @@ void ReadWebsite(std::wstring const& url) {
                     std::string bytes = HttpGet(link.url, &got);
                     if (got >= 200 && got < 300) {
                         found->icon = SaveSiteIcon(bytes);
+                    } else if (got == 0 || got == 408 || got == 429 ||
+                               got >= 500) {
+                        found->iconRetry = true;
                     }
                 }
             };
@@ -14784,6 +14804,14 @@ void ReadWebsite(std::wstring const& url) {
                 return;
             }
             g_sitesRetry.erase(url);
+            if (found->icon.empty() && found->iconRetry) {
+                // Counted from the first such read, so a site whose icon
+                // never answers is not read forever.
+                g_sitesIconLeft.try_emplace(url, kSiteIconRetries);
+                g_sitesRetry[url] = GetTickCount64() + kSiteRetryMs;
+            } else {
+                g_sitesIconLeft.erase(url);
+            }
             g_sitesFound[url] = *found;
             ApplyWebsites();
         });
@@ -14791,21 +14819,28 @@ void ReadWebsite(std::wstring const& url) {
 
 
 // WEBSITE REQUESTER
-// Requests a read (ReadWebsite) of each website tile's page not read yet,
-// one at a time per URL, after applying the reads already done.
+// Requests a read (ReadWebsite) of each website tile's page not read yet, or
+// read without an icon that may yet answer (g_sitesIconLeft), one at a time
+// per URL, after applying the reads already done.
 void RequestWebsites() {
     ApplyWebsites();
     ULONGLONG now = GetTickCount64();
     for (auto const& g : g_layout.groups) {
         for (auto const& t : g.tiles) {
             std::wstring url = SiteUrl(t.id);
-            if (url.empty() || !t.siteName.empty() ||
+            auto left = g_sitesIconLeft.find(url);
+            bool iconOnly = !t.siteName.empty() && t.siteIcon.empty() &&
+                            left != g_sitesIconLeft.end() && left->second > 0;
+            if (url.empty() || (!t.siteName.empty() && !iconOnly) ||
                 g_sitesFound.contains(url)) {
                 continue;
             }
             if (auto it = g_sitesRetry.find(url);
                 it != g_sitesRetry.end() && now < it->second) {
                 continue;
+            }
+            if (iconOnly) {
+                left->second--;
             }
             // Also holds off a second read of it while this one runs.
             g_sitesRetry[url] = now + kSiteRetryMs;
