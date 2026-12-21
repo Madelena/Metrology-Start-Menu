@@ -6871,10 +6871,49 @@ int64_t SteamNewsMaxAge() {
 }
 
 
+// FEED PARSER
+// Parses RSS or Atom document `body` into `feed`'s title and newest 5 items,
+// each with its description (FeedDescription); throws winrt::hresult_error,
+// leaving what it had read, when `body` is not XML.
+void ParseFeed(std::string const& body, Feed& feed) {
+    wx::XmlDocument doc;
+    wx::XmlLoadSettings settings;
+    settings.ProhibitDtd(false);
+    settings.ResolveExternals(false);
+    doc.LoadXml(winrt::to_hstring(body), settings);
+    auto root = doc.DocumentElement();
+    bool atom = std::wstring(root.NodeName()).ends_with(L"feed");
+    wx::IXmlNode channel = atom ? root : nullptr;
+    if (!atom) {
+        for (auto const& c : root.ChildNodes()) {
+            if (std::wstring(c.NodeName()) == L"channel") channel = c;
+        }
+    }
+    if (!channel) channel = root;
+    feed.title = ChildValue(channel, L"title");
+    for (auto const& c : channel.ChildNodes()) {
+        auto name = std::wstring(c.NodeName());
+        if (name != L"item" && name != L"entry") continue;
+        FeedItem item;
+        item.title = ChildValue(c, L"title");
+        item.link = atom ? ChildValue(c, L"link", L"href")
+                         : ChildValue(c, L"link");
+        item.image = ChildValue(c, L"thumbnail", L"url");
+        if (item.image.empty()) item.image = ChildValue(c, L"content", L"url");
+        if (item.image.empty()) item.image = ChildValue(c, L"enclosure", L"url");
+        std::wstring date = atom ? ChildValue(c, L"published") : ChildValue(c, L"pubDate");
+        if (date.empty()) date = ChildValue(c, atom ? L"updated" : L"date");
+        item.published = FeedDate(date);
+        item.description = FeedDescription(c, atom);
+        feed.items.push_back(std::move(item));
+        if (feed.items.size() >= 5) break;
+    }
+}
+
+
 // FEED FETCHER
-// Fetches and parses an RSS or Atom feed into its title and newest 5 items,
-// each with its description (FeedDescription); the returned feed has no
-// items and no `parsed` time when either step fails.
+// Fetches a feed and parses it (ParseFeed) into its title and newest 5
+// items; the returned feed has no `parsed` time when either step fails.
 Feed FetchFeed(std::wstring const& url) {
     Feed feed;
     feed.fetched = GetTickCount64();
@@ -6884,38 +6923,7 @@ Feed FetchFeed(std::wstring const& url) {
         return feed;
     }
     try {
-        wx::XmlDocument doc;
-        wx::XmlLoadSettings settings;
-        settings.ProhibitDtd(false);
-        settings.ResolveExternals(false);
-        doc.LoadXml(winrt::to_hstring(body), settings);
-        auto root = doc.DocumentElement();
-        bool atom = std::wstring(root.NodeName()).ends_with(L"feed");
-        wx::IXmlNode channel = atom ? root : nullptr;
-        if (!atom) {
-            for (auto const& c : root.ChildNodes()) {
-                if (std::wstring(c.NodeName()) == L"channel") channel = c;
-            }
-        }
-        if (!channel) channel = root;
-        feed.title = ChildValue(channel, L"title");
-        for (auto const& c : channel.ChildNodes()) {
-            auto name = std::wstring(c.NodeName());
-            if (name != L"item" && name != L"entry") continue;
-            FeedItem item;
-            item.title = ChildValue(c, L"title");
-            item.link = atom ? ChildValue(c, L"link", L"href")
-                             : ChildValue(c, L"link");
-            item.image = ChildValue(c, L"thumbnail", L"url");
-            if (item.image.empty()) item.image = ChildValue(c, L"content", L"url");
-            if (item.image.empty()) item.image = ChildValue(c, L"enclosure", L"url");
-            std::wstring date = atom ? ChildValue(c, L"published") : ChildValue(c, L"pubDate");
-            if (date.empty()) date = ChildValue(c, atom ? L"updated" : L"date");
-            item.published = FeedDate(date);
-            item.description = FeedDescription(c, atom);
-            feed.items.push_back(std::move(item));
-            if (feed.items.size() >= 5) break;
-        }
+        ParseFeed(body, feed);
         feed.parsed = feed.fetched;
         Log(L"[rss] %s: %zu items", url.c_str(), feed.items.size());
     } catch (winrt::hresult_error const& e) {
