@@ -9237,9 +9237,26 @@ void ShowGlassIcon(xc::Image const& img, std::wstring const& key,
 }
 
 
+// The most pixels an image may declare and still be decoded as an icon
+// (IconSizeOk): past an 8K screenshot's 33 million, and 144MB as BGRA.
+constexpr uint64_t kIconMaxPixels = 36'000'000;
+// The frames of an .ico that DecodeIconBytes looks through for the largest;
+// real ones hold about ten, and the format allows 65535.
+constexpr uint32_t kIcoMaxFrames = 64;
+
+
+// ICON SIZE CHECKER
+// Checks that an image `w` by `h` pixels is one DecodeIconBytes may decode:
+// not empty and within kIconMaxPixels, which a few bytes can claim to pass.
+bool IconSizeOk(uint32_t w, uint32_t h) {
+    return w && h && (uint64_t)w * h <= kIconMaxPixels;
+}
+
+
 // ICON BYTES DECODER
 // Decodes image `bytes` into `icon` as premultiplied BGRA within `px`
-// square, from an .ico its largest frame, or returns false when it cannot;
+// square, from an .ico the largest of its first kIcoMaxFrames frames, or
+// returns false when it cannot or the image is too large (IconSizeOk);
 // blocks, so never call it on the UI thread.
 bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
     if (bytes.empty()) {
@@ -9258,13 +9275,15 @@ bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
     // An .ico holds a frame per size, often the smallest first.
     if (decoder.DecoderInformation().CodecId() ==
         wgi::BitmapDecoder::IcoDecoderId()) {
-        for (uint32_t i = 1; i < decoder.FrameCount(); i++) {
+        uint32_t frames = std::min(decoder.FrameCount(), kIcoMaxFrames);
+        for (uint32_t i = 1; i < frames; i++) {
             auto next = decoder.GetFrameAsync(i).get();
             if (next.PixelWidth() > frame.PixelWidth()) frame = next;
         }
     }
     uint32_t w = frame.PixelWidth(), h = frame.PixelHeight();
-    if (!w || !h) {
+    // Before any pixel is decoded, which is where a huge image costs.
+    if (!IconSizeOk(w, h)) {
         return false;
     }
     double scale = std::min(1.0, (double)px / std::max(w, h));

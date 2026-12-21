@@ -5,6 +5,102 @@
 // bounded over a session; included by run.cpp.
 
 
+// LITTLE ENDIAN APPENDER
+// Appends `value` to `out` as `bytes` little-endian bytes.
+static void PutLe(std::string& out, uint32_t value, int bytes) {
+    for (int i = 0; i < bytes; i++) out += (char)(value >> (8 * i));
+}
+
+
+// BITMAP HEADER APPENDER
+// Appends a 40-byte BITMAPINFOHEADER to `out` for an image `w` by `h` at
+// `bpp` bits, compressed as `compression` says, with `colors` palette entries.
+static void PutBitmapHeader(std::string& out, uint32_t w, uint32_t h, int bpp,
+                            uint32_t compression, uint32_t colors) {
+    PutLe(out, 40, 4);
+    PutLe(out, w, 4);
+    PutLe(out, h, 4);
+    PutLe(out, 1, 2);
+    PutLe(out, bpp, 2);
+    PutLe(out, compression, 4);
+    for (int i = 0; i < 3; i++) PutLe(out, 0, 4);
+    PutLe(out, colors, 4);
+    PutLe(out, 0, 4);
+}
+
+
+// RLE BITMAP MAKER
+// Makes a one-color 8-bit run-length .bmp `w` by `h`, whose bytes grow with
+// its rows alone, so a huge picture stays a small file.
+static std::string MakeRleBmp(uint32_t w, uint32_t h) {
+    std::string data;
+    for (uint32_t row = 0; row < h; row++) {
+        for (uint32_t left = w; left > 0;) {
+            uint32_t run = std::min(left, 255u);
+            data += (char)run;
+            data += '\1';
+            left -= run;
+        }
+        // End of line, and after the last row end of bitmap.
+        data += '\0';
+        data += row + 1 == h ? '\1' : '\0';
+    }
+    std::string bmp = "BM";
+    uint32_t offset = 14 + 40 + 2 * 4;
+    PutLe(bmp, offset + (uint32_t)data.size(), 4);
+    PutLe(bmp, 0, 4);
+    PutLe(bmp, offset, 4);
+    // 1 is BI_RLE8.
+    PutBitmapHeader(bmp, w, h, 8, 1, 2);
+    PutLe(bmp, 0x00000000, 4);
+    PutLe(bmp, 0x00FFFFFF, 4);
+    return bmp + data;
+}
+
+
+// ICO MAKER
+// Makes an .ico with one opaque 32-bit frame per entry of `sides`, each that
+// many pixels square.
+static std::string MakeIco(std::vector<uint32_t> const& sides) {
+    std::string dir, images;
+    PutLe(dir, 0, 2);
+    PutLe(dir, 1, 2);
+    PutLe(dir, (uint32_t)sides.size(), 2);
+    uint32_t offset = 6 + 16 * (uint32_t)sides.size();
+    for (uint32_t side : sides) {
+        std::string image;
+        // An icon's height counts its color rows and its mask rows.
+        PutBitmapHeader(image, side, side * 2, 32, 0, 0);
+        image.append((size_t)side * side * 4, '\xFF');
+        // The mask, a bit per pixel in rows padded to 4 bytes.
+        image.append((size_t)side * ((side + 31) / 32 * 4), '\0');
+        PutLe(dir, side, 1);
+        PutLe(dir, side, 1);
+        PutLe(dir, 0, 2);
+        PutLe(dir, 1, 2);
+        PutLe(dir, 32, 2);
+        PutLe(dir, (uint32_t)image.size(), 4);
+        PutLe(dir, offset, 4);
+        offset += (uint32_t)image.size();
+        images += image;
+    }
+    return dir + images;
+}
+
+
+// ICON DECODE RUNNER
+// Runs DecodeIconBytes on `bytes` at 256px, giving the decoded width, or 0
+// when it refuses or throws, as its callers catch.
+static int DecodedWidth(std::string const& bytes) {
+    AppEntry icon;
+    try {
+        return DecodeIconBytes(bytes, 256, icon) ? icon.w : 0;
+    } catch (...) {
+        return 0;
+    }
+}
+
+
 // FILE PRESENCE CHECKER
 // Checks whether a file or folder is at `path`.
 static bool Exists(std::wstring const& path) {
@@ -110,4 +206,47 @@ TEST(FaceDecodeWidth_CoversTheFace) {
     CHECK_EQ(FaceDecodeWidth(2, true), 250);
     CHECK_EQ(FaceDecodeWidth(3, true), 510);
     g_grid = grid;
+}
+
+
+// ICON SIZE TEST
+// Checks that IconSizeOk takes real pictures up to an 8K screenshot and
+// refuses empty and absurd ones, without overflowing on the largest.
+TEST(IconSizeOk_RefusesEmptyAndHuge) {
+    CHECK(IconSizeOk(1, 1));
+    CHECK(IconSizeOk(256, 256));
+    CHECK(IconSizeOk(7680, 4320));
+    CHECK(IconSizeOk(6000, 6000));
+    CHECK(!IconSizeOk(0, 16));
+    CHECK(!IconSizeOk(16, 0));
+    CHECK(!IconSizeOk(6001, 6000));
+    CHECK(!IconSizeOk(30000, 30000));
+    CHECK(!IconSizeOk(0xFFFFFFFF, 0xFFFFFFFF));
+}
+
+
+// ICON DECODE CAP TEST
+// Checks that DecodeIconBytes decodes a small run-length .bmp and refuses
+// one of the same kind that declares more pixels than kIconMaxPixels.
+TEST(DecodeIconBytes_RefusesHugePictures) {
+    CHECK_EQ(DecodedWidth(MakeRleBmp(100, 100)), 100);
+    // 49 million pixels in under half a megabyte.
+    std::string huge = MakeRleBmp(7000, 7000);
+    CHECK(huge.size() < 512 * 1024);
+    CHECK_EQ(DecodedWidth(huge), 0);
+    CHECK_EQ(DecodedWidth(""), 0);
+}
+
+
+// ICO FRAME CAP TEST
+// Checks that DecodeIconBytes takes an .ico's largest frame, and still
+// decodes one with more frames than the kIcoMaxFrames it looks through.
+TEST(DecodeIconBytes_BoundsIcoFrames) {
+    CHECK_EQ(DecodedWidth(MakeIco({16, 48, 32})), 48);
+    std::vector<uint32_t> sides(kIcoMaxFrames + 6, 16);
+    sides[5] = 24;
+    sides[kIcoMaxFrames + 4] = 48;
+    // Windows' decoder orders the frames itself, so either may be in reach.
+    int width = DecodedWidth(MakeIco(sides));
+    CHECK(width == 24 || width == 48);
 }
