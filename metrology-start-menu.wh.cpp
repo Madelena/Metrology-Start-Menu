@@ -446,6 +446,9 @@ struct Tile {
     int64_t missingSince = 0;
 };
 
+// The last Group::key handed out.
+uint64_t g_groupKeys = 0;
+
 struct Group {
     std::wstring name;
     int column = 0;
@@ -453,6 +456,9 @@ struct Group {
     // Tiles of apps that are missing, hidden and kept at their cells until
     // the app returns or a week passes (ReconcileMissingTiles).
     std::vector<Tile> missing;
+    // Names the group for this session only, unsaved, so a reloaded layout's
+    // groups are new ones (MenuGroupTiles).
+    uint64_t key = ++g_groupKeys;
 };
 
 // Values of the appearance choices, each indexing its ChoiceSpec's names.
@@ -728,6 +734,9 @@ UIElement g_rail{nullptr};
 xc::StackPanel g_railViews{nullptr};
 // The tile area's ScrollViewer, hidden behind full screen's All apps view.
 xc::ScrollViewer g_tileScroll{nullptr};
+// The Group::key of the group a tile area menu request came from, 0 outside
+// every group: set by BuildGroup, taken and cleared as the menu opens.
+uint64_t g_menuGroupKey = 0;
 // The rail button that shows or hides the mobile device panel
 // (UpdateCompanionButton).
 xc::Button g_companionButton{nullptr};
@@ -1103,6 +1112,17 @@ std::vector<Tile>& FirstGroupTiles() {
         if (column(*it) < column(*first)) first = it;
     }
     return first->tiles;
+}
+
+
+// MENU GROUP FINDER
+// Finds the group the tile area menu was opened in, by its Group::key, and
+// returns its tiles, or FirstGroupTiles' when the key is 0 or the group gone.
+std::vector<Tile>& MenuGroupTiles(uint64_t key) {
+    for (auto& g : g_layout.groups) {
+        if (key && g.key == key) return g.tiles;
+    }
+    return FirstGroupTiles();
 }
 
 
@@ -14507,19 +14527,20 @@ std::vector<std::pair<std::wstring, std::wstring>> UnpinnedSteamGames() {
 
 // STEAM PICKER SHOWER
 // Shows Pin a Steam game, a dialog listing the installed Steam games not
-// pinned yet, which pins the one picked to the end of the first group.
-void ShowSteamPicker() {
+// pinned yet, which pins the one picked to the end of group `key`
+// (MenuGroupTiles).
+void ShowSteamPicker(uint64_t key) {
     auto spec = std::make_shared<DialogSpec>();
     spec->title = L"Pin a Steam game";
     spec->placeholder = L"Search installed games";
     spec->action = L"Pin";
     spec->choices = UnpinnedSteamGames();
-    spec->submit = [](std::wstring const& id) {
+    spec->submit = [key](std::wstring const& id) {
         if (id.empty()) {
             return std::wstring(L"No installed game matches.");
         }
         Log(L"[steam] pinned %s", id.c_str());
-        AppendTile(FirstGroupTiles(), NewTile(id));
+        AppendTile(MenuGroupTiles(key), NewTile(id));
         Commit();
         return std::wstring();
     };
@@ -14820,9 +14841,14 @@ void ParkFocus() {
 // GROUP BUILDER
 // Builds a group: a drag grip, an editable name, its canvas of tiles, each at
 // its own cell, and the gap strip below; registers the canvas in
-// g_groupViews.
+// g_groupViews, and makes a right-click inside it add to it (BuildTileArea).
 UIElement BuildGroup(int gi) {
     Group const& group = g_layout.groups[gi];
+    // On the header and the canvas, not the panel, as the gap strip and the
+    // insert bar lie between groups; tiles handle their own requests.
+    auto markGroup = [key = group.key](auto&&, auto&&) {
+        g_menuGroupKey = key;
+    };
     xc::StackPanel panel;
     panel.Width(g_grid.groupWidth);
     auto insert = BuildInsertBar();
@@ -14872,6 +14898,29 @@ UIElement BuildGroup(int gi) {
             SaveLayout();
         }
     });
+    // The tile area menu replaces the box's text menu, shown here as the box
+    // may handle the request before it bubbles, even from Shift+F10.
+    name.ContextFlyout(nullptr);
+    auto nameMenu = [key = group.key](UIElement const& s,
+                                      xi::ContextRequestedEventArgs const& e) {
+        auto menu = g_tileScroll
+                        ? g_tileScroll.ContextFlyout().try_as<xc::MenuFlyout>()
+                        : nullptr;
+        if (!menu) return;
+        e.Handled(true);
+        g_menuGroupKey = key;
+        xc::Primitives::FlyoutShowOptions options;
+        wf::Point at;
+        if (e.TryGetPosition(s, at)) {
+            options.Position(wf::IReference<wf::Point>(at));
+        }
+        menu.ShowAt(s, options);
+    };
+    name.AddHandler(UIElement::ContextRequestedEvent(),
+                    winrt::box_value(wf::TypedEventHandler<
+                                     UIElement, xi::ContextRequestedEventArgs>(
+                        nameMenu)),
+                    true);
     header.Children().Append(name);
 
     xc::Grid grip;
@@ -14945,6 +14994,7 @@ UIElement BuildGroup(int gi) {
         e.Handled(true);
         DropAt(gi, -1, -1);
     });
+    header.ContextRequested(markGroup);
     panel.Children().Append(header);
 
     GroupView view;
@@ -14955,6 +15005,7 @@ UIElement BuildGroup(int gi) {
     view.target = CanvasRows(view) * g_grid.cell;
     canvas.Height(view.target);
     canvas.Background(Brush(0, 0, 0, 0));
+    canvas.ContextRequested(markGroup);
     AcceptDrag(canvas);
     canvas.DragOver([gi](wf::IInspectable const& s, DragEventArgs const& e) {
         TrackDragHover(e);
@@ -15407,7 +15458,7 @@ void RefitColumns() {
 // TILE AREA BUILDER
 // Builds the scrolling tile area, which tracks the pointer for Reveal and whose
 // right-click menu opens Customize Start and adds feed, gallery and Steam game
-// tiles.
+// tiles to the group right-clicked, else the first group (MenuGroupTiles).
 UIElement BuildTileArea() {
     xc::ScrollViewer scroll;
     // Before RenderTiles, whose FitStart shows or hides it (EndSlide).
@@ -15420,32 +15471,34 @@ UIElement BuildTileArea() {
     scroll.VerticalContentAlignment(VerticalAlignment::Stretch);
 
     // Refilled on opening, so Pin a Steam game shows only while a game is
-    // not pinned.
+    // not pinned, and each item keeps the group BuildGroup marked through
+    // its dialog.
     auto fillMenu = [](xc::MenuFlyout const& menu) {
+        uint64_t key = std::exchange(g_menuGroupKey, 0);
         menu.Items().Clear();
         menu.Items().Append(MenuItem(L"Customize...", [] {
             ShowCustomizeStart();
         }));
         menu.Items().Append(xc::MenuFlyoutSeparator());
-        menu.Items().Append(MenuItem(L"Add RSS feed tile...", [] {
+        menu.Items().Append(MenuItem(L"Add RSS feed tile...", [key] {
             ShowFeedDialog(L"Add RSS feed tile", L"", L"Add tile",
-                           [](std::wstring const& url) {
-                AppendTile(FirstGroupTiles(), {L"rss:" + url, 2, true});
+                           [key](std::wstring const& url) {
+                AppendTile(MenuGroupTiles(key), {L"rss:" + url, 2, true});
                 Commit();
             });
         }));
-        menu.Items().Append(MenuItem(L"Add gallery tile...", [] {
+        menu.Items().Append(MenuItem(L"Add gallery tile...", [key] {
             ShowPathDialog(L"Add gallery tile", L"", false, L"Add tile", false,
-                           [](std::wstring const& folder, bool sub) {
+                           [key](std::wstring const& folder, bool sub) {
                 Tile tile = NewTile(std::wstring(kGalleryPrefix) + folder, 2);
                 tile.gallerySubfolders = sub;
-                AppendTile(FirstGroupTiles(), tile);
+                AppendTile(MenuGroupTiles(key), tile);
                 Commit();
             });
         }));
         if (!UnpinnedSteamGames().empty()) {
-            menu.Items().Append(MenuItem(L"Pin a Steam game...", [] {
-                ShowSteamPicker();
+            menu.Items().Append(MenuItem(L"Pin a Steam game...", [key] {
+                ShowSteamPicker(key);
             }));
         }
     };
