@@ -101,6 +101,24 @@ static int DecodedWidth(std::string const& bytes) {
 }
 
 
+// OLD FILE MAKER
+// Makes a file named `name` in `dir`, made and written `ageMs` ago.
+static void MakeAgedFile(std::wstring const& dir, std::wstring const& name,
+                         ULONGLONG ageMs) {
+    std::wstring path = dir + L"\\" + name;
+    WriteBytes(path, "icon");
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    ULONGLONG ticks = (((ULONGLONG)now.dwHighDateTime << 32) |
+                       now.dwLowDateTime) - ageMs * 10000;
+    FILETIME then{(DWORD)ticks, (DWORD)(ticks >> 32)};
+    HANDLE h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    SetFileTime(h, &then, nullptr, &then);
+    CloseHandle(h);
+}
+
+
 // FILE PRESENCE CHECKER
 // Checks whether a file or folder is at `path`.
 static bool Exists(std::wstring const& path) {
@@ -282,4 +300,52 @@ TEST(CapSiteName_CapsAndCleans) {
     // The cap falls on a space, which is not left trailing.
     std::wstring spaced = std::wstring(kSiteNameMax - 1, L'x') + L" tail";
     CHECK_EQ(CapSiteName(spaced), std::wstring(kSiteNameMax - 1, L'x'));
+}
+
+
+// SITE ICON NAME TEST
+// Checks that SiteIconName takes the file name from a file URI or a path,
+// lowercased, and gives "" for no icon.
+TEST(SiteIconName_TakesTheFileName) {
+    CHECK_EQ(SiteIconName(L"file:///C:/Users/a/AppData/Local/"
+                          L"MetrologyStartMenu/sites/0123ABCDEF.png"),
+             L"0123abcdef.png");
+    CHECK_EQ(SiteIconName(L"C:\\icons\\Mine.ICO"), L"mine.ico");
+    CHECK_EQ(SiteIconName(L"https://example.com/favicon.ico"), L"favicon.ico");
+    CHECK_EQ(SiteIconName(L"plain.png"), L"plain.png");
+    CHECK_EQ(SiteIconName(L""), L"");
+}
+
+
+// SITE FILE PRUNE TEST
+// Checks that PruneSiteFiles deletes only old files that `keep` lacks:
+// never a kept one, a fresh one or a folder, and nothing in a missing folder.
+TEST(PruneSiteFiles_DeletesOnlyOldUnusedFiles) {
+    std::wstring dir = g_test.temp + L"\\sites-prune";
+    std::set<std::wstring> keep{L"kept.png", L""};
+    CHECK_EQ(PruneSiteFiles(dir, keep, 600000), 0);
+
+    std::filesystem::create_directories(dir + L"\\folder");
+    constexpr ULONGLONG kHour = 3600000;
+    MakeAgedFile(dir, L"Kept.png", kHour);
+    MakeAgedFile(dir, L"orphan.png", kHour);
+    MakeAgedFile(dir, L"orphan.jpg", kHour);
+    MakeAgedFile(dir, L"fresh.png", 60000);
+    MakeAgedFile(dir + L"\\folder", L"inside.png", kHour);
+    CHECK_EQ(PruneSiteFiles(dir, keep, 600000), 2);
+    CHECK(Exists(dir + L"\\Kept.png"));
+    CHECK(!Exists(dir + L"\\orphan.png"));
+    CHECK(!Exists(dir + L"\\orphan.jpg"));
+    CHECK(Exists(dir + L"\\fresh.png"));
+    CHECK(Exists(dir + L"\\folder\\inside.png"));
+    CHECK_EQ(PruneSiteFiles(dir, keep, 600000), 0);
+
+    // A file locked by a reader is left, not waited for.
+    MakeAgedFile(dir, L"locked.png", kHour);
+    HANDLE reader = CreateFileW((dir + L"\\locked.png").c_str(), GENERIC_READ,
+                                FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0,
+                                nullptr);
+    CHECK_EQ(PruneSiteFiles(dir, keep, 600000), 0);
+    CHECK(Exists(dir + L"\\locked.png"));
+    CloseHandle(reader);
 }

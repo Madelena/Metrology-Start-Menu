@@ -887,6 +887,7 @@ void AddSteamGames(std::vector<AppEntry>& apps,
                    std::set<std::wstring> const* known, HDC dc);
 std::wstring Trim(std::wstring const& s);
 void ApplyPendingFiles();
+void PruneSiteIcons();
 void ApplyTheme();
 void ApplyAppearance();
 bool ChooseBackgroundPicture(std::wstring const& text);
@@ -9780,7 +9781,8 @@ xm::Brush TileFill() {
 // RENDER SCHEDULER
 // Schedules RenderTiles after the current event finishes, so a drop handler
 // never tears down the element that raised it, then prunes the glass custom
-// icons the render did not ask for (PruneGlassUris).
+// icons the render did not ask for (PruneGlassUris) and, now and then, the
+// site icon files no tile uses (PruneSiteIcons).
 void ScheduleRender() {
     if (g_dispatcher) {
         g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
@@ -9788,6 +9790,7 @@ void ScheduleRender() {
                 RenderTiles();
                 // Only after tiles were built, else nothing was asked for.
                 if (g_tileColumns) PruneGlassUris();
+                PruneSiteIcons();
             }
         });
     }
@@ -14705,11 +14708,126 @@ std::string IcoToPng(std::string const& bytes) {
 }
 
 
+// How old a site icon file no tile uses must be before PruneSiteFiles
+// deletes it, as a website read may have saved it for a tile not yet set.
+constexpr ULONGLONG kSiteIconMinAgeMs = 10 * 60 * 1000;
+// How long PruneSiteIcons waits between two prunes.
+constexpr ULONGLONG kSitePruneMs = 60 * 60 * 1000;
+// When PruneSiteIcons last pruned, 0 before the first; UI thread only.
+ULONGLONG g_sitesPrunedAt = 0;
+// Held while SaveSiteIcon makes or adopts a file and while PruneSiteFiles
+// deletes one, so an icon is never deleted just as a read adopts it.
+std::mutex g_siteIconMutex;
+
+
+// SITE ICON NAME EXTRACTOR
+// Extracts the lowercased file name from a site icon's file URI or path,
+// which PruneSiteFiles matches the sites folder's files against.
+std::wstring SiteIconName(std::wstring const& uri) {
+    size_t slash = uri.find_last_of(L"/\\");
+    return Lower(slash == std::wstring::npos ? uri : uri.substr(slash + 1));
+}
+
+
+// SITE FILE PRUNER
+// Prunes folder `dir` of the files whose names `keep` lacks (SiteIconName)
+// and that were made and written over `minAgeMs` ago, returning how many it
+// deleted; folders, links and a `dir` that is itself a link are left alone.
+int PruneSiteFiles(std::wstring const& dir, std::set<std::wstring> const& keep,
+                   ULONGLONG minAgeMs) {
+    DWORD attrs = GetFileAttributesW(dir.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return 0;
+    }
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    // Whether a file's times are both over minAgeMs before now.
+    auto old = [minAgeMs](FILETIME const& made, FILETIME const& written) {
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        auto ticks = [](FILETIME const& t) {
+            return ((ULONGLONG)t.dwHighDateTime << 32) | t.dwLowDateTime;
+        };
+        ULONGLONG newest = std::max(ticks(made), ticks(written));
+        return ticks(now) > newest &&
+               ticks(now) - newest > minAgeMs * 10000;
+    };
+    int deleted = 0;
+    do {
+        constexpr DWORD kSkip =
+            FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+        if (g_unloading) {
+            break;
+        }
+        if ((fd.dwFileAttributes & kSkip) ||
+            keep.contains(Lower(fd.cFileName)) ||
+            !old(fd.ftCreationTime, fd.ftLastWriteTime)) {
+            continue;
+        }
+        std::wstring path = dir + L"\\" + fd.cFileName;
+        std::lock_guard lock(g_siteIconMutex);
+        // Read again under the lock, as SaveSiteIcon may have adopted it.
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) &&
+            !(info.dwFileAttributes & kSkip) &&
+            old(info.ftCreationTime, info.ftLastWriteTime) &&
+            DeleteFileW(path.c_str())) {
+            deleted++;
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    return deleted;
+}
+
+
+// SITE ICON PRUNER
+// Prunes the sites folder, off the UI thread and at most once every
+// kSitePruneMs, of the icon files that no tile and no website read waiting
+// in g_sitesFound uses (PruneSiteFiles); waits while the layout is not
+// loaded or a dialog shows, whose Cancel can bring back a tile's old icon.
+void PruneSiteIcons() {
+    ULONGLONG now = GetTickCount64();
+    if (!g_layoutLoaded || g_dialogSpec || g_unloading ||
+        (g_sitesPrunedAt && now - g_sitesPrunedAt < kSitePruneMs)) {
+        return;
+    }
+    // Never 0, which means not pruned yet.
+    g_sitesPrunedAt = std::max<ULONGLONG>(now, 1);
+    auto keep = std::make_shared<std::set<std::wstring>>();
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            // A custom icon too, which the user may have picked from there.
+            keep->insert(SiteIconName(t.siteIcon));
+            keep->insert(SiteIconName(t.image));
+        }
+    }
+    for (auto const& [url, site] : g_sitesFound) {
+        keep->insert(SiteIconName(site.icon));
+    }
+    RunInBackground(
+        [keep] {
+            std::wstring layout = LayoutPath();
+            int deleted = PruneSiteFiles(
+                layout.substr(0, layout.rfind(L'\\')) + L"\\sites", *keep,
+                kSiteIconMinAgeMs);
+            if (deleted) {
+                Log(L"[site] %d unused icon files deleted", deleted);
+            }
+        },
+        [] {});
+}
+
+
 // SITE ICON SAVER
 // Saves a downloaded site icon in the sites folder beside layout.json under
 // a name hashed from its bytes, an .ico as a PNG of its largest frame
 // (IcoToPng), returning its file URI, or "" when it is no image a tile can
-// draw (DecodeIcon), such as an SVG or an error page.
+// draw (DecodeIcon), such as an SVG or an error page; PruneSiteIcons deletes
+// the file once no tile uses it.
 std::wstring SaveSiteIcon(std::string const& bytes) {
     auto is = [&](std::string_view magic, size_t at = 0) {
         return bytes.size() >= at + magic.size() &&
@@ -14744,19 +14862,36 @@ std::wstring SaveSiteIcon(std::string const& bytes) {
         name += L"0123456789abcdef"[hash & 15];
     }
     std::wstring path = dir + L"\\" + name + ext;
-    // CREATE_NEW leaves alone the same icon saved for another tile.
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                           0, nullptr);
-    bool created = h != INVALID_HANDLE_VALUE;
-    if (created) {
-        DWORD written = 0;
-        bool ok = WriteFile(h, data.data(), (DWORD)data.size(), &written,
-                            nullptr) &&
-                  written == data.size();
-        CloseHandle(h);
-        if (!ok) {
-            DeleteFileW(path.c_str());
-            return {};
+    bool created = false;
+    {
+        std::lock_guard lock(g_siteIconMutex);
+        // CREATE_NEW leaves alone the same icon saved for another tile.
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                               CREATE_NEW, 0, nullptr);
+        created = h != INVALID_HANDLE_VALUE;
+        if (created) {
+            DWORD written = 0;
+            bool ok = WriteFile(h, data.data(), (DWORD)data.size(), &written,
+                                nullptr) &&
+                      written == data.size();
+            CloseHandle(h);
+            if (!ok) {
+                DeleteFileW(path.c_str());
+                return {};
+            }
+        } else {
+            // Stamped now, so PruneSiteFiles leaves an old file no tile
+            // used alone until this read's tile has it.
+            h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE |
+                                FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                FILETIME now;
+                GetSystemTimeAsFileTime(&now);
+                SetFileTime(h, nullptr, nullptr, &now);
+                CloseHandle(h);
+            }
         }
     }
     std::wstring uri = FileUri(path);

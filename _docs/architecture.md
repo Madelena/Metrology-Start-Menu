@@ -501,6 +501,8 @@ another size until the new one arrives.
 
 A page with no answer is tried again after `kSiteRetryMs`, and a new Link
 in Customize tile clears `siteName`, so the page is read again.
+`PruneSiteIcons`, run from `ScheduleRender` at most hourly, deletes the
+icon files in `sites` that no tile uses any more.
 
 ### UI side: faces
 
