@@ -5462,6 +5462,10 @@ constexpr int64_t kIcsSlack = 14 * 3600;
 // Caps on one series' periods and instances, against runaway rules.
 constexpr int64_t kIcsMaxPeriods = 100000;
 constexpr int kIcsMaxInstances = 200000;
+// Caps on one calendar: the VEVENTs read, and the periods and instances all
+// its series and zone rules may take between them (IcsRecur's budget).
+constexpr size_t kIcsMaxEvents = 50000;
+constexpr int64_t kIcsBudget = 100000000;
 
 
 // FLOOR DIVIDER
@@ -5855,9 +5859,13 @@ IcsRule IcsParseRule(std::wstring const& v) {
 // RECURRENCE EXPANDER
 // Expands a rule from `start`, a wall time, calling `emit` with each
 // instance's wall time in order, `start` first, until `emit` returns false,
-// COUNT is reached, or a period starts after wall time `limit`.
+// COUNT is reached, a period starts after wall time `limit`, the mod unloads,
+// or `budget`, when given, runs out of the one each period and instance
+// takes; instances before wall time `skipTo` other than `start` may be left
+// out, so `emit` must be one that would only have answered true to them.
 void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
-              std::function<bool(int64_t)> const& emit) {
+              std::function<bool(int64_t)> const& emit,
+              int64_t skipTo = INT64_MIN, int64_t* budget = nullptr) {
     int64_t day0 = IcsFloorDiv(start, 86400), tod = start - day0 * 86400;
     int64_t y0;
     int m0, d0;
@@ -5924,7 +5932,28 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
         days.insert(days.end(), picked.begin(), picked.end());
     };
     int64_t weekStart = day0 - (IcsWeekday(day0) - r.wkst + 7) % 7;
-    for (int64_t k = 0; k < kIcsMaxPeriods; k++) {
+    int64_t k = 0;
+    bool plain = r.byDay.empty() && r.byMonth.empty() &&
+                 r.byMonthDay.empty() && r.bySetPos.empty();
+    // A DAILY or WEEKLY period does not depend on those before it, so the
+    // ones wholly before `skipTo` are jumped; under COUNT only a plain rule
+    // jumps, whose every period holds exactly one instance to count.
+    if ((r.freq == kIcsDaily || r.freq == kIcsWeekly) && skipTo > start &&
+        (!r.count || plain)) {
+        // Every earlier day's instance is before `skipTo`.
+        int64_t needDay = IcsFloorDiv(skipTo - tod, 86400);
+        int64_t span = r.freq == kIcsDaily ? needDay - day0
+                                           : needDay - 6 - weekStart;
+        int64_t width = (r.freq == kIcsDaily ? 1 : 7) * (int64_t)r.interval;
+        k = std::max<int64_t>(0, IcsFloorDiv(span, width));
+        if (r.count && k) {
+            // Periods 1 to k - 1 and `start` made k instances.
+            if (k >= r.count) return;
+            emitted = (int)k;
+        }
+    }
+    for (int64_t walked = 0; walked < kIcsMaxPeriods; walked++, k++) {
+        if (g_unloading) return;
         days.clear();
         int64_t step = k * r.interval, periodStart = 0;
         if (r.freq == kIcsDaily) {
@@ -5975,6 +6004,7 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
             }
         }
         if (periodStart * 86400 > limit) return;
+        if (budget && (*budget -= 1 + (int64_t)days.size()) < 0) return;
         std::sort(days.begin(), days.end());
         days.erase(std::unique(days.begin(), days.end()), days.end());
         if (!r.bySetPos.empty()) {
@@ -6001,6 +6031,7 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
 struct IcsZones {
     std::map<std::wstring, std::vector<IcsZonePart>> defined;
     std::map<std::wstring, void*> icu;  // nullptr: not a zone ICU knows
+    int64_t budget = kIcsBudget;        // the calendar's, for every IcsRecur
 
     ~IcsZones() {
         for (auto const& [id, cal] : icu) {
@@ -6039,8 +6070,8 @@ struct IcsZones {
 
     // ZONE PART ONSET FINDER
     // Finds the latest onset of a VTIMEZONE part at or before wall time
-    // `wall`, INT64_MIN for none.
-    static int64_t Onset(IcsZonePart const& p, int64_t wall) {
+    // `wall`, INT64_MIN for none, its rule's periods taken from `budget`.
+    static int64_t Onset(IcsZonePart const& p, int64_t wall, int64_t* budget) {
         int64_t last = INT64_MIN;
         if (!p.start.ok) return last;
         bool until = p.rule.until.ok;
@@ -6050,7 +6081,7 @@ struct IcsZones {
             if (w > wall || (until && w > untilAt)) return false;
             last = w;
             return true;
-        });
+        }, INT64_MIN, budget);
         for (auto const& rd : p.rdates) {
             int64_t w = rd.wall + (rd.utc ? p.from : 0);
             if (w <= wall) last = std::max(last, w);
@@ -6069,7 +6100,7 @@ struct IcsZones {
             int64_t best = INT64_MIN, first = INT64_MAX;
             int offset = 0, before = 0;
             for (auto const& p : it->second) {
-                int64_t onset = Onset(p, t.wall);
+                int64_t onset = Onset(p, t.wall, &budget);
                 if (onset != INT64_MIN && onset > best) {
                     best = onset;
                     offset = p.to;
@@ -6101,10 +6132,14 @@ struct IcsZones {
 // ICS EVENT EXPANDER
 // Expands ICS text into the occurrences that overlap Unix seconds [from, to),
 // soonest first, recurrences expanded and cancelled ones left out; `name`
-// takes the calendar's X-WR-CALNAME.
+// takes the calendar's X-WR-CALNAME, and `cut` whether events were left out
+// at kIcsMaxEvents or kIcsBudget.
 std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
-                                int64_t to, std::wstring* name = nullptr) {
+                                int64_t to, std::wstring* name = nullptr,
+                                bool* cut = nullptr) {
     std::vector<IcsEvent> events;
+    // Set from the first VEVENT past the cap on, whose lines are dropped.
+    bool over = false;
     IcsZones zones;
     std::vector<std::wstring> stack;
     std::wstring tzid;
@@ -6118,7 +6153,10 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
                                          stack.back() == L"DAYLIGHT");
         if (l.name == L"BEGIN") {
             stack.push_back(value);
-            if (value == L"VEVENT") events.emplace_back();
+            if (value == L"VEVENT") {
+                over = events.size() >= kIcsMaxEvents;
+                if (!over) events.emplace_back();
+            }
             if (value == L"VTIMEZONE") tzid.clear();
             if (value == L"STANDARD" || value == L"DAYLIGHT") part = {};
             continue;
@@ -6130,6 +6168,7 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
         }
         std::wstring const& top = stack.empty() ? L"" : stack.back();
         if (top == L"VEVENT") {
+            if (over) continue;
             IcsEvent& e = events.back();
             std::wstring const& n = l.name;
             if (n == L"UID") e.uid = l.value;
@@ -6178,7 +6217,17 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
                            allDay});
         }
     };
+    bool spent = false;
     for (auto const& e : events) {
+        // An event the budget ran out in may have wrong times, so it goes.
+        size_t mark = out.size();
+        // Tells whether to stop here, dropping this event's occurrences.
+        auto stop = [&] {
+            spent = zones.budget < 0;
+            if (spent || g_unloading) out.resize(mark);
+            return spent || g_unloading;
+        };
+        if (stop()) break;
         if (!e.start.ok || (e.cancelled && !e.recurrenceId.ok)) continue;
         bool single = e.recurrenceId.ok || (!e.rule.freq && e.rdates.empty());
         // A single event far outside the window is left out unconverted, as
@@ -6212,6 +6261,7 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
         };
         if (single) {
             if (!e.cancelled) occur(e.start.wall, zones.ToUnix(e.start));
+            if (stop()) break;
             continue;
         }
         // Tells whether an occurrence starting at wall time `wall`, in any
@@ -6243,6 +6293,9 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
             untilAt = zones.ToUnix(u) - (u.date ? 1 : 0);
         }
         int instances = 0;
+        // The callback answers true to every instance before this wall time
+        // unless the series has ended, when it answers false to the rest too.
+        int64_t skipTo = std::min(from - kIcsSlack - length, to);
         IcsRecur(e.rule, e.start.wall, to + kIcsSlack, [&](int64_t wall) {
             if (wall - kIcsSlack >= to) return false;
             if (until && wall - kIcsSlack > untilAt) return false;
@@ -6254,7 +6307,7 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
             if (until && start > untilAt) return false;
             if (!skipped.contains(start)) occur(wall, start);
             return true;
-        });
+        }, skipTo, &zones.budget);
         for (auto const& rd : e.rdates) {
             if (distant(rd.wall)) continue;
             IcsTime t = rd;
@@ -6262,7 +6315,9 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
             int64_t start = zones.ToUnix(t);
             if (!skipped.contains(start)) occur(rd.wall, start);
         }
+        if (stop()) break;
     }
+    if (cut) *cut = over || spent;
     std::sort(out.begin(), out.end(), [](CalEvent const& a, CalEvent const& b) {
         return std::tie(a.start, a.end, a.title) <
                std::tie(b.start, b.end, b.title);
@@ -7398,7 +7453,13 @@ Feed FetchCalendar(std::wstring const& url) {
         return feed;
     }
     int64_t now = UnixNow();
-    feed.events = IcsEvents(text, now - 86400, now + 8 * 86400, &feed.title);
+    bool cut = false;
+    feed.events =
+        IcsEvents(text, now - 86400, now + 8 * 86400, &feed.title, &cut);
+    if (cut) {
+        Log(L"[ics] %s: too many events or recurrences to expand, some are "
+            L"left out", host.c_str());
+    }
     feed.parsed = feed.fetched;
     Log(L"[ics] %s: %zu events near now", host.c_str(), feed.events.size());
     return feed;
