@@ -121,8 +121,8 @@ TEST(Golden_IcsEvents) {
 // golden.
 //
 // TODO: these goldens hold today's defects, to be rewritten with -Update by
-// the fixes: #67 drops the javascript: and mailto: links in feed-rss and
-// feed-atom, #72 the file: image in feed-rss, and #73 refuses feed-dtd.
+// the fixes: #72 drops the file: image in feed-rss, and #73 refuses
+// feed-dtd.
 TEST(Golden_ParseFeed) {
     for (auto name : kFeedFixtures) {
         Feed feed;

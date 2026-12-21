@@ -2824,6 +2824,29 @@ std::wstring FileUri(std::wstring const& path) {
 }
 
 
+// WEB URL CHECKER
+// Checks whether `text`, once trimmed, is an http:// or https:// URL with a
+// host and no control character, the only kind the mod fetches or opens.
+bool IsWebUrl(std::wstring const& text) {
+    std::wstring url = Trim(text);
+    std::wstring head = Lower(url.substr(0, 8));
+    size_t host = head.starts_with(L"https://")  ? 8
+                  : head.starts_with(L"http://") ? 7
+                                                 : 0;
+    if (!host) {
+        return false;
+    }
+    size_t end = std::min(url.find_first_of(L"/?#\\", host), url.size());
+    // Credentials, as in "user:pw@host", come before the host.
+    size_t at = url.rfind(L'@', end);
+    if (at != std::wstring::npos && at >= host) host = at + 1;
+    bool control = std::any_of(url.begin(), url.end(), [](wchar_t c) {
+        return c < 0x20 || c == 0x7F;
+    });
+    return host < end && url[host] != L':' && !control;
+}
+
+
 // IMAGE URI RESOLVER
 // Resolves app `aumid`'s image source to a URI UriImage can load: web URIs
 // pass through, while file, ms-appx, ms-appdata and relative sources (joined
@@ -6900,8 +6923,9 @@ int64_t SteamNewsMaxAge() {
 
 // FEED PARSER
 // Parses RSS or Atom document `body` into `feed`'s title and newest 5 items,
-// each with its description (FeedDescription); throws winrt::hresult_error,
-// leaving what it had read, when `body` is not XML.
+// each with its description (FeedDescription) and its link only when that is
+// a web URL (IsWebUrl); throws winrt::hresult_error, leaving what it had
+// read, when `body` is not XML.
 void ParseFeed(std::string const& body, Feed& feed) {
     wx::XmlDocument doc;
     wx::XmlLoadSettings settings;
@@ -6923,8 +6947,10 @@ void ParseFeed(std::string const& body, Feed& feed) {
         if (name != L"item" && name != L"entry") continue;
         FeedItem item;
         item.title = ChildValue(c, L"title");
-        item.link = atom ? ChildValue(c, L"link", L"href")
-                         : ChildValue(c, L"link");
+        item.link = Trim(atom ? ChildValue(c, L"link", L"href")
+                              : ChildValue(c, L"link"));
+        // The shell opens whatever a link names, so only a web page is kept.
+        if (!IsWebUrl(item.link)) item.link.clear();
         item.image = ChildValue(c, L"thumbnail", L"url");
         if (item.image.empty()) item.image = ChildValue(c, L"content", L"url");
         if (item.image.empty()) item.image = ChildValue(c, L"enclosure", L"url");
@@ -6940,10 +6966,16 @@ void ParseFeed(std::string const& body, Feed& feed) {
 
 // FEED FETCHER
 // Fetches a feed and parses it (ParseFeed) into its title and newest 5
-// items; the returned feed has no `parsed` time when either step fails.
+// items; the returned feed has no `parsed` time when either step fails, or
+// when `url` is not a web URL.
 Feed FetchFeed(std::wstring const& url) {
     Feed feed;
     feed.fetched = GetTickCount64();
+    // A layout saved by an older build, or edited by hand, may name any scheme.
+    if (!IsWebUrl(url)) {
+        Log(L"[rss] %s: not a web address", url.c_str());
+        return feed;
+    }
     std::string body = HttpGet(url);
     if (body.empty()) {
         Log(L"[rss] %s: no response", url.c_str());
@@ -14851,10 +14883,10 @@ std::wstring Trim(std::wstring const& s) {
 }
 
 
-// FEED URL NORMALIZER
-// Normalizes a typed feed address, taking https when it has no scheme;
-// empty for blank text.
-std::wstring FeedUrl(std::wstring const& text) {
+// TYPED ADDRESS COMPLETER
+// Completes a typed address: trimmed, with https:// before one that has no
+// "://"; empty for blank text.
+std::wstring CompleteAddress(std::wstring const& text) {
     std::wstring url = Trim(text);
     if (!url.empty() && url.find(L"://") == std::wstring::npos) {
         url = L"https://" + url;
@@ -14863,19 +14895,29 @@ std::wstring FeedUrl(std::wstring const& text) {
 }
 
 
+// FEED URL NORMALIZER
+// Normalizes a typed feed address, taking https when it has no scheme
+// (CompleteAddress); empty for blank text or anything but a web URL
+// (IsWebUrl).
+std::wstring FeedUrl(std::wstring const& text) {
+    std::wstring url = CompleteAddress(text);
+    return IsWebUrl(url) ? url : L"";
+}
+
+
 // CALENDAR URL NORMALIZER
 // Normalizes a typed calendar address to its feed key, "ics:" and an https
 // URL, taking webcal as https and https when it has no scheme; empty for
-// blank text or any other scheme.
+// blank text, any other scheme or no host.
 std::wstring CalendarUrl(std::wstring const& text) {
-    std::wstring url = FeedUrl(text);
+    std::wstring url = CompleteAddress(text);
     std::wstring scheme = Lower(url.substr(0, url.find(L"://") + 3));
     if (scheme == L"webcal://") {
         url = L"https://" + url.substr(9);
     } else if (scheme != L"https://") {
         return {};
     }
-    return L"ics:" + url;
+    return IsWebUrl(url) ? L"ics:" + url : L"";
 }
 
 
@@ -15187,7 +15229,8 @@ void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
             return std::wstring(
                 calendar ? L"Type the https:// or webcal:// address of an ICS "
                            L"calendar."
-                         : L"Type the address of an RSS or Atom feed.");
+                         : L"Type the http:// or https:// address of an RSS "
+                           L"or Atom feed.");
         }
         apply(changed);
         return std::wstring();
@@ -15429,6 +15472,13 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         }
         if (link.empty()) {
             link = own;
+        }
+        // The shell would run a file or any other scheme a hand-edited
+        // layout.json or a feed names, so only a web page is opened.
+        link = Trim(link);
+        if (!IsWebUrl(link)) {
+            Log(L"[tile] not opening %s, not a web address", link.c_str());
+            return;
         }
         if ((INT_PTR)ShellExecuteW(nullptr, L"open", link.c_str(), nullptr,
                                    nullptr, SW_SHOWNORMAL) > 32) {
@@ -19479,7 +19529,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                     std::wstring url = FeedUrl(text);
                     if (url.empty()) {
                         return std::wstring(
-                            L"Type the address of an RSS or Atom feed.");
+                            L"Type the http:// or https:// address of an "
+                            L"RSS or Atom feed.");
                     }
                     PreviewTileEdit(e, [&](Tile& t) { t.id = L"rss:" + url; });
                     return std::wstring();
@@ -19687,7 +19738,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                                     calendar ? L"Type the https:// or "
                                                L"webcal:// address of an ICS "
                                                L"calendar."
-                                             : L"Type the address of an RSS "
+                                             : L"Type the http:// or "
+                                               L"https:// address of an RSS "
                                                L"or Atom feed.");
                             }
                             mine([&](TileFeed& y) { y.url = url; });

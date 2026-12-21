@@ -14,13 +14,13 @@ published: 1733733000 (2024-12-09T08:30:00Z)
 description: Body from content:encoded on two lines
 ---
 title: Double-escaped description and a named zone
-link:   https://news.example.com/posts/3  
+link: https://news.example.com/posts/3
 image: https://news.example.com/img/3.jpg
 published: 1733659200 (2024-12-08T12:00:00Z)
 description: Escaped twice & still text
 ---
 title: A link and an image that are not web addresses
-link: javascript:alert(document.domain)
+link: 
 image: file://fileserver.example.com/share/x.png
 published: 0
 description: No date at all

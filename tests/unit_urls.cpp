@@ -17,21 +17,77 @@ static std::wstring MakeTestFile(std::wstring const& path) {
 }
 
 
+// WEB URL TEST
+// Checks that IsWebUrl takes http and https URLs with a host, in any case
+// and with outer whitespace, and nothing else.
+TEST(IsWebUrl_HttpAndHttpsWithHost) {
+    CHECK(IsWebUrl(L"https://example.com/feed"));
+    CHECK(IsWebUrl(L"http://example.com"));
+    CHECK(IsWebUrl(L"  HTTPS://Example.com/Feed \r\n"));
+    CHECK(IsWebUrl(L"hTtP://example.com:8080/x?q=1#f"));
+    CHECK(IsWebUrl(L"https://user:pw@example.com/"));
+    CHECK(IsWebUrl(L"https://[::1]:8080/"));
+    CHECK(IsWebUrl(L"https://example.com/a b"));
+    CHECK(!IsWebUrl(L""));
+    CHECK(!IsWebUrl(L"   "));
+    CHECK(!IsWebUrl(L"example.com/feed"));
+    CHECK(!IsWebUrl(L"/posts/2"));
+    CHECK(!IsWebUrl(L"https:example.com"));
+    CHECK(!IsWebUrl(L"https:/example.com"));
+    // No host: nothing, only credentials or only a port.
+    CHECK(!IsWebUrl(L"https://"));
+    CHECK(!IsWebUrl(L"http:///path"));
+    CHECK(!IsWebUrl(L"https://?q=1"));
+    CHECK(!IsWebUrl(L"https://user@"));
+    CHECK(!IsWebUrl(L"https://user@/path"));
+    CHECK(!IsWebUrl(L"https://:8080/"));
+    CHECK(!IsWebUrl(L"file:///C:/feed.xml"));
+    CHECK(!IsWebUrl(L"file://server/share/a.exe"));
+    CHECK(!IsWebUrl(L"ftp://example.com/feed"));
+    CHECK(!IsWebUrl(L"javascript:alert(1)"));
+    CHECK(!IsWebUrl(L"javascript://example.com/%0Aalert(1)"));
+    CHECK(!IsWebUrl(L"mailto:someone@example.com"));
+    CHECK(!IsWebUrl(L"ms-settings:display"));
+    CHECK(!IsWebUrl(L"C:\\Windows\\System32\\calc.exe"));
+    CHECK(!IsWebUrl(L"\\\\server\\share\\a.exe"));
+    CHECK(!IsWebUrl(L"xhttps://example.com"));
+    // A scheme elsewhere in the text does not count.
+    CHECK(!IsWebUrl(L"calc.exe https://example.com"));
+    CHECK(!IsWebUrl(L"https://example.com/a\nb"));
+    CHECK(!IsWebUrl(std::wstring(L"https://example.com/\0x", 22)));
+}
+
+
 // FEED URL TEST
-// Checks that FeedUrl trims, takes https when no scheme is typed, and keeps
-// any scheme that is.
+// Checks that FeedUrl trims, takes https when no scheme is typed, and gives
+// "" for a scheme other than http(s) or an address with no host.
 TEST(FeedUrl_TrimsAndAddsHttps) {
     CHECK_EQ(FeedUrl(L"  example.com/feed \r\n"), L"https://example.com/feed");
     CHECK_EQ(FeedUrl(L"http://example.com/feed"), L"http://example.com/feed");
     CHECK_EQ(FeedUrl(L"HTTPS://Example.com/Feed"), L"HTTPS://Example.com/Feed");
     CHECK_EQ(FeedUrl(L""), L"");
     CHECK_EQ(FeedUrl(L" \t "), L"");
-    // TODO: #67 makes FeedUrl return "" for a scheme other than http(s).
-    CHECK_EQ(FeedUrl(L"file:///C:/feed.xml"), L"file:///C:/feed.xml");
-    CHECK_EQ(FeedUrl(L"ftp://example.com/feed"), L"ftp://example.com/feed");
-    CHECK_EQ(FeedUrl(L"javascript://x%0Aalert(1)"), L"javascript://x%0Aalert(1)");
-    // Without "://" a scheme is taken for a host.
+    CHECK_EQ(FeedUrl(L"file:///C:/feed.xml"), L"");
+    CHECK_EQ(FeedUrl(L"ftp://example.com/feed"), L"");
+    CHECK_EQ(FeedUrl(L"javascript://x%0Aalert(1)"), L"");
+    CHECK_EQ(FeedUrl(L"https://"), L"");
+    // Without "://" a scheme is taken for a host, which is still a web URL.
     CHECK_EQ(FeedUrl(L"mailto:a@example.com"), L"https://mailto:a@example.com");
+    CHECK_EQ(FeedUrl(L"javascript:alert(1)"), L"https://javascript:alert(1)");
+}
+
+
+// FEED FETCH REFUSAL TEST
+// Checks that FetchFeed gives an unparsed, empty feed for an address that is
+// not a web URL, as an rss: tile saved by an older build may hold.
+TEST(FetchFeed_RefusesOtherSchemes) {
+    for (auto url : {L"file:///C:/Windows/win.ini", L"ftp://example.com/feed",
+                     L"\\\\server.invalid\\share\\feed.xml", L"C:\\feed.xml", L""}) {
+        Feed feed = FetchFeed(url);
+        CHECK(!feed.parsed);
+        CHECK(feed.items.empty());
+        CHECK(feed.title.empty());
+    }
 }
 
 
@@ -45,6 +101,8 @@ TEST(CalendarUrl_HttpsAndWebcalOnly) {
     CHECK_EQ(CalendarUrl(L"HTTPS://host/cal.ics"), L"ics:HTTPS://host/cal.ics");
     CHECK_EQ(CalendarUrl(L"http://host/cal.ics"), L"");
     CHECK_EQ(CalendarUrl(L"file:///C:/cal.ics"), L"");
+    CHECK_EQ(CalendarUrl(L"webcal://"), L"");
+    CHECK_EQ(CalendarUrl(L"https://"), L"");
     CHECK_EQ(CalendarUrl(L""), L"");
 }
 
