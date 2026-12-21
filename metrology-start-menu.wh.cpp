@@ -12200,34 +12200,16 @@ UIElement BuildAppRow(AppEntry const& app) {
 }
 
 
-// LETTER HEADER BUILDER
-// Builds a section letter that opens the jump grid when tapped.
-FrameworkElement BuildLetterHeader(wchar_t letter) {
+// LIST HEADER BUILDER
+// Builds an All apps header that opens the jump grid when tapped: a section
+// letter at `fontSize` 16, or the Recently added or Most used title at 12.
+FrameworkElement BuildListHeader(std::wstring const& text, double fontSize) {
     xc::Grid header;
     header.Height(40);
     header.Padding(ThicknessHelper::FromLengths(12, 0, 0, 0));
     xc::TextBlock t;
-    t.Text(std::wstring(1, letter));
-    t.FontSize(16);
-    t.VerticalAlignment(VerticalAlignment::Center);
-    header.Children().Append(t);
-    header.Background(Brush(0, 0, 0, 0));
-    header.Tapped([](auto&&, auto&&) { ShowJumpOverlay(true); });
-    return header;
-}
-
-
-// SECTION HEADER BUILDER
-// Builds the title above the Recently added or Most used section, placed as
-// a letter header but smaller than the rows below it, that opens the jump
-// grid when tapped.
-FrameworkElement BuildSectionHeader(wchar_t const* title) {
-    xc::Grid header;
-    header.Height(40);
-    header.Padding(ThicknessHelper::FromLengths(12, 0, 0, 0));
-    xc::TextBlock t;
-    t.Text(title);
-    t.FontSize(12);
+    t.Text(text);
+    t.FontSize(fontSize);
     t.VerticalAlignment(VerticalAlignment::Center);
     header.Children().Append(t);
     header.Background(Brush(0, 0, 0, 0));
@@ -12291,7 +12273,7 @@ void RenderAppList() {
     ForgetReveal(g_listReveal);
     int frame = AddRevealFrame(g_listReveal, g_appList);
     // Each row's top in the list, summed from the fixed heights BuildAppRow and
-    // BuildLetterHeader give, as the StackPanel adds no spacing.
+    // BuildListHeader give, as the StackPanel adds no spacing.
     float top = 0;
     int across = AppListColumns();
     g_appColumnsRendered = across;
@@ -12355,7 +12337,7 @@ void RenderAppList() {
                 continue;
             }
             if (!headed) {
-                auto header = BuildSectionHeader(title);
+                auto header = BuildListHeader(title, 12);
                 g_letterHeaders.emplace(key, header);
                 append(header);
                 headed = true;
@@ -12376,7 +12358,7 @@ void RenderAppList() {
         wchar_t letter = LetterOf(app.name);
         if (g_filter.empty() && letter != current) {
             current = letter;
-            auto header = BuildLetterHeader(letter);
+            auto header = BuildListHeader(std::wstring(1, letter), 16);
             g_letterHeaders.emplace(letter, header);
             append(header);
         }
