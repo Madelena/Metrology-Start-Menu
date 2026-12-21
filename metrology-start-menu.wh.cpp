@@ -681,7 +681,10 @@ std::vector<std::pair<std::wstring, std::wstring>> g_steamGames;
 std::vector<std::pair<UIElement, Visibility>> g_hidden;
 // Start's FrameRoot, strong so Remove can always detach g_root (see g_hidden).
 xc::Panel g_frameRoot{nullptr};
+// Written through SetStartDispatcher only; the UI thread reads it directly,
+// any other thread through StartDispatcher.
 wui::Core::CoreDispatcher g_dispatcher{nullptr};
+std::mutex g_dispatcherMutex;
 bool g_dark = true;
 // Tint drawn over the composition backdrop (BuildBackdrop); null when the
 // composition backdrop failed and the root fell back to XAML acrylic.
@@ -885,6 +888,25 @@ void ApplyPendingFiles();
 void ApplyTheme();
 void ApplyAppearance();
 bool ChooseBackgroundPicture(std::wstring const& text);
+
+
+// START DISPATCHER READER
+// Reads Start's dispatcher, null until the first injection and after an
+// unload, for a thread other than the UI thread.
+wui::Core::CoreDispatcher StartDispatcher() {
+    std::lock_guard lock(g_dispatcherMutex);
+    return g_dispatcher;
+}
+
+
+// START DISPATCHER SETTER
+// Sets Start's dispatcher to `dispatcher`, or forgets it with null; call on
+// the UI thread.
+void SetStartDispatcher(wui::Core::CoreDispatcher dispatcher) {
+    // Swapped, so the old one is released on return, outside the lock.
+    std::lock_guard lock(g_dispatcherMutex);
+    std::swap(g_dispatcher, dispatcher);
+}
 
 
 // FULL SCREEN CHECKER
@@ -2608,7 +2630,7 @@ void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
     } else if (!pin && task.verb && !g_unloading) {
         // The shell menu is built on the UI thread, as InvokeAppVerb's other
         // callers do.
-        if (auto d = g_dispatcher) {
+        if (auto d = StartDispatcher()) {
             d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [id = task.id] {
                 if (g_unloading) {
                     return;
@@ -10183,7 +10205,7 @@ void StartDrag(UIElement const& el, xi::PointerRoutedEventArgs const& e,
     try {
         auto op = el.StartDragAsync(e.GetCurrentPoint(nullptr));
         op.Completed([](auto&&, auto&&) {
-            if (auto d = g_dispatcher) {
+            if (auto d = StartDispatcher()) {
                 d.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
                            [] { FinishDrag(L"completed"); });
             }
@@ -11375,7 +11397,7 @@ void UninstallPackage(std::wstring const& id) {
             Log(L"[uninstall] %s: %s 0x%08X", id.c_str(),
                 ok ? L"removed" : L"failed",
                 (unsigned)static_cast<int32_t>(op.ErrorCode()));
-            if (auto d = g_dispatcher; d && !g_unloading) {
+            if (auto d = StartDispatcher(); d && !g_unloading) {
                 d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [id, ok] {
                     if (g_unloading || !g_injected) {
                         return;
@@ -19239,7 +19261,7 @@ std::wstring BackgroundPicture() {
 // With Light or Dark chosen, IsDarkMode ignores the mode, so only the accent,
 // which Metro tiles read when drawn, changes anything.
 void OnColorValuesChanged() {
-    if (auto d = g_dispatcher) {
+    if (auto d = StartDispatcher()) {
         d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
             if (!g_unloading && g_injected) {
                 // App rows are drag sources, so they are left alone; ApplyTheme
@@ -22038,7 +22060,7 @@ void Inject() {
         }
 
         building = true;
-        g_dispatcher = Window::Current().Dispatcher();
+        SetStartDispatcher(Window::Current().Dispatcher());
         // Left on the tree of a Start that rebuilt its UI.
         RestoreOverrides();
         ForgetCompanion();
@@ -22354,7 +22376,7 @@ void Remove() {
     // only once, and other threads still read the dispatcher.
     if (g_unloading) {
         g_icons.clear();
-        g_dispatcher = nullptr;
+        SetStartDispatcher(nullptr);
         g_injectFailures = 0;
     }
     g_injected = false;
