@@ -14357,6 +14357,38 @@ std::wstring SiteHost(std::wstring const& url) {
 }
 
 
+// The most characters of a site's name kept (CapSiteName): a Wide tile's
+// label shows about 30, and its tooltip the rest.
+constexpr size_t kSiteNameMax = 80;
+
+
+// SITE NAME CAPPER
+// Caps a site's name, as its page gives it, to kSiteNameMax characters on
+// one line: control characters and bidi marks dropped, since they could
+// reorder or hide a label's text, and each run of spaces made one.
+std::wstring CapSiteName(std::wstring const& name) {
+    std::wstring out;
+    for (wchar_t c : name) {
+        // Bidi marks, embeddings, overrides and isolates, and the BOM.
+        bool mark = c == 0x061C || c == 0x200E || c == 0x200F ||
+                    (c >= 0x202A && c <= 0x202E) ||
+                    (c >= 0x2066 && c <= 0x2069) || c == 0xFEFF;
+        bool space = iswspace(c) || c == 0xA0 || c == 0x2028 || c == 0x2029;
+        bool control = c < 0x20 || (c >= 0x7F && c <= 0x9F);
+        if (space) {
+            if (!out.empty() && out.back() != L' ') out += L' ';
+        } else if (!mark && !control) {
+            out += c;
+        }
+        if (out.size() >= kSiteNameMax) break;
+    }
+    // Never half of a surrogate pair, which would draw as a box.
+    if (!out.empty() && IS_HIGH_SURROGATE(out.back())) out.pop_back();
+    while (!out.empty() && out.back() == L' ') out.pop_back();
+    return out;
+}
+
+
 // WEB URL RESOLVER
 // Resolves link `href`, absolute or relative, against page URL `base`;
 // empty unless the result is http(s), which drops data: and javascript:.
@@ -14813,10 +14845,16 @@ void ReadWebsite(std::wstring const& url) {
             if (status >= 200 && status < 300) {
                 head = ReadSiteHead(DecodePage(body), page);
             }
-            found->name = !head.siteName.empty() ? head.siteName
-                          : !head.appName.empty() ? head.appName
-                          : !head.title.empty()   ? head.title
-                                                  : host;
+            // The first the page names that is not blank once capped.
+            found->name = host;
+            for (auto const* text :
+                 {&head.siteName, &head.appName, &head.title}) {
+                std::wstring name = CapSiteName(*text);
+                if (!name.empty()) {
+                    found->name = name;
+                    break;
+                }
+            }
             found->feed = head.feed;
             std::set<std::wstring> tried;
             // Tries links in turn until one saves or the tries run out.

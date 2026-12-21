@@ -250,3 +250,36 @@ TEST(DecodeIconBytes_BoundsIcoFrames) {
     int width = DecodedWidth(MakeIco(sides));
     CHECK(width == 24 || width == 48);
 }
+
+
+// SITE NAME CAP TEST
+// Checks that CapSiteName keeps an ordinary name, drops control characters
+// and bidi marks, joins lines and spaces, and cuts at kSiteNameMax without
+// splitting a surrogate pair.
+TEST(CapSiteName_CapsAndCleans) {
+    CHECK_EQ(CapSiteName(L"The Verge"), L"The Verge");
+    CHECK_EQ(CapSiteName(L""), L"");
+    CHECK_EQ(CapSiteName(L"  A \r\n\t B\x00A0\x2028 C  "), L"A B C");
+    CHECK_EQ(CapSiteName(std::wstring(L"a\0b\x0007" L"c\x007F\x0090" L"d", 8)),
+             L"abcd");
+    // A right-to-left override would show "gpj.exe" as "exe.jpg".
+    CHECK_EQ(CapSiteName(L"safe\x202E" L"gpj.exe\x202C\x200F\x2066\x2069"
+                         L"\x061C\xFEFF"),
+             L"safegpj.exe");
+    CHECK_EQ(CapSiteName(L"\x202E \x0001\x2069"), L"");
+    // Letters of any script and an emoji's joiner stay.
+    CHECK_EQ(CapSiteName(L"\x65E5\x672C \x05E9\x05DC\x05D5\x05DD "
+                         L"\xD83D\xDC69\x200D\xD83D\xDCBB"),
+             L"\x65E5\x672C \x05E9\x05DC\x05D5\x05DD "
+             L"\xD83D\xDC69\x200D\xD83D\xDCBB");
+
+    CHECK_EQ(CapSiteName(std::wstring(2000000, L'x')).size(), kSiteNameMax);
+    CHECK_EQ(CapSiteName(std::wstring(kSiteNameMax, L'x')).size(),
+             kSiteNameMax);
+    // The cap falls inside the pair, which goes whole.
+    std::wstring pair = std::wstring(kSiteNameMax - 1, L'x') + L"\xD83D\xDE00";
+    CHECK_EQ(CapSiteName(pair), std::wstring(kSiteNameMax - 1, L'x'));
+    // The cap falls on a space, which is not left trailing.
+    std::wstring spaced = std::wstring(kSiteNameMax - 1, L'x') + L" tail";
+    CHECK_EQ(CapSiteName(spaced), std::wstring(kSiteNameMax - 1, L'x'));
+}

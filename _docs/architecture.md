@@ -488,7 +488,8 @@ another size until the new one arrives.
 `RunInBackground` for each website tile not read yet:
 
 1. Get the page and read its head (`ReadSiteHead`): its names, title,
-   first feed, icon links and manifest.
+   first feed, icon links and manifest. The name kept is cut to a label's
+   length and cleaned of control characters (`CapSiteName`).
 2. Try icons until one saves, at most `kSiteIconTries`: apple-touch-icons,
    the manifest's (`ReadManifestIcons`), `rel="icon"` links, then
    `/favicon.ico`. `SaveSiteIcon` checks that it decodes, turns an ICO
