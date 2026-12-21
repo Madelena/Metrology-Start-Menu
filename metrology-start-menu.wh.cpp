@@ -9722,6 +9722,8 @@ bool g_dragActive = false;
 bool g_renderPending = false;
 // Set when the All apps list must render again once the drag ends.
 bool g_listPending = false;
+// Set when a redraw waits for a group name's edit to end (HoldRenderForName).
+bool g_nameRenderPending = false;
 // When the drag last showed it was alive: its start, its latest drag event
 // over the tile area (TrackDragHover), an edge scroll step, or a tick with
 // the mouse button still held; OnFlipTick times it out.
@@ -14024,6 +14026,11 @@ void OnFlipTick() {
     if (g_dragActive && now - g_dragStartTick > 15000) {
         FinishDrag(L"timed out");
     }
+    // Tried again here, as an edit can end with no LostFocus, such as by
+    // Start hiding; RenderTiles holds it again while the edit goes on.
+    if (g_nameRenderPending && !g_dragActive) {
+        RenderTiles();
+    }
     for (auto const& flip : g_flips) {
         if (now < flip->next || !flip->host.get()) {
             continue;
@@ -16030,6 +16037,68 @@ void ParkFocus() {
 }
 
 
+// The group name box that has keyboard focus and its group's key, and the
+// layout as RenderTiles last drew it (LayoutToJson); see HoldRenderForName.
+winrt::weak_ref<xc::TextBox> g_nameBox;
+uint64_t g_nameKey = 0;
+std::string g_layoutRendered;
+
+
+// GROUP NAME SETTER
+// Sets the name of the group with `key` and saves the layout when the name
+// changed; does nothing once that group is gone.
+void SetGroupName(uint64_t key, std::wstring const& name) {
+    for (auto& g : g_layout.groups) {
+        if (g.key != key || g.name == name) {
+            continue;
+        }
+        // The name box already shows it, so tiles drawn from the layout as it
+        // was are still current, and a later edit can hold redraws too.
+        bool drawn = g_layoutRendered == LayoutToJson(g_layout, g_grid.cells);
+        g.name = name;
+        if (drawn) {
+            g_layoutRendered = LayoutToJson(g_layout, g_grid.cells);
+        }
+        SaveLayout();
+    }
+}
+
+
+// NAME EDIT TESTER
+// Tests whether a group name is being edited: Start shows, and the box its
+// GotFocus recorded still has keyboard focus.
+bool EditingGroupName() {
+    auto box = g_nameBox.get();
+    if (!box || !IsStartShown()) {
+        return false;
+    }
+    auto focused = xi::FocusManager::GetFocusedElement();
+    return focused && focused.try_as<xc::TextBox>() == box;
+}
+
+
+// NAME EDIT RENDER HOLDER
+// Holds RenderTiles back, returning true, while a group name is being edited
+// and the layout is as last drawn, so live data cannot destroy the box under
+// the typing; the box's LostFocus or OnFlipTick redraws once the edit ends.
+bool HoldRenderForName() {
+    // Only a redraw that moves no tile is held, as tile handlers index the
+    // layout and the user's own changes must show at once.
+    if (EditingGroupName() &&
+        g_layoutRendered == LayoutToJson(g_layout, g_grid.cells)) {
+        g_nameRenderPending = true;
+        return true;
+    }
+    g_nameRenderPending = false;
+    // Kept before the redraw replaces the box, whose LostFocus comes after it.
+    if (auto box = g_nameBox.get()) {
+        g_nameBox = nullptr;
+        SetGroupName(g_nameKey, std::wstring(box.Text()));
+    }
+    return false;
+}
+
+
 // GROUP BUILDER
 // Builds a group: a drag grip, an editable name, its canvas of tiles, each at
 // its own cell, and the gap strip below; registers the canvas in
@@ -16082,12 +16151,21 @@ UIElement BuildGroup(int gi) {
             ParkFocus();
         }
     });
-    name.LostFocus([gi](wf::IInspectable const& s, auto&&) {
+    name.GotFocus([key = group.key](wf::IInspectable const& s, auto&&) {
+        g_nameBox = winrt::make_weak(s.as<xc::TextBox>());
+        g_nameKey = key;
+    });
+    // By key, as the group at its index may be another by the time a box
+    // that a redraw replaced loses focus.
+    name.LostFocus([key = group.key](wf::IInspectable const& s, auto&&) {
         auto box = s.as<xc::TextBox>();
         box.IsTabStop(false);
-        if (gi < (int)g_layout.groups.size()) {
-            g_layout.groups[gi].name = box.Text();
-            SaveLayout();
+        if (g_nameBox.get() == box) {
+            g_nameBox = nullptr;
+        }
+        SetGroupName(key, std::wstring(box.Text()));
+        if (g_nameRenderPending) {
+            RedrawTiles();
         }
     });
     // The tile area menu replaces the box's text menu, shown here as the box
@@ -16519,14 +16597,16 @@ int CountShownColumns() {
 // Renders every group into the group columns that fit (CountShownColumns),
 // then fits Start to them (FitStart), after syncing the tile grid to the
 // settings (SyncGrid), saving the layout when that reflowed it, and reading
-// the pages of website tiles not read yet (RequestWebsites).
+// the pages of website tiles not read yet (RequestWebsites); a redraw that
+// moves no tile waits while a group name is edited (HoldRenderForName).
 void RenderTiles() {
-    if (!g_tileColumns) {
+    if (!g_tileColumns || HoldRenderForName()) {
         return;
     }
     if (SyncGrid() && g_layoutLoaded) {
         SaveLayout();
     }
+    g_layoutRendered = LayoutToJson(g_layout, g_grid.cells);
     PadTileArea();
     g_tileColumns.Children().Clear();
     DetachTileCallbacks();
