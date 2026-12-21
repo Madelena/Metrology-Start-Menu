@@ -83,7 +83,7 @@ function Get-StartProcess([int] $seconds = 20) {
 
 # MODULE CHECKER
 # Checks that the DLL Windhawk's registry names for the mod is loaded in
-# Start, waiting up to 20s for the engine to inject it, and that the
+# Start, waiting up to 45s for the engine to inject it, and that the
 # registry's version is the source's @version.
 function Test-Module($meta) {
     $key = "HKLM:\SOFTWARE\Windhawk\Engine\Mods\$ModId"
@@ -91,23 +91,22 @@ function Test-Module($meta) {
     Write-Check 'registry version matches the source' ($reg.Version -eq $meta.version) `
         "registry $($reg.Version), source $($meta.version)"
 
-    $loaded = $null
-    for ($i = 0; $i -le 20 -and -not $loaded; $i++) {
+    # The Start that was running keeps the old build until Windhawk restarts
+    # it, some seconds after deploy.ps1 returns, so only the new name counts.
+    $names = @()
+    for ($i = 0; $i -le 45 -and $names -notcontains $reg.LibraryFileName; $i++) {
         if ($i) { Start-Sleep 1 }
         $start = Get-StartProcess 0
         if (-not $start) { continue }
         # Reading a process that is exiting throws; the next try sees its heir.
         try {
-            $loaded = $start.Modules | Where-Object { $_.ModuleName -like "$ModId*" } |
-                      Select-Object -First 1
-        } catch { $loaded = $null }
+            $names = @($start.Modules | Where-Object { $_.ModuleName -like "$ModId*" } |
+                       ForEach-Object { $_.ModuleName })
+        } catch { $names = @() }
     }
-    Write-Check 'mod module is loaded in StartMenuExperienceHost' ([bool] $loaded) `
-        $(if ($loaded) { $loaded.ModuleName } else { 'no metrology module' })
-    if ($loaded -and $reg.LibraryFileName) {
-        Write-Check 'loaded module is the installed build' `
-            ($loaded.ModuleName -eq $reg.LibraryFileName) "registry $($reg.LibraryFileName)"
-    }
+    Write-Check 'installed build is loaded in StartMenuExperienceHost' `
+        ($reg.LibraryFileName -and $names -contains $reg.LibraryFileName) `
+        "registry $($reg.LibraryFileName), loaded $($names -join ', ')"
 }
 
 
