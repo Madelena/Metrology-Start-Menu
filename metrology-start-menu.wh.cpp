@@ -12762,18 +12762,41 @@ std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
 }
 
 
+// The widest picture, as width over height, that a filled tile face draws
+// unstretched (FaceDecodeWidth): past 21:9, Steam's 460x215 and 16:9.
+constexpr double kFillAspect = 2.5;
+
+
+// FACE DECODE WIDTH PICKER
+// Picks the width, in XAML pixels, UriImage decodes a picture at for a tile
+// of `size`: the face's width, which fits any picture drawn whole, or with
+// `fill` the width at which a picture up to kFillAspect wide still covers
+// the face's height.
+int FaceDecodeWidth(int size, bool fill) {
+    double w = kSpanCols[size] * g_grid.cell - g_grid.gap;
+    double h = kSpanRows[size] * g_grid.cell - g_grid.gap;
+    return (int)std::ceil(fill ? std::max(w, h * kFillAspect) : w);
+}
+
+
 // URI IMAGE MAKER
 // Makes an Image for a web or file URL (IsLoadableImageUri, a file on a
-// network path only with `network`), or nullptr for anything else, such as
-// a package image that ResolveAppImages found no file for.
+// network path only with `network`), decoded `decodeWidth` XAML pixels wide
+// (FaceDecodeWidth) and not at the picture's own size, or nullptr for
+// anything else, such as a package image that ResolveAppImages found no
+// file for.
 xc::Image UriImage(std::wstring const& src, xm::Stretch stretch,
-                   bool network = false) {
+                   int decodeWidth, bool network = false) {
     if (!IsLoadableImageUri(src, network)) {
         return nullptr;
     }
     try {
+        xm::Imaging::BitmapImage bitmap;
+        bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+        bitmap.DecodePixelWidth(std::max(1, decodeWidth));
+        bitmap.UriSource(wf::Uri(src));
         xc::Image img;
-        img.Source(xm::Imaging::BitmapImage(wf::Uri(src)));
+        img.Source(bitmap);
         img.Stretch(stretch);
         return img;
     } catch (...) {
@@ -12826,7 +12849,9 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
                                                   : TextAlignment::Left);
             panel.Children().Append(t);
         } else if (n.kind == LiveNode::Image) {
-            if (auto img = UriImage(n.src, xm::Stretch::Uniform)) {
+            // The widest face's width, as this is told no tile's size.
+            if (auto img = UriImage(n.src, xm::Stretch::Uniform,
+                                    FaceDecodeWidth(3, false))) {
                 img.MaxHeight(64);
                 using HA = HorizontalAlignment;
                 img.HorizontalAlignment(n.align == L"center"    ? HA::Center
@@ -13042,7 +13067,8 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
                    TileChrome& chrome, bool name, bool logo,
                    std::wstring const& logoSrc = {}, bool logoCircle = false) {
     xc::Grid face;
-    if (auto img = UriImage(background, xm::Stretch::UniformToFill)) {
+    if (auto img = UriImage(background, xm::Stretch::UniformToFill,
+                            FaceDecodeWidth(chrome.size, true))) {
         face.Children().Append(img);
         xc::Grid shade;
         shade.Background(Brush((uint8_t)(std::clamp(overlay, 0, 100) * 255 / 100), 0, 0, 0));
@@ -13172,12 +13198,9 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
         img = xc::Image();
         img.Source(IconBitmap(thumb.image));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb.uri, xm::Stretch::UniformToFill,
-                               true))) {
-        // Decoded near tile size, not at the photo's own.
-        if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
-            bitmap.DecodePixelWidth(512);
-        }
+    } else {
+        img = UriImage(thumb.uri, xm::Stretch::UniformToFill,
+                       FaceDecodeWidth(chrome.size, true), true);
     }
     if (img) {
         face.Children().Append(img);
@@ -13237,12 +13260,9 @@ xc::Grid GalleryFace(std::shared_ptr<JumpThumb const> const& thumb,
         img = xc::Image();
         img.Source(GalleryBitmap(thumb));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb->uri, xm::Stretch::UniformToFill,
-                               true))) {
-        // Decoded near tile size, not at the photo's own.
-        if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
-            bitmap.DecodePixelWidth(kGalleryPx[std::size(kGalleryPx) - 1]);
-        }
+    } else {
+        img = UriImage(thumb->uri, xm::Stretch::UniformToFill,
+                       FaceDecodeWidth(chrome.size, true), true);
     }
     if (img) {
         face.Children().Append(img);
@@ -13405,7 +13425,7 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
     } else {
         base = hero;
     }
-    auto img = UriImage(logo, xm::Stretch::Uniform, true);
+    auto img = UriImage(logo, xm::Stretch::Uniform, (int)std::ceil(w), true);
     // In glass the logo waits for its decode (DecodeGlassUris redraws), on
     // the icon face, and is left out if it cannot be decoded.
     bool glassLogo = img && GlassIcons();
@@ -13679,7 +13699,8 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     auto live = FindLive(tile.id);
     if ((sources & kSourceTile) && live) {
         for (auto const& b : live->tiles[tile.size]) {
-            if (auto peek = UriImage(b.peek, xm::Stretch::UniformToFill)) {
+            if (auto peek = UriImage(b.peek, xm::Stretch::UniformToFill,
+                                     FaceDecodeWidth(tile.size, true))) {
                 xc::Grid face;
                 face.Children().Append(peek);
                 faces.push_back(face);

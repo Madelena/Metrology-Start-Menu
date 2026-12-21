@@ -93,3 +93,21 @@ TEST(Log_WritesToTheRedirectedTemp) {
     CHECK(log && log->find("[test] a line for unit_memory\n") !=
                      std::string::npos);
 }
+
+
+// FACE DECODE WIDTH TEST
+// Checks that FaceDecodeWidth gives a whole picture the face's width and a
+// filling one kFillAspect times the face's height where that is more.
+TEST(FaceDecodeWidth_CoversTheFace) {
+    auto grid = g_grid;
+    g_grid.cell = 52;
+    g_grid.gap = 4;
+    // Small 48, Medium 100, Wide 204x100, Large 204.
+    CHECK_EQ(FaceDecodeWidth(1, false), 100);
+    CHECK_EQ(FaceDecodeWidth(2, false), 204);
+    CHECK_EQ(FaceDecodeWidth(0, true), 120);
+    CHECK_EQ(FaceDecodeWidth(1, true), 250);
+    CHECK_EQ(FaceDecodeWidth(2, true), 250);
+    CHECK_EQ(FaceDecodeWidth(3, true), 510);
+    g_grid = grid;
+}
