@@ -2062,6 +2062,35 @@ bool EnsureLayout() {
 }
 
 
+// How ForEachEntry lists a folder; the default is FindFirstFileW's.
+struct WalkOptions {
+    bool fast = false;         // no 8.3 names, fetched in larger batches
+    bool untilUnload = false;  // stops before the next entry once unloading
+};
+
+
+// DIRECTORY ENTRY WALKER
+// Walks the entries matching `pattern`, such as dir + L"\\*", calling `fn`
+// with each until it returns false; false when the folder cannot be listed.
+// Every entry is seen, "." and ".." and links included: callers filter.
+template <typename Fn>
+bool ForEachEntry(std::wstring const& pattern, WalkOptions opts, Fn&& fn) {
+    WIN32_FIND_DATAW fd;
+    HANDLE find = opts.fast ? FindFirstFileExW(pattern.c_str(), FindExInfoBasic,
+                                               &fd, FindExSearchNameMatch,
+                                               nullptr, FIND_FIRST_EX_LARGE_FETCH)
+                            : FindFirstFileW(pattern.c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    while (fn(std::as_const(fd)) && !(opts.untilUnload && g_unloading) &&
+           FindNextFileW(find, &fd)) {
+    }
+    FindClose(find);
+    return true;
+}
+
+
 
 // =============================================================================
 // APPS AND ACTIONS
@@ -3070,14 +3099,7 @@ void ScanQualified(std::wstring const& dir, std::wstring const& name,
                    std::wstring const& ext, std::wstring const& folderQuals,
                    AssetContext const& ctx, bool subfolders, std::wstring& best,
                    int& bestScore) {
-    WIN32_FIND_DATAW fd;
-    HANDLE find = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd,
-                                   FindExSearchNameMatch, nullptr,
-                                   FIND_FIRST_EX_LARGE_FETCH);
-    if (find == INVALID_HANDLE_VALUE) {
-        return;
-    }
-    do {
+    ForEachEntry(dir + L"\\*", {.fast = true}, [&](WIN32_FIND_DATAW const& fd) {
         std::wstring entry = Lower(fd.cFileName);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (subfolders && entry != L"." && entry != L".." &&
@@ -3085,7 +3107,7 @@ void ScanQualified(std::wstring const& dir, std::wstring const& name,
                 ScanQualified(dir + L"\\" + fd.cFileName, name, ext, entry, ctx,
                               false, best, bestScore);
             }
-            continue;
+            return true;
         }
         std::wstring quals;
         if (entry == name + ext) {
@@ -3096,15 +3118,15 @@ void ScanQualified(std::wstring const& dir, std::wstring const& name,
                                  entry.size() - name.size() - 1 - ext.size());
             if (!folderQuals.empty()) quals = folderQuals + L"_" + quals;
         } else {
-            continue;
+            return true;
         }
         int score = QualifierScore(quals, ctx);
         if (score > bestScore) {
             bestScore = score;
             best = dir + L"\\" + fd.cFileName;
         }
-    } while (FindNextFileW(find, &fd));
-    FindClose(find);
+        return true;
+    });
 }
 
 
@@ -3645,21 +3667,18 @@ std::map<std::wstring, std::wstring> ListSteamCache(std::wstring const& steam,
     // characters, and queues its subfolders when `deeper`.
     auto scan = [&](std::wstring const& dir, std::wstring const& spec, size_t skip,
                     bool deeper) {
-        WIN32_FIND_DATAW fd;
-        HANDLE find = FindFirstFileW((dir + L"\\" + spec).c_str(), &fd);
-        if (find == INVALID_HANDLE_VALUE) return;
-        do {
+        ForEachEntry(dir + L"\\" + spec, {}, [&](WIN32_FIND_DATAW const& fd) {
             std::wstring name = fd.cFileName;
             std::wstring path = dir + L"\\" + name;
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                 if (deeper && name != L"." && name != L"..") subdirs.push_back(path);
-                continue;
+                return true;
             }
             auto& slot = newest[Lower(name.substr(skip))];
             uint64_t written = Ticks(fd.ftLastWriteTime);
             if (written >= slot.first) slot = {written, path};
-        } while (FindNextFileW(find, &fd));
-        FindClose(find);
+            return true;
+        });
     };
     scan(cache + L"\\" + app, L"*", 0, true);
     for (auto const& dir : std::vector(std::move(subdirs))) {
@@ -3720,12 +3739,8 @@ void AddSteamGames(std::vector<AppEntry>& apps,
     std::set<uint32_t> seen;
     size_t tools = 0, shortcuts = 0;
     for (auto const& lib : libs) {
-        WIN32_FIND_DATAW fd;
-        HANDLE find = FindFirstFileW((lib + L"\\appmanifest_*.acf").c_str(), &fd);
-        if (find == INVALID_HANDLE_VALUE) {
-            continue;
-        }
-        do {
+        WalkOptions opts{.untilUnload = true};
+        ForEachEntry(lib + L"\\appmanifest_*.acf", opts, [&](WIN32_FIND_DATAW const& fd) {
             VdfNode root = ReadVdfFile(lib + L"\\" + fd.cFileName, {"appstate"});
             VdfNode const* state = VdfChild(&root, "appstate");
             auto appid = (uint32_t)strtoul(VdfValue(state, "appid").c_str(), nullptr, 10);
@@ -3734,17 +3749,17 @@ void AddSteamGames(std::vector<AppEntry>& apps,
             // Uninstalled (1) or uninstalling (2048) can leave a manifest.
             if (!appid || name.empty() || flags == 1 || (flags & 2048) ||
                 !seen.insert(appid).second) {
-                continue;
+                return true;
             }
             if (IsSteamTool(appid, name)) {
                 tools++;
-                continue;
+                return true;
             }
             std::wstring id = SteamTileId(appid);
             if (auto it = listed.find(id); it != listed.end()) {
                 apps[it->second].steam = true;
                 shortcuts++;
-                continue;
+                return true;
             }
             AppEntry app;
             app.name = name;
@@ -3754,8 +3769,8 @@ void AddSteamGames(std::vector<AppEntry>& apps,
                 ReadSteamIcon(steam, appid, dc, app);
             }
             apps.push_back(std::move(app));
-        } while (!g_unloading && FindNextFileW(find, &fd));
-        FindClose(find);
+            return true;
+        });
     }
     // Logged on a change only, as every opening of Start enumerates again.
     static std::wstring lastLine;
@@ -3966,34 +3981,27 @@ void PruneSteamArt(std::set<std::wstring> const& keep) {
         return;
     }
     std::wstring dir = SteamArtFolder(0, false);
-    WIN32_FIND_DATAW fd;
     // With no folder, "\\*" would be the folders at the drive's root.
-    HANDLE find = dir.empty() ? INVALID_HANDLE_VALUE
-                              : FindFirstFileW((dir + L"\\*").c_str(), &fd);
-    if (find == INVALID_HANDLE_VALUE) {
+    if (dir.empty()) {
         return;
     }
-    do {
+    ForEachEntry(dir + L"\\*", {}, [&](WIN32_FIND_DATAW const& fd) {
         std::wstring name = fd.cFileName;
         if (!IsSteamArtEntry(fd) || keep.contains(name)) {
-            continue;
+            return true;
         }
         std::wstring game = dir + L"\\" + name;
-        WIN32_FIND_DATAW art;
-        HANDLE files = FindFirstFileW((game + L"\\*").c_str(), &art);
-        if (files != INVALID_HANDLE_VALUE) {
-            do {
-                if (!(art.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-                    DeleteFileW((game + L"\\" + art.cFileName).c_str());
-                }
-            } while (FindNextFileW(files, &art));
-            FindClose(files);
-        }
+        ForEachEntry(game + L"\\*", {}, [&](WIN32_FIND_DATAW const& art) {
+            if (!(art.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                DeleteFileW((game + L"\\" + art.cFileName).c_str());
+            }
+            return true;
+        });
         if (RemoveDirectoryW(game.c_str())) {
             Log(L"[steam] %s: art cache removed, no longer pinned", name.c_str());
         }
-    } while (FindNextFileW(find, &fd));
-    FindClose(find);
+        return true;
+    });
 }
 
 
@@ -5340,23 +5348,18 @@ void ReadShortcutTimes(std::map<std::wstring, uint64_t>& byId,
         while (!dirs.empty() && !g_unloading) {
             std::wstring dir = std::move(dirs.back());
             dirs.pop_back();
-            WIN32_FIND_DATAW fd;
-            HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
-            if (find == INVALID_HANDLE_VALUE) {
-                continue;
-            }
-            do {
+            ForEachEntry(dir + L"\\*", {}, [&](WIN32_FIND_DATAW const& fd) {
                 std::wstring name = fd.cFileName;
                 std::wstring file = dir + L"\\" + name;
                 if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                     if (name != L"." && name != L"..") dirs.push_back(file);
-                    continue;
+                    return true;
                 }
                 winrt::com_ptr<IShellItem2> item;
                 if (!PathMatchSpecW(name.c_str(), L"*.lnk") ||
                     FAILED(SHCreateItemFromParsingName(file.c_str(), nullptr,
                                                        IID_PPV_ARGS(item.put())))) {
-                    continue;
+                    return true;
                 }
                 uint64_t created = Ticks(fd.ftCreationTime);
                 for (auto [key, map] : {std::pair{&kPkeyAppUserModelId, &byId},
@@ -5368,8 +5371,8 @@ void ReadShortcutTimes(std::map<std::wstring, uint64_t>& byId,
                         if (!added) it->second = std::min(it->second, created);
                     }
                 }
-            } while (FindNextFileW(find, &fd));
-            FindClose(find);
+                return true;
+            });
         }
     }
 }
@@ -8075,20 +8078,17 @@ void PruneArt(std::set<std::wstring> const& keep) {
         return;
     }
     std::wstring dir = ArtFolder();
-    WIN32_FIND_DATAW fd;
     // With no folder, "\\*" would be the files at the drive's root.
-    HANDLE find = dir.empty() ? INVALID_HANDLE_VALUE
-                              : FindFirstFileW((dir + L"\\*").c_str(), &fd);
-    if (find == INVALID_HANDLE_VALUE) {
+    if (dir.empty()) {
         return;
     }
-    do {
+    ForEachEntry(dir + L"\\*", {}, [&](WIN32_FIND_DATAW const& fd) {
         std::wstring path = dir + L"\\" + fd.cFileName;
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !keep.contains(path)) {
             DeleteFileW(path.c_str());
         }
-    } while (FindNextFileW(find, &fd));
-    FindClose(find);
+        return true;
+    });
 }
 
 
@@ -8479,19 +8479,13 @@ bool ListFolder(std::wstring const& folder, wchar_t const* const (&exts)[N],
                 int depth = 0) {
     std::wstring base = folder;
     if (!base.empty() && base.back() != L'\\') base += L'\\';
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileExW((base + L"*").c_str(), FindExInfoBasic, &fd,
-                                FindExSearchNameMatch, nullptr,
-                                FIND_FIRST_EX_LARGE_FETCH);
-    if (h == INVALID_HANDLE_VALUE) {
-        return false;
-    }
     constexpr DWORD kSkip = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
     std::vector<std::wstring> subfolders;
-    do {
+    WalkOptions opts{.fast = true, .untilUnload = true};
+    bool listed = ForEachEntry(base + L"*", opts, [&](WIN32_FIND_DATAW const& fd) {
         DWORD attrs = fd.dwFileAttributes;
         if (attrs & kSkip) {
-            continue;
+            return true;
         }
         if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
             // Dot folders, such as a vault's .obsidian, and links and
@@ -8503,20 +8497,23 @@ bool ListFolder(std::wstring const& folder, wchar_t const* const (&exts)[N],
                 !link) {
                 subfolders.push_back(base + fd.cFileName);
             }
-            continue;
+            return true;
         }
         if (!HasExtension(fd.cFileName, exts)) {
-            continue;
+            return true;
         }
         if (files.size() >= kListMax) {
-            break;
+            return false;
         }
         files.push_back({base + fd.cFileName, fd.cFileName,
                          Ticks(fd.ftLastWriteTime),
                          ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow,
                          attrs, Ticks(fd.ftCreationTime)});
-    } while (!g_unloading && FindNextFileW(h, &fd));
-    FindClose(h);
+        return true;
+    });
+    if (!listed) {
+        return false;
+    }
     for (auto const& sub : subfolders) {
         if (g_unloading || files.size() >= kListMax) break;
         ListFolder(sub, exts, files, true, depth + 1);
@@ -15069,11 +15066,6 @@ int PruneSiteFiles(std::wstring const& dir, std::set<std::wstring> const& keep,
         (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
         return 0;
     }
-    WIN32_FIND_DATAW fd;
-    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
-    if (find == INVALID_HANDLE_VALUE) {
-        return 0;
-    }
     // Whether a file's times are both over minAgeMs before now.
     auto old = [minAgeMs](FILETIME const& made, FILETIME const& written) {
         FILETIME now;
@@ -15086,16 +15078,16 @@ int PruneSiteFiles(std::wstring const& dir, std::set<std::wstring> const& keep,
                ticks(now) - newest > minAgeMs * 10000;
     };
     int deleted = 0;
-    do {
+    ForEachEntry(dir + L"\\*", {}, [&](WIN32_FIND_DATAW const& fd) {
         constexpr DWORD kSkip =
             FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
         if (g_unloading) {
-            break;
+            return false;
         }
         if ((fd.dwFileAttributes & kSkip) ||
             keep.contains(Lower(fd.cFileName)) ||
             !old(fd.ftCreationTime, fd.ftLastWriteTime)) {
-            continue;
+            return true;
         }
         std::wstring path = dir + L"\\" + fd.cFileName;
         std::lock_guard lock(g_siteIconMutex);
@@ -15107,8 +15099,8 @@ int PruneSiteFiles(std::wstring const& dir, std::set<std::wstring> const& keep,
             DeleteFileW(path.c_str())) {
             deleted++;
         }
-    } while (FindNextFileW(find, &fd));
-    FindClose(find);
+        return true;
+    });
     return deleted;
 }
 

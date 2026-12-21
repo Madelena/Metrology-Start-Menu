@@ -300,3 +300,35 @@ TEST(ShellStrings_ReadOrGiveEmpty) {
     std::error_code ignored;
     std::filesystem::remove_all(dir, ignored);
 }
+
+
+// DIRECTORY ENTRY WALKER TEST
+// Checks that ForEachEntry sees every entry, dots included, stops when told
+// and reports a folder it cannot list.
+TEST(ForEachEntry_SeesAllAndStopsWhenTold) {
+    std::wstring dir = g_test.temp + L"\\walk";
+    MakeFile(dir, L"a.txt");
+    MakeFile(dir + L"\\sub", L"b.txt");
+    for (bool fast : {false, true}) {
+        std::vector<std::wstring> seen;
+        CHECK(ForEachEntry(dir + L"\\*", {.fast = fast},
+                           [&](WIN32_FIND_DATAW const& fd) {
+                               seen.push_back(fd.cFileName);
+                               return true;
+                           }));
+        std::sort(seen.begin(), seen.end());
+        CHECK(seen ==
+              (std::vector<std::wstring>{L".", L"..", L"a.txt", L"sub"}));
+    }
+    int calls = 0;
+    CHECK(ForEachEntry(dir + L"\\*", {}, [&](WIN32_FIND_DATAW const&) {
+        calls++;
+        return false;
+    }));
+    CHECK_EQ(calls, 1);
+    CHECK(!ForEachEntry(dir + L"\\missing\\*", {},
+                        [](WIN32_FIND_DATAW const&) { return true; }));
+
+    std::error_code ignored;
+    std::filesystem::remove_all(dir, ignored);
+}
