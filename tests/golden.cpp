@@ -73,12 +73,13 @@ TEST(LayoutFromJson_BadText) {
     CHECK(!LayoutFromJson("", cells));
     CHECK(!LayoutFromJson("{\"groups\":[", cells));
     CHECK(!LayoutFromJson("[]", cells));
-    // TODO: #68 tells an unreadable layout from a missing one; today a file
-    // of NUL bytes, as an interrupted save leaves, fails like any bad text.
+    // A file of NUL bytes, as an interrupted save by an older build left,
+    // fails like any bad text, which LoadLayout moves aside.
     CHECK(!LayoutFromJson(std::string(16, '\0'), cells));
     std::optional<Layout> empty = LayoutFromJson("{}", cells);
     CHECK(empty && empty->groups.empty() && empty->columns == 2 && cells == 6);
-    // A value of the wrong type throws rather than taking its default.
+    // A value of the wrong type throws rather than taking its default, which
+    // LoadLayout catches.
     bool threw = false;
     try {
         LayoutFromJson("{\"groups\":[{\"tiles\":[42]}]}", cells);
