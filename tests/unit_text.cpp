@@ -338,8 +338,9 @@ TEST(FeedDate_UnreadableAndLoose) {
     CHECK_EQ(FeedDate(L"Dec 10, 2024 17:00:00"), 0);
     // A named zone counts as UTC, as the header says.
     CHECK_EQ(FeedDate(L"Tue, 10 Dec 2024 12:00:00 EST"), 1733832000);
-    // The day of the month is not checked against the month's length.
-    CHECK_EQ(FeedDate(L"32 Dec 2024 00:00:00 GMT"), 1735689600);
+    // A day its month does not have is unreadable.
+    CHECK_EQ(FeedDate(L"32 Dec 2024 00:00:00 GMT"), 0);
+    CHECK_EQ(FeedDate(L"2023-02-29T00:00:00Z"), 0);
 }
 
 

@@ -118,6 +118,14 @@ TEST(Ics_ValueReaders) {
     CHECK_EQ(IcsDuration(L"P1X"), -1);
     CHECK_EQ(IcsDuration(L"PH"), -1);
     CHECK_EQ(IcsDuration(L""), -1);
+    // A century is the most, however the digits are spread.
+    CHECK_EQ(IcsDuration(L"P36525D"), kIcsMaxDuration);
+    CHECK_EQ(IcsDuration(L"P36525DT1S"), -1);
+    CHECK_EQ(IcsDuration(L"P5218W"), -1);
+    CHECK_EQ(IcsDuration(L"PT" + std::wstring(4000, L'9') + L"S"), -1);
+    std::wstring many = L"P";
+    for (int i = 0; i < 100000; i++) many += L"3000000000S";
+    CHECK_EQ(IcsDuration(many), -1);
 
     CHECK_EQ(IcsOffset(L"-0500"), -18000);
     CHECK_EQ(IcsOffset(L"+0930"), 34200);
@@ -139,6 +147,12 @@ TEST(Ics_ValueReaders) {
     CHECK_EQ(t.wall, Wall(2026, 12, 21, 10));
     CHECK(!IcsParseTime(L"20261321T100000Z", plain).ok);
     CHECK(!IcsParseTime(L"2026-12-21", plain).ok);
+    // A day its month does not have is not carried into the next month.
+    CHECK(!IcsParseTime(L"20260231", plain).ok);
+    CHECK(!IcsParseTime(L"20260431T100000Z", plain).ok);
+    CHECK(!IcsParseTime(L"20260229", plain).ok);
+    CHECK(IcsParseTime(L"20240229", plain).ok);
+    CHECK(IcsParseTime(L"20261231", plain).ok);
     // A time cut short is read as its date alone.
     CHECK(IcsParseTime(L"20261221T1000", plain).date);
 }
@@ -217,6 +231,180 @@ TEST(IcsRecur_Stops) {
     CHECK_EQ(Recur(L"FREQ=MONTHLY", jan1, 99, Wall(2026, 3, 1) - 1), "01-01 02-01");
     // A rule that never matches again ends at the period cap, not in a hang.
     CHECK_EQ(Recur(L"FREQ=MONTHLY;BYMONTHDAY=31;BYMONTH=2", jan1, 99), "01-01");
+}
+
+
+// RECURRENCE SKIP TEST
+// Checks that IcsRecur gives the same instances from `skipTo` on whether it
+// jumps there or walks every period, over DAILY and WEEKLY rule shapes with
+// and without COUNT, and the shapes that must not jump.
+TEST(IcsRecur_SkipAheadMatchesFullWalk) {
+    // Lists the instances at or after `skipTo`, up to 40 of them.
+    auto list = [](IcsRule const& rule, int64_t start, int64_t limit,
+                   int64_t skipTo, bool skip) {
+        std::string days;
+        int n = 0;
+        IcsRecur(rule, start, limit, [&](int64_t wall) {
+            if (wall < skipTo) return true;
+            days += ShowTime(wall) + " ";
+            return ++n < 40;
+        }, skip ? skipTo : INT64_MIN);
+        return days;
+    };
+    wchar_t const* shapes[] = {
+        L"FREQ=DAILY", L"FREQ=DAILY;BYDAY=MO,WE,SU", L"FREQ=DAILY;BYMONTH=1,2,7",
+        L"FREQ=DAILY;BYMONTHDAY=1,15,-1", L"FREQ=DAILY;BYDAY=TU;BYSETPOS=1",
+        L"FREQ=WEEKLY", L"FREQ=WEEKLY;BYDAY=MO,TH", L"FREQ=WEEKLY;WKST=SU;BYDAY=SU,SA",
+        L"FREQ=WEEKLY;BYDAY=MO,TU,WE;BYSETPOS=-1", L"FREQ=WEEKLY;BYMONTH=2,3",
+        L"FREQ=WEEKLY;WKST=TH", L"FREQ=MONTHLY;BYDAY=1MO", L"FREQ=YEARLY"};
+    int compared = 0;
+    for (auto shape : shapes) {
+        for (int interval : {1, 2, 3, 7, 10}) {
+            for (int count : {0, 1, 5, 59, 60, 61, 400, 5000}) {
+                std::wstring text = std::wstring(shape) + L";INTERVAL=" +
+                                    std::to_wstring(interval);
+                if (count) text += L";COUNT=" + std::to_wstring(count);
+                IcsRule rule = IcsParseRule(text);
+                // 2025-01-01 is a Wednesday, 2019-06-09 a Sunday.
+                for (int64_t start : {Wall(2025, 1, 1, 9), Wall(2019, 6, 9, 23, 30)}) {
+                    for (int64_t skipTo :
+                         {Wall(2026, 2, 26), Wall(2026, 3, 1, 9), Wall(2026, 3, 2, 8, 59),
+                          start - 86400, start, start + 1, start + 59 * 86400}) {
+                        int64_t limit = skipTo + 120 * 86400;
+                        CHECK_EQ(list(rule, start, limit, skipTo, true),
+                                 list(rule, start, limit, skipTo, false));
+                        compared++;
+                    }
+                }
+            }
+        }
+    }
+    CHECK_EQ(compared, 13 * 5 * 8 * 2 * 7);
+    // A series older than the period cap is reached only by the jump.
+    IcsRule daily = IcsParseRule(L"FREQ=DAILY");
+    CHECK_EQ(list(daily, Wall(1601, 1, 1, 9), Wall(2026, 3, 3), Wall(2026, 3, 1), false), "");
+    CHECK_EQ(list(daily, Wall(1601, 1, 1, 9), Wall(2026, 3, 3), Wall(2026, 3, 1), true),
+             "2026-03-01T09:00:00 2026-03-02T09:00:00 2026-03-03T09:00:00 ");
+}
+
+
+// RECURRENCE BUDGET TEST
+// Checks that IcsRecur stops when its budget runs out, each period and each
+// instance taking one.
+TEST(IcsRecur_StopsAtBudget) {
+    int64_t budget = 10;
+    int n = 0;
+    IcsRecur(IcsParseRule(L"FREQ=DAILY"), Wall(2026, 1, 1), INT64_MAX / 2,
+             [&](int64_t) { return ++n < 100; }, INT64_MIN, &budget);
+    // The start, then 4 more days at 2 each, the start's own period taking 2.
+    CHECK_EQ(n, 5);
+    CHECK(budget < 0);
+}
+
+
+// CALENDAR MAKER
+// Makes a calendar of `n` events, each with `lines` after its UID.
+static std::wstring Calendar(int n, wchar_t const* lines) {
+    std::wstring text = L"BEGIN:VCALENDAR\n";
+    for (int i = 0; i < n; i++) {
+        text += L"BEGIN:VEVENT\nUID:" + std::to_wstring(i) + L"\n" + lines +
+                L"END:VEVENT\n";
+    }
+    return text + L"END:VCALENDAR\n";
+}
+
+
+// HOSTILE CALENDAR TEST
+// Checks that thousands of series from 1601 expand in bounded time: daily
+// ones jump to the window and all show, monthly ones run the budget out.
+TEST(IcsEvents_AncientSeriesAreBounded) {
+    int64_t from = Wall(2026, 1, 5), to = Wall(2026, 1, 7);
+    bool cut = true;
+    ULONGLONG began = GetTickCount64();
+    auto events = IcsEvents(
+        Calendar(5000, L"SUMMARY:d\nDTSTART:16010101T090000Z\nDURATION:PT1H\n"
+                       L"RRULE:FREQ=DAILY\n"),
+        from, to, nullptr, &cut);
+    CHECK(GetTickCount64() - began < 10000);
+    CHECK_EQ(events.size(), 10000u);
+    CHECK(!cut);
+
+    began = GetTickCount64();
+    events = IcsEvents(
+        Calendar(20000, L"SUMMARY:m\nDTSTART:16010105T090000Z\nDURATION:PT1H\n"
+                       L"RRULE:FREQ=MONTHLY\n"),
+        from, to, nullptr, &cut);
+    CHECK(GetTickCount64() - began < 20000);
+    CHECK(cut);
+    CHECK(!events.empty() && events.size() < 20000);
+
+    // A zone whose rule walks days from 1601 runs it out too.
+    began = GetTickCount64();
+    events = IcsEvents(
+        L"BEGIN:VCALENDAR\nBEGIN:VTIMEZONE\nTZID:Z\nBEGIN:STANDARD\n"
+        L"DTSTART:16010101T000000\nTZOFFSETFROM:+0000\nTZOFFSETTO:+0100\n"
+        L"RRULE:FREQ=DAILY;BYMONTH=13\nEND:STANDARD\nEND:VTIMEZONE\n" +
+            Calendar(8000, L"SUMMARY:z\nDTSTART;TZID=Z:20260105T090000\n").substr(16),
+        from, to, nullptr, &cut);
+    CHECK(GetTickCount64() - began < 20000);
+    CHECK(cut);
+    CHECK(events.size() < 8000);
+}
+
+
+// COUNTED SERIES TEST
+// Checks that a COUNT still counts from DTSTART when the expansion jumps to
+// the window: an old series that ran out gives nothing, and one that runs
+// out inside the window ends there.
+TEST(IcsEvents_CountStillCountsFromStart) {
+    int64_t from = Wall(2026, 1, 5), to = Wall(2026, 1, 12);
+    bool cut = true;
+    CHECK(IcsEvents(Calendar(1, L"DTSTART:19000101T090000Z\nRRULE:FREQ=DAILY;COUNT=10\n"),
+                    from, to, nullptr, &cut).empty());
+    CHECK(!cut);
+    CHECK(IcsEvents(Calendar(1, L"DTSTART:19000101T090000Z\n"
+                                L"RRULE:FREQ=WEEKLY;COUNT=6000;BYDAY=MO,TU\n"),
+                    from, to).empty());
+    // 2026-01-07 is the 46028th day from 1900-01-01.
+    auto events = IcsEvents(
+        Calendar(1, L"DTSTART:19000101T090000Z\nRRULE:FREQ=DAILY;COUNT=46028\n"),
+        from, to);
+    CHECK_EQ(events.size(), 3u);
+    if (events.size() == 3) CHECK_EQ(ShowTime(events[2].start), "2026-01-07T09:00:00");
+    // Every other week from Thursday 2025-01-02: the 27th is 2026-01-01.
+    events = IcsEvents(
+        Calendar(1, L"DTSTART:20250102T090000Z\nRRULE:FREQ=WEEKLY;INTERVAL=2;COUNT=28\n"),
+        Wall(2025, 12, 30), Wall(2026, 3, 1));
+    CHECK_EQ(events.size(), 2u);
+    if (events.size() == 2) CHECK_EQ(ShowTime(events[1].start), "2026-01-15T09:00:00");
+}
+
+
+// EVENT CAP TEST
+// Checks that IcsEvents reads kIcsMaxEvents events and reports the rest as
+// cut, and that an EXDATE and an override still apply past a jump.
+TEST(IcsEvents_EventCapAndExceptions) {
+    bool cut = false;
+    auto events = IcsEvents(
+        Calendar((int)kIcsMaxEvents + 10, L"SUMMARY:s\nDTSTART:20260105T090000Z\n"),
+        Wall(2026, 1, 5), Wall(2026, 1, 7), nullptr, &cut);
+    CHECK_EQ(events.size(), kIcsMaxEvents);
+    CHECK(cut);
+
+    events = IcsEvents(
+        L"BEGIN:VCALENDAR\n"
+        L"BEGIN:VEVENT\nUID:a\nSUMMARY:series\nDTSTART:20100104T090000Z\n"
+        L"RRULE:FREQ=DAILY\nEXDATE:20260106T090000Z\nEND:VEVENT\n"
+        L"BEGIN:VEVENT\nUID:a\nSUMMARY:moved\nRECURRENCE-ID:20260107T090000Z\n"
+        L"DTSTART:20260107T150000Z\nEND:VEVENT\n"
+        L"END:VCALENDAR\n",
+        Wall(2026, 1, 5), Wall(2026, 1, 9), nullptr, &cut);
+    CHECK(!cut);
+    CHECK_EQ(events.size(), 3u);
+    if (events.size() != 3) return;
+    CHECK_EQ(ShowTime(events[0].start), "2026-01-05T09:00:00");
+    CHECK_EQ(events[1].title, L"moved");
+    CHECK_EQ(ShowTime(events[2].start), "2026-01-08T09:00:00");
 }
 
 

@@ -1272,14 +1272,28 @@ void Log(const wchar_t* format, ...) {
 
 
 // LAYOUT PATH BUILDER
-// Builds the layout file's path, creating its folder on the way.
-std::wstring LayoutPath() {
-    wchar_t base[MAX_PATH];
-    GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
-    std::wstring dir = std::wstring(base) + L"\\MetrologyStartMenu";
-    // Adopts the folder used before the rename from "Windows 10 Start Tiles".
-    MoveFileW((std::wstring(base) + L"\\Windows10StartTiles").c_str(), dir.c_str());
-    CreateDirectoryW(dir.c_str(), nullptr);
+// Builds the layout file's path, "" when %LOCALAPPDATA% cannot be read,
+// creating its folder on the first call and again on `remake`, which a save
+// passes in case the folder was deleted since.
+std::wstring LayoutPath(bool remake = false) {
+    // Kept, as the worker asks at every poll, from any thread.
+    static std::mutex mutex;
+    static std::wstring dir;
+    std::lock_guard lock(mutex);
+    if (dir.empty()) {
+        wchar_t base[MAX_PATH];
+        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+        if (!n || n >= MAX_PATH) {
+            return {};
+        }
+        dir = std::wstring(base) + L"\\MetrologyStartMenu";
+        // Adopts the folder used before the rename from "Windows 10 Start
+        // Tiles".
+        MoveFileW((std::wstring(base) + L"\\Windows10StartTiles").c_str(),
+                  dir.c_str());
+        remake = true;
+    }
+    if (remake) CreateDirectoryW(dir.c_str(), nullptr);
     return dir + L"\\layout.json";
 }
 
@@ -1588,7 +1602,7 @@ void SaveLayout() {
     }
 
     std::string utf8 = LayoutToJson(g_layout, g_grid.cells);
-    if (!WriteFileAtomic(LayoutPath(), utf8)) {
+    if (!WriteFileAtomic(LayoutPath(true), utf8)) {
         Log(L"[layout] save failed, layout.json left as it was: %u",
             GetLastError());
     }
@@ -1958,6 +1972,7 @@ void SeedLayout() {
     seeded.picture = g_layout.picture;
     seeded.pictureSeen = g_layout.pictureSeen;
     seeded.fullScreen = g_layout.fullScreen;
+    seeded.iconStyle = g_layout.iconStyle;
     g_layout = std::move(seeded);
     g_layout.columns = g_layout.columnsSetting = g_settings.columns;
     g_layout.groups.push_back(std::move(g));
@@ -2202,16 +2217,42 @@ void CloseStart() {
 }
 
 
+// SCHEME TARGET CHECKER
+// Checks whether a launch target is given with a scheme, as
+// "ms-settings:display", "shell:Personal" and "steam://rungameid/440" are,
+// and is not an AppsFolder id, which a packaged app's and a drive path are.
+bool IsSchemeTarget(std::wstring const& target) {
+    size_t colon = target.find(L':');
+    // One letter before the colon is a drive, as Windows itself reads it.
+    if (colon == std::wstring::npos || colon < 2 ||
+        target.find(L'!') != std::wstring::npos || !iswalpha(target[0])) {
+        return false;
+    }
+    return std::all_of(target.begin(), target.begin() + colon, [](wchar_t c) {
+        return iswalnum(c) || c == L'+' || c == L'-' || c == L'.';
+    });
+}
+
+
 // APP LAUNCHER
-// Launches an AppsFolder id, or any other shell target given with a scheme,
-// then closes Start.
+// Launches an AppsFolder id, or any other shell target given with a scheme
+// (IsSchemeTarget), then closes Start.
 void Launch(std::wstring const& target) {
-    std::wstring t = target.find(L':') != std::wstring::npos &&
-                             target.find(L"!") == std::wstring::npos
-                         ? target
-                         : L"shell:AppsFolder\\" + target;
+    bool scheme = IsSchemeTarget(target);
+    // Through AppsFolder a desktop app starts as its shortcut says, in its
+    // working folder, which running a drive path id directly would lose.
+    std::wstring t = scheme ? target : L"shell:AppsFolder\\" + target;
     auto res = (INT_PTR)ShellExecuteW(nullptr, L"open", t.c_str(), nullptr,
                                       nullptr, SW_SHOWNORMAL);
+    bool drive = target.size() > 2 && iswalpha(target[0]) && target[1] == L':';
+    // A path AppsFolder does not list, as a hand-edited layout may hold,
+    // still runs directly.
+    if (res <= 32 && !scheme && drive) {
+        Log(L"[launch] %s failed: %d, running the path", t.c_str(), (int)res);
+        t = target;
+        res = (INT_PTR)ShellExecuteW(nullptr, L"open", t.c_str(), nullptr,
+                                     nullptr, SW_SHOWNORMAL);
+    }
     if (res <= 32) {
         Log(L"[launch] %s failed: %d", t.c_str(), (int)res);
         return;
@@ -2221,10 +2262,18 @@ void Launch(std::wstring const& target) {
 
 
 // COMMAND RUNNER
-// Runs a system command such as shutdown.exe without a console window, then
-// closes Start.
+// Runs the system folder's `exe`, such as shutdown.exe, by its full path and
+// without a console window, then closes Start.
 void RunCommand(wchar_t const* exe, wchar_t const* args) {
-    if ((INT_PTR)ShellExecuteW(nullptr, L"open", exe, args, nullptr,
+    wchar_t system[MAX_PATH];
+    UINT length = GetSystemDirectoryW(system, MAX_PATH);
+    if (!length || length >= MAX_PATH) {
+        Log(L"[launch] %s: no system folder", exe);
+        return;
+    }
+    // A bare name would be searched for, Start's own folder and PATH included.
+    std::wstring path = std::wstring(system) + L"\\" + exe;
+    if ((INT_PTR)ShellExecuteW(nullptr, L"open", path.c_str(), args, nullptr,
                                SW_HIDE) > 32) {
         CloseStart();
     }
@@ -2550,7 +2599,7 @@ bool ResolvePinHelper() {
 
 // STA RUNNER
 // Runs `fn` on a short-lived single-threaded apartment and waits for it, for
-// shell calls that fail on the taskbar thread's multithreaded one.
+// shell calls that fail on the taskbar and media threads' multithreaded one.
 void RunOnSta(std::function<void()> const& fn) {
     std::thread sta([&fn] {
         HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -3641,9 +3690,11 @@ void AddSteamGames(std::vector<AppEntry>& apps,
 
 // STEAM ART FOLDER FINDER
 // Finds the folder beside layout.json that downloaded Steam art is cached in,
-// or its subfolder for game `appid` when nonzero, creating them when `create`.
+// or its subfolder for game `appid` when nonzero, creating them when `create`;
+// "" when LayoutPath has none.
 std::wstring SteamArtFolder(uint32_t appid, bool create = true) {
     std::wstring layout = LayoutPath();
+    if (layout.empty()) return {};
     std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\steam";
     if (create) CreateDirectoryW(dir.c_str(), nullptr);
     if (appid) {
@@ -3659,7 +3710,11 @@ std::wstring SteamArtFolder(uint32_t appid, bool create = true) {
 // cache unless it is there, returning its path, or "" when the CDN gave none,
 // which is asked for again only after kSteamArtRetryMs.
 std::wstring DownloadSteamArt(uint32_t appid, wchar_t const* name) {
-    std::wstring path = SteamArtFolder(appid) + L"\\" + name;
+    std::wstring folder = SteamArtFolder(appid);
+    if (folder.empty()) {
+        return {};
+    }
+    std::wstring path = folder + L"\\" + name;
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
         return path;
     }
@@ -3810,22 +3865,35 @@ std::map<uint32_t, SteamStats> ReadSteamStats(std::wstring const& steam,
 }
 
 
+// STEAM ART FOLDER CHECKER
+// Checks whether an entry of the Steam art cache is a game's folder, named by
+// its appid, and not a link or junction, whose files are somewhere else.
+bool IsSteamArtEntry(WIN32_FIND_DATAW const& fd) {
+    constexpr DWORD kFolder = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+    std::wstring_view name = fd.cFileName;
+    return (fd.dwFileAttributes & kFolder) == FILE_ATTRIBUTE_DIRECTORY &&
+           !name.empty() && std::all_of(name.begin(), name.end(), iswdigit);
+}
+
+
 // STEAM ART PRUNER
-// Prunes the Steam art cache down to the games whose appids `keep` holds.
+// Prunes the Steam art cache down to the games whose appids `keep` holds,
+// touching only its game folders (IsSteamArtEntry).
 void PruneSteamArt(std::set<std::wstring> const& keep) {
     if (g_unloading) {
         return;
     }
     std::wstring dir = SteamArtFolder(0, false);
     WIN32_FIND_DATAW fd;
-    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    // With no folder, "\\*" would be the folders at the drive's root.
+    HANDLE find = dir.empty() ? INVALID_HANDLE_VALUE
+                              : FindFirstFileW((dir + L"\\*").c_str(), &fd);
     if (find == INVALID_HANDLE_VALUE) {
         return;
     }
     do {
         std::wstring name = fd.cFileName;
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || name == L"." ||
-            name == L".." || keep.contains(name)) {
+        if (!IsSteamArtEntry(fd) || keep.contains(name)) {
             continue;
         }
         std::wstring game = dir + L"\\" + name;
@@ -3849,7 +3917,8 @@ void PruneSteamArt(std::set<std::wstring> const& keep) {
 
 // STEAM TILES READER
 // Reads the art and play stats of the Steam games among tile ids `ids`, by
-// tile id, empty without Steam, and prunes the art cache of the rest.
+// tile id, empty without Steam, and prunes the art cache of the rest unless
+// Steam's folder is not found, when the pinned games' art is kept for later.
 std::map<std::wstring, SteamInfo> ReadSteamTiles(std::vector<std::wstring> const& ids) {
     std::map<std::wstring, SteamInfo> tiles;
     bool any = std::any_of(ids.begin(), ids.end(),
@@ -3874,8 +3943,9 @@ std::map<std::wstring, SteamInfo> ReadSteamTiles(std::vector<std::wstring> const
         }
         pinned.insert(std::to_wstring(appid));
     }
-    // Not before the tiles first render, which publishes the ids.
-    if (!ids.empty()) {
+    // Not before the tiles first render, which publishes the ids, and not
+    // without Steam's folder, when `pinned` is empty though games are pinned.
+    if (!ids.empty() && !(any && steam.empty())) {
         PruneSteamArt(pinned);
     }
     return tiles;
@@ -5255,7 +5325,11 @@ std::map<std::wstring, uint64_t> ReadInstallTimes(
     std::map<std::wstring, uint64_t> times, byId, byTarget;
     ReadShortcutTimes(byId, byTarget);
     wchar_t base[MAX_PATH];
-    GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    // Without it a packaged app has no folder to date, and gets no time.
+    std::wstring packages = length && length < MAX_PATH
+                                ? std::wstring(base) + L"\\Packages\\"
+                                : L"";
     for (auto const& [id, name] : known) {
         if (g_unloading) {
             break;
@@ -5265,9 +5339,9 @@ std::map<std::wstring, uint64_t> ReadInstallTimes(
         WIN32_FILE_ATTRIBUTE_DATA data;
         if (bang != std::wstring::npos) {
             // Its creation survives updates, unlike Package.InstalledDate.
-            std::wstring folder =
-                std::wstring(base) + L"\\Packages\\" + id.substr(0, bang);
-            if (GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &data)) {
+            std::wstring folder = packages + id.substr(0, bang);
+            if (!packages.empty() &&
+                GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &data)) {
                 created = Ticks(data.ftCreationTime);
             }
         } else if (auto it = byId.find(Lower(id)); it != byId.end()) {
@@ -5484,6 +5558,12 @@ constexpr int64_t kIcsSlack = 14 * 3600;
 // Caps on one series' periods and instances, against runaway rules.
 constexpr int64_t kIcsMaxPeriods = 100000;
 constexpr int kIcsMaxInstances = 200000;
+// The longest DURATION read, a century, which also keeps its sum in range.
+constexpr int64_t kIcsMaxDuration = 36525LL * 86400;
+// Caps on one calendar: the VEVENTs read, and the periods and instances all
+// its series and zone rules may take between them (IcsRecur's budget).
+constexpr size_t kIcsMaxEvents = 50000;
+constexpr int64_t kIcsBudget = 100000000;
 
 
 // FLOOR DIVIDER
@@ -5711,7 +5791,7 @@ std::wstring IcsText(std::wstring const& v) {
 
 // ICS TIME PARSER
 // Parses one DATE or DATE-TIME value of `line`, by its TZID and VALUE
-// parameters; not ok when unreadable.
+// parameters; not ok when unreadable or a day its month does not have.
 //
 // Example: "20261221T100000Z" gives wall 1797847200 with utc set.
 IcsTime IcsParseTime(std::wstring_view v, IcsLine const& line) {
@@ -5728,7 +5808,9 @@ IcsTime IcsParseTime(std::wstring_view v, IcsLine const& line) {
         return x;
     };
     int y = num(0, 4), mo = num(4, 2), d = num(6, 2);
-    if (y < 0 || mo < 1 || mo > 12 || d < 1 || d > 31) return t;
+    if (y < 0 || mo < 1 || mo > 12 || d < 1 || d > IcsMonthLength(y, mo)) {
+        return t;
+    }
     t.wall = IcsDays(y, mo, d) * 86400;
     t.date = v.size() < 15 || v[8] != L'T' || line.Param(L"VALUE") == L"DATE";
     if (!t.date) {
@@ -5765,7 +5847,7 @@ void IcsParseTimes(IcsLine const& line, std::vector<IcsTime>& out) {
 
 // ICS DURATION READER
 // Reads a DURATION such as "PT1H30M" or "P1W" in seconds, days counting
-// 86400; -1 when unreadable.
+// 86400; -1 when unreadable or over kIcsMaxDuration.
 int64_t IcsDuration(std::wstring_view v) {
     bool negative = !v.empty() && v[0] == L'-';
     if (!v.empty() && (v[0] == L'-' || v[0] == L'+')) v.remove_prefix(1);
@@ -5776,6 +5858,8 @@ int64_t IcsDuration(std::wstring_view v) {
         wchar_t c = v[i];
         if (iswdigit(c)) {
             n = n * 10 + (c - L'0');
+            // Checked at every digit, so no run of them can overflow.
+            if (n > kIcsMaxDuration) return -1;
             digits = true;
             continue;
         }
@@ -5785,6 +5869,7 @@ int64_t IcsDuration(std::wstring_view v) {
                      : c == L'M' ? 60 : c == L'S' ? 1 : 0;
         if (!unit) return -1;
         total += n * unit;
+        if (total > kIcsMaxDuration) return -1;
         n = 0;
         digits = false;
     }
@@ -5877,9 +5962,13 @@ IcsRule IcsParseRule(std::wstring const& v) {
 // RECURRENCE EXPANDER
 // Expands a rule from `start`, a wall time, calling `emit` with each
 // instance's wall time in order, `start` first, until `emit` returns false,
-// COUNT is reached, or a period starts after wall time `limit`.
+// COUNT is reached, a period starts after wall time `limit`, the mod unloads,
+// or `budget`, when given, runs out of the one each period and instance
+// takes; instances before wall time `skipTo` other than `start` may be left
+// out, so `emit` must be one that would only have answered true to them.
 void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
-              std::function<bool(int64_t)> const& emit) {
+              std::function<bool(int64_t)> const& emit,
+              int64_t skipTo = INT64_MIN, int64_t* budget = nullptr) {
     int64_t day0 = IcsFloorDiv(start, 86400), tod = start - day0 * 86400;
     int64_t y0;
     int m0, d0;
@@ -5946,7 +6035,28 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
         days.insert(days.end(), picked.begin(), picked.end());
     };
     int64_t weekStart = day0 - (IcsWeekday(day0) - r.wkst + 7) % 7;
-    for (int64_t k = 0; k < kIcsMaxPeriods; k++) {
+    int64_t k = 0;
+    bool plain = r.byDay.empty() && r.byMonth.empty() &&
+                 r.byMonthDay.empty() && r.bySetPos.empty();
+    // A DAILY or WEEKLY period does not depend on those before it, so the
+    // ones wholly before `skipTo` are jumped; under COUNT only a plain rule
+    // jumps, whose every period holds exactly one instance to count.
+    if ((r.freq == kIcsDaily || r.freq == kIcsWeekly) && skipTo > start &&
+        (!r.count || plain)) {
+        // Every earlier day's instance is before `skipTo`.
+        int64_t needDay = IcsFloorDiv(skipTo - tod, 86400);
+        int64_t span = r.freq == kIcsDaily ? needDay - day0
+                                           : needDay - 6 - weekStart;
+        int64_t width = (r.freq == kIcsDaily ? 1 : 7) * (int64_t)r.interval;
+        k = std::max<int64_t>(0, IcsFloorDiv(span, width));
+        if (r.count && k) {
+            // Periods 1 to k - 1 and `start` made k instances.
+            if (k >= r.count) return;
+            emitted = (int)k;
+        }
+    }
+    for (int64_t walked = 0; walked < kIcsMaxPeriods; walked++, k++) {
+        if (g_unloading) return;
         days.clear();
         int64_t step = k * r.interval, periodStart = 0;
         if (r.freq == kIcsDaily) {
@@ -5997,6 +6107,7 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
             }
         }
         if (periodStart * 86400 > limit) return;
+        if (budget && (*budget -= 1 + (int64_t)days.size()) < 0) return;
         std::sort(days.begin(), days.end());
         days.erase(std::unique(days.begin(), days.end()), days.end());
         if (!r.bySetPos.empty()) {
@@ -6023,6 +6134,7 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
 struct IcsZones {
     std::map<std::wstring, std::vector<IcsZonePart>> defined;
     std::map<std::wstring, void*> icu;  // nullptr: not a zone ICU knows
+    int64_t budget = kIcsBudget;        // the calendar's, for every IcsRecur
 
     ~IcsZones() {
         for (auto const& [id, cal] : icu) {
@@ -6061,8 +6173,8 @@ struct IcsZones {
 
     // ZONE PART ONSET FINDER
     // Finds the latest onset of a VTIMEZONE part at or before wall time
-    // `wall`, INT64_MIN for none.
-    static int64_t Onset(IcsZonePart const& p, int64_t wall) {
+    // `wall`, INT64_MIN for none, its rule's periods taken from `budget`.
+    static int64_t Onset(IcsZonePart const& p, int64_t wall, int64_t* budget) {
         int64_t last = INT64_MIN;
         if (!p.start.ok) return last;
         bool until = p.rule.until.ok;
@@ -6072,7 +6184,7 @@ struct IcsZones {
             if (w > wall || (until && w > untilAt)) return false;
             last = w;
             return true;
-        });
+        }, INT64_MIN, budget);
         for (auto const& rd : p.rdates) {
             int64_t w = rd.wall + (rd.utc ? p.from : 0);
             if (w <= wall) last = std::max(last, w);
@@ -6091,7 +6203,7 @@ struct IcsZones {
             int64_t best = INT64_MIN, first = INT64_MAX;
             int offset = 0, before = 0;
             for (auto const& p : it->second) {
-                int64_t onset = Onset(p, t.wall);
+                int64_t onset = Onset(p, t.wall, &budget);
                 if (onset != INT64_MIN && onset > best) {
                     best = onset;
                     offset = p.to;
@@ -6123,10 +6235,14 @@ struct IcsZones {
 // ICS EVENT EXPANDER
 // Expands ICS text into the occurrences that overlap Unix seconds [from, to),
 // soonest first, recurrences expanded and cancelled ones left out; `name`
-// takes the calendar's X-WR-CALNAME.
+// takes the calendar's X-WR-CALNAME, and `cut` whether events were left out
+// at kIcsMaxEvents or kIcsBudget.
 std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
-                                int64_t to, std::wstring* name = nullptr) {
+                                int64_t to, std::wstring* name = nullptr,
+                                bool* cut = nullptr) {
     std::vector<IcsEvent> events;
+    // Set from the first VEVENT past the cap on, whose lines are dropped.
+    bool over = false;
     IcsZones zones;
     std::vector<std::wstring> stack;
     std::wstring tzid;
@@ -6140,7 +6256,10 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
                                          stack.back() == L"DAYLIGHT");
         if (l.name == L"BEGIN") {
             stack.push_back(value);
-            if (value == L"VEVENT") events.emplace_back();
+            if (value == L"VEVENT") {
+                over = events.size() >= kIcsMaxEvents;
+                if (!over) events.emplace_back();
+            }
             if (value == L"VTIMEZONE") tzid.clear();
             if (value == L"STANDARD" || value == L"DAYLIGHT") part = {};
             continue;
@@ -6152,6 +6271,7 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
         }
         std::wstring const& top = stack.empty() ? L"" : stack.back();
         if (top == L"VEVENT") {
+            if (over) continue;
             IcsEvent& e = events.back();
             std::wstring const& n = l.name;
             if (n == L"UID") e.uid = l.value;
@@ -6200,7 +6320,17 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
                            allDay});
         }
     };
+    bool spent = false;
     for (auto const& e : events) {
+        // An event the budget ran out in may have wrong times, so it goes.
+        size_t mark = out.size();
+        // Tells whether to stop here, dropping this event's occurrences.
+        auto stop = [&] {
+            spent = zones.budget < 0;
+            if (spent || g_unloading) out.resize(mark);
+            return spent || g_unloading;
+        };
+        if (stop()) break;
         if (!e.start.ok || (e.cancelled && !e.recurrenceId.ok)) continue;
         bool single = e.recurrenceId.ok || (!e.rule.freq && e.rdates.empty());
         // A single event far outside the window is left out unconverted, as
@@ -6234,6 +6364,7 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
         };
         if (single) {
             if (!e.cancelled) occur(e.start.wall, zones.ToUnix(e.start));
+            if (stop()) break;
             continue;
         }
         // Tells whether an occurrence starting at wall time `wall`, in any
@@ -6265,6 +6396,9 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
             untilAt = zones.ToUnix(u) - (u.date ? 1 : 0);
         }
         int instances = 0;
+        // The callback answers true to every instance before this wall time
+        // unless the series has ended, when it answers false to the rest too.
+        int64_t skipTo = std::min(from - kIcsSlack - length, to);
         IcsRecur(e.rule, e.start.wall, to + kIcsSlack, [&](int64_t wall) {
             if (wall - kIcsSlack >= to) return false;
             if (until && wall - kIcsSlack > untilAt) return false;
@@ -6276,7 +6410,7 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
             if (until && start > untilAt) return false;
             if (!skipped.contains(start)) occur(wall, start);
             return true;
-        });
+        }, skipTo, &zones.budget);
         for (auto const& rd : e.rdates) {
             if (distant(rd.wall)) continue;
             IcsTime t = rd;
@@ -6284,7 +6418,9 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
             int64_t start = zones.ToUnix(t);
             if (!skipped.contains(start)) occur(rd.wall, start);
         }
+        if (stop()) break;
     }
+    if (cut) *cut = over || spent;
     std::sort(out.begin(), out.end(), [](CalEvent const& a, CalEvent const& b) {
         return std::tie(a.start, a.end, a.title) <
                std::tie(b.start, b.end, b.title);
@@ -7171,8 +7307,9 @@ std::wstring FeedDescription(wx::IXmlNode const& item, bool atom) {
 
 
 // FEED DATE PARSER
-// Parses an RSS or Atom item's date to Unix seconds, 0 when unreadable; a
-// zone named by letters, such as EST, counts as UTC.
+// Parses an RSS or Atom item's date to Unix seconds, 0 when unreadable or a
+// day its month does not have; a zone named by letters, such as EST, counts
+// as UTC.
 //
 // Example: "Tue, 10 Dec 2024 18:00:00 +0100" and "2024-12-10T17:00:00Z"
 // both give 1733850000.
@@ -7205,7 +7342,7 @@ int64_t FeedDate(std::wstring const& text) {
         y = number(4);
         if (y < 100) y += 2000;
     }
-    if (!y || mo < 1 || mo > 12 || !d) return 0;
+    if (!y || mo < 1 || mo > 12 || !d || d > IcsMonthLength(y, mo)) return 0;
     int hh = number(2), mi = number(2), ss = 0;
     if (i < text.size() && text[i] == L':') ss = number(2);
     int offset = 0;
@@ -7293,12 +7430,33 @@ std::string StripDoctype(std::string const& body) {
 }
 
 
+// ATOM LINK FINDER
+// Finds an Atom entry's page among its links: the first with rel "alternate"
+// or no rel, else the first of any kind, so a replies or self link that
+// comes first is not taken.
+std::wstring AtomLink(wx::IXmlNode const& entry) {
+    std::wstring any;
+    for (auto const& c : entry.ChildNodes()) {
+        if (c.NodeType() != wx::NodeType::ElementNode) continue;
+        auto name = std::wstring(c.NodeName());
+        auto colon = name.find(L':');
+        if (colon != std::wstring::npos) name = name.substr(colon + 1);
+        std::wstring href = Attr(c, L"href");
+        if (name != L"link" || href.empty()) continue;
+        std::wstring rel = Trim(Attr(c, L"rel"));
+        if (rel.empty() || !_wcsicmp(rel.c_str(), L"alternate")) return href;
+        if (any.empty()) any = href;
+    }
+    return any;
+}
+
+
 // FEED PARSER
-// Parses RSS or Atom document `body` into `feed`'s title and newest 5 items,
-// each with its description (FeedDescription) and its link and image only
-// when they are web URLs (IsWebUrl); throws winrt::hresult_error, leaving
-// what it had read, when `body` is not XML or uses an entity its DOCTYPE
-// declared.
+// Parses RSS 2.0, RSS 1.0 or Atom document `body` into `feed`'s title and
+// newest 5 items, each with its description (FeedDescription) and its link
+// (Atom's by AtomLink) and image only when they are web URLs (IsWebUrl);
+// throws winrt::hresult_error, leaving what it had read, when `body` is not
+// XML or uses an entity its DOCTYPE declared.
 void ParseFeed(std::string const& body, Feed& feed) {
     wx::XmlDocument doc;
     wx::XmlLoadSettings settings;
@@ -7314,15 +7472,21 @@ void ParseFeed(std::string const& body, Feed& feed) {
             if (std::wstring(c.NodeName()) == L"channel") channel = c;
         }
     }
+    // RSS 1.0 keeps its items beside the channel, so the root is read after.
+    bool beside = channel && !atom;
     if (!channel) channel = root;
     feed.title = ChildValue(channel, L"title");
-    for (auto const& c : channel.ChildNodes()) {
+    std::vector<wx::IXmlNode> nodes;
+    for (auto const& c : channel.ChildNodes()) nodes.push_back(c);
+    if (beside) {
+        for (auto const& c : root.ChildNodes()) nodes.push_back(c);
+    }
+    for (auto const& c : nodes) {
         auto name = std::wstring(c.NodeName());
         if (name != L"item" && name != L"entry") continue;
         FeedItem item;
         item.title = ChildValue(c, L"title");
-        item.link = Trim(atom ? ChildValue(c, L"link", L"href")
-                              : ChildValue(c, L"link"));
+        item.link = Trim(atom ? AtomLink(c) : ChildValue(c, L"link"));
         // The shell opens whatever a link names, so only a web page is kept.
         if (!IsWebUrl(item.link)) item.link.clear();
         // Start loads an image as the tile draws, so only a web URL is kept.
@@ -7400,15 +7564,16 @@ std::wstring FeedLogName(std::wstring const& url) {
 
 
 // CALENDAR FETCHER
-// Fetches a calendar by its feed key and expands its events from a day ago to
-// 8 days ahead, enough for its faces between refreshes; the returned feed has
-// no `parsed` time when the fetch or parse fails.
+// Fetches a calendar by its feed key, its first 16 MB, and expands its events
+// from a day ago to 8 days ahead, enough for its faces between refreshes; the
+// returned feed has no `parsed` time when the fetch or parse fails.
 Feed FetchCalendar(std::wstring const& url) {
     Feed feed;
     feed.fetched = GetTickCount64();
     std::wstring host = CalendarHost(url);
     // A calendar with years of history outgrows HttpGet's usual cap.
-    std::string body = HttpGet(url.substr(4), nullptr, 16 << 20);
+    constexpr size_t kCap = 16 << 20;
+    std::string body = HttpGet(url.substr(4), nullptr, kCap);
     std::wstring text(winrt::to_hstring(body));
     if (!text.empty() && text[0] == 0xFEFF) text.erase(0, 1);
     if (body.empty()) {
@@ -7419,8 +7584,19 @@ Feed FetchCalendar(std::wstring const& url) {
         Log(L"[ics] %s: not a calendar", host.c_str());
         return feed;
     }
+    // HttpGet gives a body cut at its cap as whole.
+    if (body.size() >= kCap) {
+        Log(L"[ics] %s: longer than %zu MB, the events past that are left out",
+            host.c_str(), kCap >> 20);
+    }
     int64_t now = UnixNow();
-    feed.events = IcsEvents(text, now - 86400, now + 8 * 86400, &feed.title);
+    bool cut = false;
+    feed.events =
+        IcsEvents(text, now - 86400, now + 8 * 86400, &feed.title, &cut);
+    if (cut) {
+        Log(L"[ics] %s: too many events or recurrences to expand, some are "
+            L"left out", host.c_str());
+    }
     feed.parsed = feed.fetched;
     Log(L"[ics] %s: %zu events near now", host.c_str(), feed.events.size());
     return feed;
@@ -7458,8 +7634,13 @@ std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
         }
     }
     for (auto const& [url, f] : snap.feeds) {
-        sig += url + L"|" + std::to_wstring(f.items.size()) +
-               (f.items.empty() ? L"" : f.items[0].title) + f.shown;
+        sig += url + L"|" + std::to_wstring(f.items.size()) + f.shown;
+        // What a face shows of each item, the long description as its hash.
+        for (auto const& item : f.items) {
+            sig += L"|" + item.title + L"|" + item.link + L"|" + item.image +
+                   L"|" + std::to_wstring(
+                              std::hash<std::wstring>{}(item.description));
+        }
     }
     for (auto const& [id, origin] : snap.webOrigins) {
         sig += id + L"=" + origin + L";";
@@ -7485,11 +7666,34 @@ bool FeedDue(LiveSnapshot const& last, std::wstring const& url) {
 }
 
 
+// GUARDED FEED FETCHER
+// Fetches a due feed with `fetch`, and when that throws gives a feed fetched
+// now with nothing parsed, so that PollLiveData does not find it due again
+// at every 2s pass.
+template <typename Fetch>
+Feed FetchGuarded(std::wstring const& url, Fetch fetch) {
+    // A fixed buffer, as the throw may be for want of memory.
+    wchar_t why[64] = L"unknown exception";
+    try {
+        return fetch(url);
+    } catch (winrt::hresult_error const& e) {
+        swprintf_s(why, L"%08X", (unsigned)e.code().value);
+    } catch (std::exception const& e) {
+        swprintf_s(why, L"%.60S", e.what());
+    } catch (...) {
+    }
+    Log(L"[live] %s: fetch threw, %s", FeedLogName(url).c_str(), why);
+    Feed failed;
+    failed.fetched = GetTickCount64();
+    return failed;
+}
+
+
 // LIVE DATA POLLER
 // Polls the notification database, the app tiles' web origins and the Steam
-// tiles' art and stats when notifications is true, and any due feeds, keeping
-// the last data for any read skipped or failed, and hands a snapshot to the
-// UI thread when anything changed.
+// tiles' art and stats when notifications is true, and any due feeds
+// (FetchGuarded), keeping the last data for any read skipped or failed, and
+// hands a snapshot to the UI thread when anything changed.
 void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
                   bool notifications) {
     std::vector<std::wstring> urls;
@@ -7532,9 +7736,11 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
         auto it = last.feeds.find(url);
         bool due = FeedDue(last, url);
         bool calendar = IsCalendar(url);
-        Feed feed = !due      ? it->second
-                    : calendar ? FetchCalendar(url)
-                               : FetchFeed(url);
+        Feed feed = !due ? it->second
+                         : FetchGuarded(url, calendar ? FetchCalendar
+                                                      : FetchFeed);
+        // Remembered at once, as a throw further down would lose the snapshot.
+        if (due) last.feeds[url].fetched = feed.fetched;
         bool failed = due && !feed.parsed;
         if (!feed.parsed && it != last.feeds.end()) {
             feed.parsed = it->second.parsed;
@@ -7615,6 +7821,7 @@ struct MediaWatch {
     std::map<std::wstring, std::wstring> logged;  // tile id per source logged
     std::map<std::wstring, ArtEntry> arts;        // by source and track
     std::map<std::wstring, std::wstring> exes;    // TileExe's, by tile id
+    std::map<std::wstring, ULONGLONG> exeFailed;  // tick TileExe found no item
     std::map<std::wstring, int32_t> errors;       // last logged per source
     // Of the tracks last published; no poll yields the sentinel, so the first
     // publishes even an empty map over g_nowPlaying's pre-reload tracks.
@@ -7624,27 +7831,56 @@ struct MediaWatch {
 };
 
 
+// How long TileExe waits before asking again for a shell item it did not get.
+constexpr ULONGLONG kExeRetryMs = 60000;
+
+
 // TILE EXE FINDER
 // Finds the lowercased exe name a desktop app tile starts, from its id when
 // that is a path, else from its shortcut's target; "" for packaged apps and
-// entries with no exe, cached in `w`.
+// entries with no exe, cached in `w`, and "" for kExeRetryMs, logged once,
+// for an id that has no shell item.
 std::wstring TileExe(std::wstring const& id, MediaWatch& w) {
     if (auto it = w.exes.find(id); it != w.exes.end()) {
         return it->second;
     }
+    ULONGLONG now = GetTickCount64();
+    auto failed = w.exeFailed.find(id);
+    if (failed != w.exeFailed.end() && now - failed->second < kExeRetryMs) {
+        return {};
+    }
     std::wstring path;
+    HRESULT hr = S_OK;
     if (id.find(L'!') == std::wstring::npos) {
         path = id;
         if (!Lower(path).ends_with(L".exe")) {
             path.clear();
-            PWSTR str = nullptr;
-            auto item = ParseAppItem(id);
-            if (item && SUCCEEDED(item->GetString(kPkeyLinkTarget, &str))) {
-                path = str;
-                CoTaskMemFree(str);
-            }
+            hr = E_UNEXPECTED;
+            // Inside Start, AppsFolder answers E_NOINTERFACE to an MTA caller,
+            // which WatchMedia's thread is.
+            RunOnSta([&] {
+                winrt::com_ptr<IShellItem2> item;
+                hr = SHCreateItemFromParsingName(
+                    (L"shell:AppsFolder\\" + id).c_str(), nullptr,
+                    IID_PPV_ARGS(item.put()));
+                PWSTR str = nullptr;
+                if (SUCCEEDED(hr) &&
+                    SUCCEEDED(item->GetString(kPkeyLinkTarget, &str))) {
+                    path = str;
+                    CoTaskMemFree(str);
+                }
+            });
         }
     }
+    if (FAILED(hr)) {
+        if (failed == w.exeFailed.end()) {
+            Log(L"[media] %s: no shell item to read its exe from: 0x%08X",
+                id.c_str(), (unsigned)hr);
+        }
+        w.exeFailed[id] = now;
+        return {};
+    }
+    w.exeFailed.erase(id);
     // With no separator, npos + 1 wraps to 0 and keeps the whole string.
     std::wstring exe = Lower(path.substr(path.find_last_of(L"\\/") + 1));
     return w.exes[id] = exe.ends_with(L".exe") ? exe : L"";
@@ -7730,9 +7966,10 @@ std::string ReadThumbnail(wss::IRandomAccessStreamReference const& ref,
 
 // ART FOLDER FINDER
 // Finds the folder beside layout.json that album art is cached in, creating
-// it on the way.
+// it on the way; "" when LayoutPath has none.
 std::wstring ArtFolder() {
     std::wstring layout = LayoutPath();
+    if (layout.empty()) return {};
     std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\art";
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir;
@@ -7754,7 +7991,11 @@ std::wstring SaveArt(std::string const& bytes, std::wstring const& type) {
                        : type == L"image/bmp" ? L".bmp"
                        : type == L"image/gif" ? L".gif"
                                               : L".jpg";
-    std::wstring path = ArtFolder() + L"\\" + name + ext;
+    std::wstring folder = ArtFolder();
+    if (folder.empty()) {
+        return {};
+    }
+    std::wstring path = folder + L"\\" + name + ext;
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
         return path;
     }
@@ -7783,7 +8024,9 @@ void PruneArt(std::set<std::wstring> const& keep) {
     }
     std::wstring dir = ArtFolder();
     WIN32_FIND_DATAW fd;
-    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    // With no folder, "\\*" would be the files at the drive's root.
+    HANDLE find = dir.empty() ? INVALID_HANDLE_VALUE
+                              : FindFirstFileW((dir + L"\\*").c_str(), &fd);
     if (find == INVALID_HANDLE_VALUE) {
         return;
     }
@@ -8653,8 +8896,13 @@ Note ParseNote(std::wstring const& text, std::wstring const& fallback) {
 
 // NOTE TEXT READER
 // Reads up to kNoteBytes of a UTF-8 file, with or without a BOM, as text;
-// nullopt when it cannot be read.
-std::optional<std::wstring> ReadNoteText(std::wstring const& path) {
+// nullopt when it cannot be read, or when `attrs`, its attributes, say it
+// is a cloud file not on disk, which opening would download.
+std::optional<std::wstring> ReadNoteText(std::wstring const& path,
+                                         DWORD attrs) {
+    if (attrs & (kRecallOnAccess | FILE_ATTRIBUTE_OFFLINE)) {
+        return std::nullopt;
+    }
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN,
@@ -8720,7 +8968,7 @@ std::optional<NoteSet> ReadNotes(std::wstring const& path, bool deep,
     set.missing = !found;
     for (auto const& f : files) {
         if (g_unloading) break;
-        if (auto text = ReadNoteText(f.path)) {
+        if (auto text = ReadNoteText(f.path, f.attrs)) {
             set.notes.push_back(ParseNote(*text, PathTitle(f.path)));
         }
     }
