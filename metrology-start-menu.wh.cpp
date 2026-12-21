@@ -6962,17 +6962,68 @@ int64_t SteamNewsMaxAge() {
 }
 
 
+// DOCTYPE STRIPPER
+// Strips the document type declaration before `body`'s root element, its
+// internal subset included, in one pass; returns `body` unchanged when it
+// has none or its declaration never ends.
+//
+// Example: "<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY a "b">]><rss/>"
+// gives "<?xml version="1.0"?><rss/>".
+std::string StripDoctype(std::string const& body) {
+    constexpr size_t npos = std::string::npos;
+    size_t n = body.size();
+    // A UTF-8 byte order mark may come first.
+    size_t i = body.starts_with("\xEF\xBB\xBF") ? 3 : 0;
+    // Only whitespace, comments and processing instructions may precede it.
+    for (;;) {
+        while (i < n && isspace((unsigned char)body[i])) i++;
+        bool comment = body.compare(i, 4, "<!--") == 0;
+        if (!comment && body.compare(i, 2, "<?") != 0) break;
+        size_t end = body.find(comment ? "-->" : "?>", i + 2);
+        if (end == npos) return body;
+        i = end + (comment ? 3 : 2);
+    }
+    if (body.compare(i, 9, "<!DOCTYPE") != 0) {
+        return body;
+    }
+    size_t start = i;
+    bool subset = false;
+    for (i += 9; i < n; i++) {
+        char c = body[i];
+        // Literals, and the subset's comments and instructions, are skipped
+        // whole, as a "]" or ">" inside one ends nothing.
+        if (c == '"' || c == '\'') {
+            i = body.find(c, i + 1);
+        } else if (subset && body.compare(i, 4, "<!--") == 0) {
+            i = body.find("-->", i + 4);
+        } else if (subset && body.compare(i, 2, "<?") == 0) {
+            i = body.find("?>", i + 2);
+        } else if (c == '[') {
+            subset = true;
+        } else if (c == ']') {
+            subset = false;
+        } else if (c == '>' && !subset) {
+            return body.substr(0, start) + body.substr(i + 1);
+        }
+        if (i == npos) break;
+    }
+    return body;
+}
+
+
 // FEED PARSER
 // Parses RSS or Atom document `body` into `feed`'s title and newest 5 items,
 // each with its description (FeedDescription) and its link and image only
 // when they are web URLs (IsWebUrl); throws winrt::hresult_error, leaving
-// what it had read, when `body` is not XML.
+// what it had read, when `body` is not XML or uses an entity its DOCTYPE
+// declared.
 void ParseFeed(std::string const& body, Feed& feed) {
     wx::XmlDocument doc;
     wx::XmlLoadSettings settings;
-    settings.ProhibitDtd(false);
     settings.ResolveExternals(false);
-    doc.LoadXml(winrt::to_hstring(body), settings);
+    // DTDs stay prohibited, whose entities can expand a small document
+    // without bound, so a DOCTYPE is cut out rather than read.
+    doc.LoadXml(winrt::to_hstring(StripDoctype(body)), settings);
     auto root = doc.DocumentElement();
     bool atom = std::wstring(root.NodeName()).ends_with(L"feed");
     wx::IXmlNode channel = atom ? root : nullptr;
