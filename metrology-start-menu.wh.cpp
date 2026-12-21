@@ -8758,42 +8758,11 @@ void ShowGlassIcon(xc::Image const& img, std::wstring const& key,
 }
 
 
-// ICON DECODER
-// Decodes the image at web or file URI `uri` into `icon` as premultiplied
-// BGRA within `px` square, from an .ico its largest frame; false when it
-// cannot, with `retry` set when that may pass, as with no network or a file
-// not there. Blocks, so never call it on the UI thread.
-bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
-    retry = false;
-    std::string bytes;
-    if (uri.starts_with(L"http")) {
-        DWORD status = 0;
-        bytes = HttpGet(uri, &status);
-        if (status < 200 || status >= 300) {
-            // 0 is no answer at all, such as no network yet at sign-in.
-            retry = status == 0 || status == 408 || status == 429 ||
-                    status >= 500;
-            return false;
-        }
-    } else {
-        HANDLE h = CreateFileW(IconPath(uri).c_str(), GENERIC_READ,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                               OPEN_EXISTING, 0, nullptr);
-        if (h == INVALID_HANDLE_VALUE) {
-            // The file may yet appear, or its drive be mounted.
-            retry = true;
-            return false;
-        }
-        LARGE_INTEGER size{};
-        // HttpGet's own cap on a download.
-        if (GetFileSizeEx(h, &size) && size.QuadPart < 4 * 1024 * 1024) {
-            bytes.resize((size_t)size.QuadPart);
-            DWORD read = 0;
-            ReadFile(h, bytes.data(), (DWORD)bytes.size(), &read, nullptr);
-            bytes.resize(read);
-        }
-        CloseHandle(h);
-    }
+// ICON BYTES DECODER
+// Decodes image `bytes` into `icon` as premultiplied BGRA within `px`
+// square, from an .ico its largest frame, or returns false when it cannot;
+// blocks, so never call it on the UI thread.
+bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
     if (bytes.empty()) {
         return false;
     }
@@ -8838,6 +8807,45 @@ bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
     }
     icon.bgra.assign(pixels.begin(), pixels.end());
     return true;
+}
+
+
+// ICON DECODER
+// Decodes the image at web or file URI `uri` into `icon` (DecodeIconBytes);
+// false when it cannot, with `retry` set when that may pass, as with no
+// network or a file not there. Blocks, so never call it on the UI thread.
+bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
+    retry = false;
+    std::string bytes;
+    if (uri.starts_with(L"http")) {
+        DWORD status = 0;
+        bytes = HttpGet(uri, &status);
+        if (status < 200 || status >= 300) {
+            // 0 is no answer at all, such as no network yet at sign-in.
+            retry = status == 0 || status == 408 || status == 429 ||
+                    status >= 500;
+            return false;
+        }
+    } else {
+        HANDLE h = CreateFileW(IconPath(uri).c_str(), GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                               OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            // The file may yet appear, or its drive be mounted.
+            retry = true;
+            return false;
+        }
+        LARGE_INTEGER size{};
+        // HttpGet's own cap on a download.
+        if (GetFileSizeEx(h, &size) && size.QuadPart < 4 * 1024 * 1024) {
+            bytes.resize((size_t)size.QuadPart);
+            DWORD read = 0;
+            ReadFile(h, bytes.data(), (DWORD)bytes.size(), &read, nullptr);
+            bytes.resize(read);
+        }
+        CloseHandle(h);
+    }
+    return DecodeIconBytes(bytes, px, icon);
 }
 
 
@@ -13717,6 +13725,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
 }
 
 
+
 // =============================================================================
 // WEBSITE TILES
 // =============================================================================
@@ -14061,10 +14070,44 @@ std::vector<SiteIconLink> ReadManifestIcons(std::wstring const& url) {
 }
 
 
+// ICO PNG CONVERTER
+// Converts .ico `bytes` to a PNG of their largest frame, at most 256px, or
+// returns "" when they do not decode; blocks, so never call it on the UI
+// thread.
+std::string IcoToPng(std::string const& bytes) {
+    try {
+        AppEntry frame;
+        if (!DecodeIconBytes(bytes, 256, frame)) {
+            return {};
+        }
+        wss::InMemoryRandomAccessStream stream;
+        auto encoder = wgi::BitmapEncoder::CreateAsync(
+                           wgi::BitmapEncoder::PngEncoderId(), stream)
+                           .get();
+        auto first = frame.bgra.data();
+        encoder.SetPixelData(
+            wgi::BitmapPixelFormat::Bgra8, wgi::BitmapAlphaMode::Premultiplied,
+            (uint32_t)frame.w, (uint32_t)frame.h, 96, 96,
+            winrt::array_view<uint8_t const>(first,
+                                             first + frame.bgra.size()));
+        encoder.FlushAsync().get();
+        std::string png((size_t)stream.Size(), '\0');
+        wss::DataReader reader(stream.GetInputStreamAt(0));
+        reader.LoadAsync((uint32_t)png.size()).get();
+        auto out = (uint8_t*)png.data();
+        reader.ReadBytes(winrt::array_view<uint8_t>(out, out + png.size()));
+        return png;
+    } catch (...) {
+        return {};
+    }
+}
+
+
 // SITE ICON SAVER
 // Saves a downloaded site icon in the sites folder beside layout.json under
-// a name hashed from its bytes, returning its file URI, or "" when it is no
-// image a tile can draw (DecodeIcon), such as an SVG or an error page.
+// a name hashed from its bytes, an .ico as a PNG of its largest frame
+// (IcoToPng), returning its file URI, or "" when it is no image a tile can
+// draw (DecodeIcon), such as an SVG or an error page.
 std::wstring SaveSiteIcon(std::string const& bytes) {
     auto is = [&](std::string_view magic, size_t at = 0) {
         return bytes.size() >= at + magic.size() &&
@@ -14080,11 +14123,21 @@ std::wstring SaveSiteIcon(std::string const& bytes) {
     if (ext.empty() || g_unloading) {
         return {};
     }
+    // OverlayLogo's BitmapImage may pick an .ico's first frame, often 16px.
+    std::string png;
+    if (ext == L".ico") {
+        png = IcoToPng(bytes);
+        if (png.empty()) {
+            return {};
+        }
+        ext = L".png";
+    }
+    std::string const& data = png.empty() ? bytes : png;
     std::wstring layout = LayoutPath();
     std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\sites";
     CreateDirectoryW(dir.c_str(), nullptr);
     std::wstring name;
-    size_t hash = std::hash<std::string>{}(bytes);
+    size_t hash = std::hash<std::string>{}(data);
     for (int i = 0; i < 16; i++, hash >>= 4) {
         name += L"0123456789abcdef"[hash & 15];
     }
@@ -14092,11 +14145,12 @@ std::wstring SaveSiteIcon(std::string const& bytes) {
     // CREATE_NEW leaves alone the same icon saved for another tile.
     HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                            0, nullptr);
-    if (h != INVALID_HANDLE_VALUE) {
+    bool created = h != INVALID_HANDLE_VALUE;
+    if (created) {
         DWORD written = 0;
-        bool ok = WriteFile(h, bytes.data(), (DWORD)bytes.size(), &written,
+        bool ok = WriteFile(h, data.data(), (DWORD)data.size(), &written,
                             nullptr) &&
-                  written == bytes.size();
+                  written == data.size();
         CloseHandle(h);
         if (!ok) {
             DeleteFileW(path.c_str());
@@ -14104,15 +14158,26 @@ std::wstring SaveSiteIcon(std::string const& bytes) {
         }
     }
     std::wstring uri = FileUri(path);
+    if (uri.empty()) {
+        return {};
+    }
     AppEntry probe;
-    bool again = false;
     bool drawn = false;
-    try {
-        drawn = !uri.empty() && DecodeIcon(uri, 64, probe, again);
-    } catch (...) {
+    // Another read of the same site may still be writing a file this call did
+    // not make, so a locked one gets up to 1s before it counts as failed.
+    for (int tries = 0; tries < 10; tries++) {
+        bool again = false;
+        try {
+            drawn = DecodeIcon(uri, 64, probe, again);
+        } catch (...) {
+        }
+        if (drawn || created || !again) break;
+        Sleep(100);
     }
     if (!drawn) {
-        DeleteFileW(path.c_str());
+        // Only the call that made the file deletes it, since another made it
+        // for a tile that may already show it.
+        if (created) DeleteFileW(path.c_str());
         return {};
     }
     return uri;
@@ -15269,14 +15334,18 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     std::wstring folder = GalleryFolder(id);
     // An RSS tile's feed or a website tile's page, opened in the browser.
     std::wstring own = id.starts_with(L"rss:") ? id.substr(4) : SiteUrl(id);
-    t.Tapped([id, own, folder, flip](auto&&, auto&&) {
+    bool site = !SiteUrl(id).empty();
+    t.Tapped([id, own, site, folder, flip](auto&&, auto&&) {
         if (g_unloading) {
             return;
         }
-        // A feed face opens its headline, else a gallery tile opens its
-        // folder and a feed or website tile its own link.
+        // A website tile opens its page even on a feed face, else a feed face
+        // opens its headline, a gallery tile its folder and a feed tile its
+        // own link.
         std::wstring link;
-        if (flip && flip->current < (int)flip->links.size()) {
+        if (site) {
+            link = own;
+        } else if (flip && flip->current < (int)flip->links.size()) {
             link = flip->links[flip->current];
         }
         if (link.empty() && !folder.empty()) {
