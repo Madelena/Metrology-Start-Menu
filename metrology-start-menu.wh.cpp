@@ -19577,36 +19577,44 @@ struct TileEdit {
 
 
 // EDITED TILE FINDER
-// Finds the tile `e` edits at its place or else by its id, updating both,
-// and with `hidden` also among missing tiles (ReconcileMissingTiles); null
-// once it is unpinned.
+// Finds the tile `e` edits at its place, or else, once the layout has
+// shifted under the dialog, by its id when only one tile has it, updating
+// both, and with `hidden` also among missing tiles (ReconcileMissingTiles);
+// null once it is unpinned or cannot be told from another with its id.
 Tile* FindEditedTile(TileEdit& e, bool hidden = false) {
     e.hidden = false;
     if (Tile* t = TileAt(e.gi, e.ti, e.id)) {
         return t;
     }
-    for (int gi = 0; gi < (int)g_layout.groups.size(); gi++) {
-        auto& tiles = g_layout.groups[gi].tiles;
-        for (int ti = 0; ti < (int)tiles.size(); ti++) {
-            if (tiles[ti].id == e.id) {
-                e.gi = gi;
-                e.ti = ti;
-                return &tiles[ti];
+    auto& groups = g_layout.groups;
+    int count = 0, foundGi = 0, foundTi = 0;
+    bool foundHidden = false;
+    for (bool inMissing : {false, true}) {
+        // Missing tiles are searched only when no shown tile has the id.
+        if (inMissing && (!hidden || count > 0)) {
+            break;
+        }
+        for (int gi = 0; gi < (int)groups.size(); gi++) {
+            auto& list = inMissing ? groups[gi].missing : groups[gi].tiles;
+            for (int ti = 0; ti < (int)list.size(); ti++) {
+                if (list[ti].id == e.id && ++count == 1) {
+                    foundGi = gi;
+                    foundTi = ti;
+                    foundHidden = inMissing;
+                }
             }
         }
     }
-    for (int gi = 0; hidden && gi < (int)g_layout.groups.size(); gi++) {
-        auto& missing = g_layout.groups[gi].missing;
-        for (int ti = 0; ti < (int)missing.size(); ti++) {
-            if (missing[ti].id == e.id) {
-                e.gi = gi;
-                e.ti = ti;
-                e.hidden = true;
-                return &missing[ti];
-            }
-        }
+    // Ids are not unique, and Cancel restoring the wrong tile is worse than
+    // restoring none.
+    if (count != 1) {
+        return nullptr;
     }
-    return nullptr;
+    e.gi = foundGi;
+    e.ti = foundTi;
+    e.hidden = foundHidden;
+    return foundHidden ? &groups[foundGi].missing[foundTi]
+                       : &groups[foundGi].tiles[foundTi];
 }
 
 
