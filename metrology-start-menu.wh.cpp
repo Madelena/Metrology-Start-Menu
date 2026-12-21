@@ -12790,6 +12790,17 @@ void DetachTileCallbacks() {
 }
 
 
+// IMAGE OPENING WATCHER
+// Calls `onOpened` when `source`, a tile's BitmapImage or ImageBrush, opens
+// its image, until DetachTileCallbacks revokes the handler.
+template <typename Source>
+void WatchImageOpened(Source const& source, std::function<void()> onOpened) {
+    auto opened = source.ImageOpened(
+        [onOpened = std::move(onOpened)](auto&&, auto&&) { onOpened(); });
+    g_imageRevokes.push_back([source, opened] { source.ImageOpened(opened); });
+}
+
+
 // MEDIA FINGERPRINTER
 // Fingerprints the tracks that show as faces, leaving out whether each plays
 // or is paused, so that a pause or resume alone does not redraw the tiles.
@@ -13279,14 +13290,11 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
         image.Opacity(0);
         g_held.push_back(image);
         g_held.push_back(appLogo);
-        auto opened = brush.ImageOpened(
-            [weakImage = winrt::make_weak(image),
-             weakLogo = winrt::make_weak(appLogo)](auto&&, auto&&) {
-                if (auto i = weakImage.get()) i.Opacity(1);
-                if (auto l = weakLogo.get()) l.Opacity(0);
-            });
-        g_imageRevokes.push_back(
-            [brush, opened] { brush.ImageOpened(opened); });
+        WatchImageOpened(brush, [weakImage = winrt::make_weak(image),
+                                 weakLogo = winrt::make_weak(appLogo)] {
+            if (auto i = weakImage.get()) i.Opacity(1);
+            if (auto l = weakLogo.get()) l.Opacity(0);
+        });
         xc::Grid box;
         box.Children().Append(appLogo);
         box.Children().Append(image);
@@ -13413,18 +13421,17 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
         g_held.push_back(shade);
         g_held.push_back(face);
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
-            auto opened = bitmap.ImageOpened(
-                [weak = winrt::make_weak(shade),
-                 weakFace = winrt::make_weak(face),
-                 weakChrome = chrome.weak_from_this()](auto&&, auto&&) {
-                    if (auto s = weak.get()) s.Visibility(Visibility::Visible);
-                    // White text on the darkened image, also on a Fluent
-                    // tile in the light theme.
-                    if (auto f = weakFace.get()) f.RequestedTheme(ElementTheme::Dark);
-                    if (auto c = weakChrome.lock()) MatchBadge(*c);
-                });
-            g_imageRevokes.push_back(
-                [bitmap, opened] { bitmap.ImageOpened(opened); });
+            WatchImageOpened(bitmap, [weak = winrt::make_weak(shade),
+                                      weakFace = winrt::make_weak(face),
+                                      weakChrome = chrome.weak_from_this()] {
+                if (auto s = weak.get()) s.Visibility(Visibility::Visible);
+                // White text on the darkened image, also on a Fluent tile in
+                // the light theme.
+                if (auto f = weakFace.get()) {
+                    f.RequestedTheme(ElementTheme::Dark);
+                }
+                if (auto c = weakChrome.lock()) MatchBadge(*c);
+            });
         }
     }
     AddBranding(face, chrome, name, logo, logoSrc, logoCircle);
@@ -13823,14 +13830,13 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
             iconFace.Opacity(0);
             return face;
         }
-        auto opened = watched.ImageOpened(
-            [weakArt = winrt::make_weak(art),
-             weakIcon = winrt::make_weak(iconFace), keepIcon](auto&&, auto&&) {
-                if (auto a = weakArt.get()) a.Opacity(1);
-                if (keepIcon) return;
-                if (auto i = weakIcon.get()) i.Opacity(0);
-            });
-        g_imageRevokes.push_back([watched, opened] { watched.ImageOpened(opened); });
+        WatchImageOpened(watched, [weakArt = winrt::make_weak(art),
+                                   weakIcon = winrt::make_weak(iconFace),
+                                   keepIcon] {
+            if (auto a = weakArt.get()) a.Opacity(1);
+            if (keepIcon) return;
+            if (auto i = weakIcon.get()) i.Opacity(0);
+        });
         return face;
     } catch (...) {
         return iconFace;
