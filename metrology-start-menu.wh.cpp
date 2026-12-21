@@ -22649,27 +22649,41 @@ void Remove() {
 // Gets onto Start's XAML thread, the pattern used by Start Menu Groups.
 
 
+// CORE WINDOW CHECKER
+// Checks whether `hwnd` is a CoreWindow of process `pid`.
+bool IsCoreWindowOf(HWND hwnd, DWORD pid) {
+    DWORD owner = 0;
+    WCHAR cls[64];
+    GetWindowThreadProcessId(hwnd, &owner);
+    return owner == pid && GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
+           wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0;
+}
+
+
 // START WINDOW FINDER
-// Finds this process's CoreWindow, which hosts Start's XAML.
+// Finds this process's CoreWindow, which hosts Start's XAML, enumerating the
+// desktop's windows only when the one found last is gone; any thread.
 HWND FindStartWindow() {
+    static std::atomic<HWND> last{nullptr};
     struct Find {
         DWORD pid;
         HWND found;
     } f{GetCurrentProcessId(), nullptr};
+    // Checked whole, as Windows hands a destroyed window's handle out again.
+    if (HWND wnd = last; wnd && IsCoreWindowOf(wnd, f.pid)) {
+        return wnd;
+    }
     EnumWindows(
         [](HWND hwnd, LPARAM lp) -> BOOL {
             auto* f = (Find*)lp;
-            DWORD pid = 0;
-            WCHAR cls[64];
-            GetWindowThreadProcessId(hwnd, &pid);
-            if (pid == f->pid && GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
-                wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
+            if (IsCoreWindowOf(hwnd, f->pid)) {
                 f->found = hwnd;
                 return FALSE;
             }
             return TRUE;
         },
         (LPARAM)&f);
+    last = f.found;
     return f.found;
 }
 

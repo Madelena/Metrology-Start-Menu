@@ -349,3 +349,32 @@ TEST(PruneSiteFiles_DeletesOnlyOldUnusedFiles) {
     CHECK(Exists(dir + L"\\locked.png"));
     CloseHandle(reader);
 }
+
+
+// START WINDOW CACHE TEST
+// Checks that FindStartWindow finds this process's CoreWindow, finds it
+// again from its cache, and finds a new one once the first is destroyed.
+TEST(FindStartWindow_FollowsARecreatedWindow) {
+    WNDCLASSW cls{};
+    cls.lpfnWndProc = DefWindowProcW;
+    cls.hInstance = GetModuleHandleW(nullptr);
+    cls.lpszClassName = L"Windows.UI.Core.CoreWindow";
+    CHECK(RegisterClassW(&cls) != 0);
+    // Never shown: a top-level window is found whether visible or not.
+    auto make = [&] {
+        return CreateWindowExW(0, cls.lpszClassName, L"", WS_POPUP, 0, 0, 0, 0,
+                               nullptr, nullptr, cls.hInstance, nullptr);
+    };
+    CHECK(FindStartWindow() == nullptr);
+    HWND first = make();
+    CHECK(first != nullptr);
+    CHECK(FindStartWindow() == first);
+    // A second one does not take over while the first lives.
+    HWND second = make();
+    CHECK(FindStartWindow() == first);
+    DestroyWindow(first);
+    CHECK(FindStartWindow() == second);
+    DestroyWindow(second);
+    CHECK(FindStartWindow() == nullptr);
+    UnregisterClassW(cls.lpszClassName, cls.hInstance);
+}
