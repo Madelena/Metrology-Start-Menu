@@ -3,6 +3,9 @@
 A [Windhawk](https://windhawk.net) mod that turns the Windows 11 Start menu
 into a Windows 10 style Start menu.
 
+> [!NOTE]
+> **A word from Madelena**: Obviously I can't write C# 😅 and so I want to be clear that this is mostly authored by Claude. I only decide on the user experience, design, and product goals, and I use basic code maintenance best practices to ensure every update is traceable. Claude Fable was used for the code architecture, security, and performance audits.
+
 This is not a reskin of the Windows 11 Pinned grid. The mod builds its own Start
 layout:
 
