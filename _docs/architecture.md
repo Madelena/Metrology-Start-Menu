@@ -314,8 +314,9 @@ differ from their default:
   tried again on every pass. `version` is written but not read.
 - `SaveLayout` writes nothing while `g_layoutLoaded` is false, so no caller
   can replace a layout that was never read.
-- `LayoutToJson` and `LayoutFromJson` hold the JSON itself, with no file
-  access or globals, so `tests/` can round-trip them.
+- `LayoutToJson` and `LayoutFromJson` hold the JSON itself, each tile's
+  in `TileToJson` and `TileFromJson`, with no file access or globals, so
+  `tests/` can round-trip them.
 - `SeedLayout` runs from `ApplyPendingApps`, through `EnsureLayout`, only
   when `LoadLayout` answered Absent and apps are known: a fixed list of
   well-known ids, topped up to 6 tiles.
@@ -719,7 +720,7 @@ commands and how to verify a deploy.
 | Galleries and notes | `ReadGallery`, `ReadNotes` |
 | What a website tile reads | `ReadWebsite` |
 | Customize Start or Customize tile rows | `ShowCustomizeStart`, `FillTileRows` |
-| Fields saved in `layout.json` | `Tile`/`Group`/`Layout`, `LayoutToJson`, `LayoutFromJson` |
+| Fields saved in `layout.json` | `Tile`/`Group`/`Layout`, `LayoutToJson`/`LayoutFromJson`, `TileToJson`/`TileFromJson` |
 | A setting that also has a menu | `kChoices`, `ReconcileAppearance` |
 | Colours, backdrop and frame | `ApplyTheme`, `SwitchBackdrop`, `RoundFrame` |
 | Where Start sits | `ChoosePlacement`, `ApplyPlacement` |

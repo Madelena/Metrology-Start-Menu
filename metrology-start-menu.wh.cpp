@@ -1472,6 +1472,95 @@ void WriteSources(wj::JsonObject const& jt, wchar_t const* key,
 }
 
 
+// TILE JSON WRITER
+// Writes tile `t` as its layout.json object for TileFromJson to read back.
+wj::JsonObject TileToJson(Tile const& t) {
+    wj::JsonObject jt;
+    jt.SetNamedValue(L"id", wj::JsonValue::CreateStringValue(t.id));
+    jt.SetNamedValue(L"size", wj::JsonValue::CreateNumberValue(t.size));
+    jt.SetNamedValue(L"live", wj::JsonValue::CreateBooleanValue(t.live));
+    jt.SetNamedValue(L"row", wj::JsonValue::CreateNumberValue(t.row));
+    jt.SetNamedValue(L"col", wj::JsonValue::CreateNumberValue(t.col));
+    // Written only when set, so a default tile saves as it always has.
+    if (!t.label.empty()) {
+        jt.SetNamedValue(L"label", wj::JsonValue::CreateStringValue(t.label));
+    }
+    if (!t.image.empty()) {
+        jt.SetNamedValue(L"image", wj::JsonValue::CreateStringValue(t.image));
+    }
+    if (!t.siteName.empty()) {
+        jt.SetNamedValue(L"siteName",
+                         wj::JsonValue::CreateStringValue(t.siteName));
+    }
+    if (!t.siteIcon.empty()) {
+        jt.SetNamedValue(L"siteIcon",
+                         wj::JsonValue::CreateStringValue(t.siteIcon));
+    }
+    if (t.sources >= 0) {
+        jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(
+            t.sources & (15 | kSourceRecent | kSourceStats)));
+        // Now playing is saved only when off, so the sources of layouts
+        // saved before it existed load with it on (TileFromJson).
+        if (!(t.sources & kSourceMedia) && !IsAppless(t.id)) {
+            jt.SetNamedValue(L"nowPlaying",
+                             wj::JsonValue::CreateBooleanValue(false));
+        }
+    }
+    if (t.showName != DefaultShowName(t)) {
+        jt.SetNamedValue(L"showName", wj::JsonValue::CreateBooleanValue(t.showName));
+    }
+    if (!t.steamArt) {
+        jt.SetNamedValue(L"steamArt", wj::JsonValue::CreateBooleanValue(false));
+    }
+    if (!t.steamLogo) {
+        jt.SetNamedValue(L"steamLogo", wj::JsonValue::CreateBooleanValue(false));
+    }
+    if (t.iconSize != kIconDefault) {
+        jt.SetNamedValue(L"iconSize", wj::JsonValue::CreateStringValue(
+                                          kIconSizeKeys[t.iconSize]));
+    }
+    if (t.iconFace != kIconFaceAuto) {
+        jt.SetNamedValue(L"iconFace", wj::JsonValue::CreateStringValue(
+                                          kIconFaceKeys[t.iconFace]));
+    }
+    if (t.recentCount != kRecentDefault) {
+        jt.SetNamedValue(L"recentFiles",
+                         wj::JsonValue::CreateNumberValue(
+                             t.recentCount));
+    }
+    if (!t.recentShade) {
+        jt.SetNamedValue(L"recentShade",
+                         wj::JsonValue::CreateBooleanValue(false));
+    }
+    if (t.recentNames) {
+        jt.SetNamedValue(L"recentNames",
+                         wj::JsonValue::CreateBooleanValue(true));
+    }
+    if (t.feedLook != FeedLook{}) {
+        wj::JsonObject jl;
+        WriteFeedLook(jl, t.feedLook);
+        jt.SetNamedValue(L"feedLook", jl);
+    }
+    if (t.missingSince) {
+        jt.SetNamedValue(L"missingSince", wj::JsonValue::CreateNumberValue(
+                                              (double)t.missingSince));
+    }
+    WriteSources(jt, L"feeds", t.feeds, &TileFeed::url);
+    WriteSources(jt, L"notes", t.notes, &TileNote::path);
+    WriteSources(jt, L"galleries", t.galleries, &TileGallery::path);
+    if (t.gallerySubfolders) {
+        jt.SetNamedValue(L"gallerySubfolders",
+                         wj::JsonValue::CreateBooleanValue(true));
+    }
+    if (t.galleryOrder != kOrderName) {
+        jt.SetNamedValue(L"galleryOrder",
+                         wj::JsonValue::CreateStringValue(
+                             kGalleryOrderKeys[t.galleryOrder]));
+    }
+    return jt;
+}
+
+
 // LAYOUT JSON WRITER
 // Writes `layout` as layout.json's text for LayoutFromJson to read back,
 // `cells` being the cells across a group its tiles are arranged for.
@@ -1519,92 +1608,8 @@ std::string LayoutToJson(Layout const& layout, int cells) {
         jg.SetNamedValue(L"column", wj::JsonValue::CreateNumberValue(g.column));
         wj::JsonArray jtiles;
         // Missing tiles go last, marked, so older versions still load them.
-        auto all = g.tiles;
-        all.insert(all.end(), g.missing.begin(), g.missing.end());
-        for (auto const& t : all) {
-            wj::JsonObject jt;
-            jt.SetNamedValue(L"id", wj::JsonValue::CreateStringValue(t.id));
-            jt.SetNamedValue(L"size", wj::JsonValue::CreateNumberValue(t.size));
-            jt.SetNamedValue(L"live", wj::JsonValue::CreateBooleanValue(t.live));
-            jt.SetNamedValue(L"row", wj::JsonValue::CreateNumberValue(t.row));
-            jt.SetNamedValue(L"col", wj::JsonValue::CreateNumberValue(t.col));
-            // Written only when set, so a default tile saves as it always has.
-            if (!t.label.empty()) {
-                jt.SetNamedValue(L"label", wj::JsonValue::CreateStringValue(t.label));
-            }
-            if (!t.image.empty()) {
-                jt.SetNamedValue(L"image", wj::JsonValue::CreateStringValue(t.image));
-            }
-            if (!t.siteName.empty()) {
-                jt.SetNamedValue(L"siteName",
-                                 wj::JsonValue::CreateStringValue(t.siteName));
-            }
-            if (!t.siteIcon.empty()) {
-                jt.SetNamedValue(L"siteIcon",
-                                 wj::JsonValue::CreateStringValue(t.siteIcon));
-            }
-            if (t.sources >= 0) {
-                jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(
-                    t.sources & (15 | kSourceRecent | kSourceStats)));
-                // Now playing is saved only when off, so the sources of layouts
-                // saved before it existed load with it on (LayoutFromJson).
-                if (!(t.sources & kSourceMedia) && !IsAppless(t.id)) {
-                    jt.SetNamedValue(L"nowPlaying",
-                                     wj::JsonValue::CreateBooleanValue(false));
-                }
-            }
-            if (t.showName != DefaultShowName(t)) {
-                jt.SetNamedValue(L"showName", wj::JsonValue::CreateBooleanValue(t.showName));
-            }
-            if (!t.steamArt) {
-                jt.SetNamedValue(L"steamArt", wj::JsonValue::CreateBooleanValue(false));
-            }
-            if (!t.steamLogo) {
-                jt.SetNamedValue(L"steamLogo", wj::JsonValue::CreateBooleanValue(false));
-            }
-            if (t.iconSize != kIconDefault) {
-                jt.SetNamedValue(L"iconSize", wj::JsonValue::CreateStringValue(
-                                                  kIconSizeKeys[t.iconSize]));
-            }
-            if (t.iconFace != kIconFaceAuto) {
-                jt.SetNamedValue(L"iconFace", wj::JsonValue::CreateStringValue(
-                                                  kIconFaceKeys[t.iconFace]));
-            }
-            if (t.recentCount != kRecentDefault) {
-                jt.SetNamedValue(L"recentFiles",
-                                 wj::JsonValue::CreateNumberValue(
-                                     t.recentCount));
-            }
-            if (!t.recentShade) {
-                jt.SetNamedValue(L"recentShade",
-                                 wj::JsonValue::CreateBooleanValue(false));
-            }
-            if (t.recentNames) {
-                jt.SetNamedValue(L"recentNames",
-                                 wj::JsonValue::CreateBooleanValue(true));
-            }
-            if (t.feedLook != FeedLook{}) {
-                wj::JsonObject jl;
-                WriteFeedLook(jl, t.feedLook);
-                jt.SetNamedValue(L"feedLook", jl);
-            }
-            if (t.missingSince) {
-                jt.SetNamedValue(L"missingSince", wj::JsonValue::CreateNumberValue(
-                                                      (double)t.missingSince));
-            }
-            WriteSources(jt, L"feeds", t.feeds, &TileFeed::url);
-            WriteSources(jt, L"notes", t.notes, &TileNote::path);
-            WriteSources(jt, L"galleries", t.galleries, &TileGallery::path);
-            if (t.gallerySubfolders) {
-                jt.SetNamedValue(L"gallerySubfolders",
-                                 wj::JsonValue::CreateBooleanValue(true));
-            }
-            if (t.galleryOrder != kOrderName) {
-                jt.SetNamedValue(L"galleryOrder",
-                                 wj::JsonValue::CreateStringValue(
-                                     kGalleryOrderKeys[t.galleryOrder]));
-            }
-            jtiles.Append(jt);
+        for (auto const* tiles : {&g.tiles, &g.missing}) {
+            for (auto const& t : *tiles) jtiles.Append(TileToJson(t));
         }
         jg.SetNamedValue(L"tiles", jtiles);
         jgroups.Append(jg);
@@ -1797,10 +1802,60 @@ std::vector<Source> ReadSources(wj::JsonObject const& jt, wchar_t const* key) {
 }
 
 
-// The last row and column LayoutFromJson lets a saved tile sit at: far below
+// The last row and column TileFromJson lets a saved tile sit at: far below
 // any real group, and the last cell of the widest one, 8 across.
 constexpr int kMaxTileRow = 10000;
 constexpr int kMaxTileCol = 7;
+
+
+// TILE JSON READER
+// Reads a tile from its layout.json object as TileToJson wrote it, its cell
+// clamped; winrt::hresult_error thrown when a value has the wrong type.
+Tile TileFromJson(wj::JsonObject const& jt) {
+    Tile t{std::wstring(jt.GetNamedString(L"id", L"")),
+           std::clamp((int)jt.GetNamedNumber(L"size", 1), 0, 3),
+           jt.GetNamedBoolean(L"live", true),
+           // Clamped as numbers, so a corrupt cell cannot overflow
+           // an int or spin ArrangeTiles down millions of rows.
+           (int)std::clamp(jt.GetNamedNumber(L"row", -1), -1.0,
+                           (double)kMaxTileRow),
+           (int)std::clamp(jt.GetNamedNumber(L"col", -1), -1.0,
+                           (double)kMaxTileCol)};
+    t.label = jt.GetNamedString(L"label", L"");
+    t.image = jt.GetNamedString(L"image", L"");
+    t.siteName = jt.GetNamedString(L"siteName", L"");
+    t.siteIcon = jt.GetNamedString(L"siteIcon", L"");
+    int sources = (int)jt.GetNamedNumber(L"sources", -1);
+    bool nowPlaying = jt.GetNamedBoolean(L"nowPlaying", true);
+    t.sources = sources < 0 ? -1
+                            : (sources & (15 | kSourceRecent |
+                                          kSourceStats)) |
+                                  (nowPlaying ? kSourceMedia : 0);
+    t.steamArt = jt.GetNamedBoolean(L"steamArt", true);
+    t.steamLogo = jt.GetNamedBoolean(L"steamLogo", true);
+    t.showName = jt.GetNamedBoolean(L"showName", DefaultShowName(t));
+    t.iconSize = IndexOf(kIconSizeKeys,
+                         jt.GetNamedString(L"iconSize", L""), t.iconSize);
+    t.iconFace = IndexOf(kIconFaceKeys,
+                         jt.GetNamedString(L"iconFace", L""), t.iconFace);
+    t.recentCount = std::clamp(
+        (int)jt.GetNamedNumber(L"recentFiles", kRecentDefault), 1,
+        kRecentMax);
+    t.recentShade = jt.GetNamedBoolean(L"recentShade", true);
+    t.recentNames = jt.GetNamedBoolean(L"recentNames", false);
+    t.feedLook = ReadFeedLook(
+        jt.GetNamedObject(L"feedLook", wj::JsonObject()));
+    t.feeds = ReadSources<TileFeed>(jt, L"feeds");
+    t.notes = ReadSources<TileNote>(jt, L"notes");
+    t.galleries = ReadSources<TileGallery>(jt, L"galleries");
+    t.gallerySubfolders =
+        jt.GetNamedBoolean(L"gallerySubfolders", false);
+    t.galleryOrder =
+        IndexOf(kGalleryOrderKeys,
+                jt.GetNamedString(L"galleryOrder", L""), t.galleryOrder);
+    t.missingSince = (int64_t)jt.GetNamedNumber(L"missingSince", 0);
+    return t;
+}
 
 
 // LAYOUT JSON READER
@@ -1846,54 +1901,8 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
         g.name = jg.GetNamedString(L"name", L"");
         g.column = (int)jg.GetNamedNumber(L"column", 0);
         for (auto const& tv : jg.GetNamedArray(L"tiles", wj::JsonArray())) {
-            auto jt = tv.GetObject();
-            Tile t{std::wstring(jt.GetNamedString(L"id", L"")),
-                   std::clamp((int)jt.GetNamedNumber(L"size", 1), 0, 3),
-                   jt.GetNamedBoolean(L"live", true),
-                   // Clamped as numbers, so a corrupt cell cannot overflow
-                   // an int or spin ArrangeTiles down millions of rows.
-                   (int)std::clamp(jt.GetNamedNumber(L"row", -1), -1.0,
-                                   (double)kMaxTileRow),
-                   (int)std::clamp(jt.GetNamedNumber(L"col", -1), -1.0,
-                                   (double)kMaxTileCol)};
-            t.label = jt.GetNamedString(L"label", L"");
-            t.image = jt.GetNamedString(L"image", L"");
-            t.siteName = jt.GetNamedString(L"siteName", L"");
-            t.siteIcon = jt.GetNamedString(L"siteIcon", L"");
-            int sources = (int)jt.GetNamedNumber(L"sources", -1);
-            bool nowPlaying = jt.GetNamedBoolean(L"nowPlaying", true);
-            t.sources = sources < 0 ? -1
-                                    : (sources & (15 | kSourceRecent |
-                                                  kSourceStats)) |
-                                          (nowPlaying ? kSourceMedia : 0);
-            t.steamArt = jt.GetNamedBoolean(L"steamArt", true);
-            t.steamLogo = jt.GetNamedBoolean(L"steamLogo", true);
-            t.showName = jt.GetNamedBoolean(L"showName", DefaultShowName(t));
-            t.iconSize = IndexOf(kIconSizeKeys,
-                                 jt.GetNamedString(L"iconSize", L""), t.iconSize);
-            t.iconFace = IndexOf(kIconFaceKeys,
-                                 jt.GetNamedString(L"iconFace", L""), t.iconFace);
-            t.recentCount = std::clamp(
-                (int)jt.GetNamedNumber(L"recentFiles", kRecentDefault), 1,
-                kRecentMax);
-            t.recentShade = jt.GetNamedBoolean(L"recentShade", true);
-            t.recentNames = jt.GetNamedBoolean(L"recentNames", false);
-            t.feedLook = ReadFeedLook(
-                jt.GetNamedObject(L"feedLook", wj::JsonObject()));
-            t.feeds = ReadSources<TileFeed>(jt, L"feeds");
-            t.notes = ReadSources<TileNote>(jt, L"notes");
-            t.galleries = ReadSources<TileGallery>(jt, L"galleries");
-            t.gallerySubfolders =
-                jt.GetNamedBoolean(L"gallerySubfolders", false);
-            t.galleryOrder =
-                IndexOf(kGalleryOrderKeys,
-                        jt.GetNamedString(L"galleryOrder", L""), t.galleryOrder);
-            t.missingSince = (int64_t)jt.GetNamedNumber(L"missingSince", 0);
-            if (t.missingSince > 0) {
-                g.missing.push_back(std::move(t));
-                continue;
-            }
-            g.tiles.push_back(std::move(t));
+            Tile t = TileFromJson(tv.GetObject());
+            (t.missingSince > 0 ? g.missing : g.tiles).push_back(std::move(t));
         }
         layout.groups.push_back(std::move(g));
     }
