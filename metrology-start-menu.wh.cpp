@@ -701,8 +701,9 @@ int g_backdropAsked = -1;
 int g_backdropShown = kAcrylic;
 bool g_backdropTransparency = true;
 // The picture the sprite was last asked to show, "" for none; one that failed
-// to load, shown as acrylic until chosen again or the UI is rebuilt
-// (FailPicture); and the count of picture loads, so a stale one is dropped.
+// to load, shown as acrylic until chosen again, tried again (RetryPicture)
+// or the UI is rebuilt (FailPicture); and the count of picture loads, so a
+// stale one is dropped.
 std::wstring g_backdropPicture;
 std::wstring g_pictureFailed;
 int g_pictureLoads = 0;
@@ -18762,11 +18763,38 @@ std::wstring UsablePicture() {
 }
 
 
+// How long each new try of a failed picture waits, in seconds, the picture
+// those tries are for, how many it has had, and their timer (FailPicture).
+constexpr int kPictureRetrySec[] = {30, 120, 600};
+std::wstring g_pictureRetried;
+size_t g_pictureRetries = 0;
+DispatcherTimer g_pictureRetryTimer{nullptr};
+
+
+// PICTURE RETRIER
+// Retries the background picture that failed, when it is still the one
+// chosen, by forgetting its failure and re-theming.
+void RetryPicture() {
+    g_pictureRetryTimer.Stop();
+    if (g_unloading || !g_injected || g_pictureFailed.empty() ||
+        g_pictureFailed != g_layout.picture) {
+        return;
+    }
+    Log(L"[backdrop] trying the picture again, try %d of %d",
+        (int)g_pictureRetries, (int)std::size(kPictureRetrySec));
+    g_pictureFailed.clear();
+    ApplyTheme(false);
+}
+
+
 // PICTURE FAILURE MARKER
 // Marks `picture` failed for the reason `why`, so Start shows acrylic in its
-// place, unless it is no longer the background picture.
+// place, unless it is no longer the background picture; with `again`, for a
+// failure that may pass, such as no network yet at sign-in, RetryPicture
+// tries it after each wait in kPictureRetrySec, then leaves it failed.
 // The re-theme waits for the dispatcher, as this can run inside ApplyTheme.
-void FailPicture(std::wstring const& picture, std::wstring const& why) {
+void FailPicture(std::wstring const& picture, std::wstring const& why,
+                 bool again = false) {
     if (picture != g_layout.picture || picture == g_pictureFailed) {
         return;
     }
@@ -18778,6 +18806,22 @@ void FailPicture(std::wstring const& picture, std::wstring const& why) {
             if (!g_unloading && g_injected) ApplyTheme();
         });
     }
+    // Another picture, or this one after it has loaded, gets every try.
+    if (picture != g_pictureRetried) {
+        g_pictureRetried = picture;
+        g_pictureRetries = 0;
+    }
+    if (!again || g_pictureRetries >= std::size(kPictureRetrySec)) {
+        return;
+    }
+    if (!g_pictureRetryTimer) {
+        g_pictureRetryTimer = DispatcherTimer();
+        g_pictureRetryTimer.Tick([](auto&&, auto&&) { RetryPicture(); });
+    }
+    g_pictureRetryTimer.Stop();
+    g_pictureRetryTimer.Interval(
+        std::chrono::seconds(kPictureRetrySec[g_pictureRetries++]));
+    g_pictureRetryTimer.Start();
 }
 
 
@@ -18867,7 +18911,8 @@ wf::Size PictureCap(wss::IRandomAccessStream const& stream, float side) {
 
 // PICTURE LOAD WATCHER
 // Watches `surface` load `picture`, logging its size, or marking it failed
-// (FailPicture), and returns the surface.
+// (FailPicture), to try again when it is a web picture that did not arrive,
+// and returns the surface.
 xm::LoadedImageSurface WatchPicture(xm::LoadedImageSurface const& surface,
                                     std::wstring const& picture) {
     surface.LoadCompleted(
@@ -18882,13 +18927,18 @@ xm::LoadedImageSurface WatchPicture(xm::LoadedImageSurface const& surface,
                 auto px = sender.DecodedPhysicalSize();
                 Log(L"[backdrop] picture loaded at %.0fx%.0fpx", px.Width,
                     px.Height);
+                g_pictureRetried.clear();
                 return;
             }
-            FailPicture(picture, status == Status::InvalidFormat
-                                     ? L"does not decode"
-                                 : status == Status::NetworkError
-                                     ? L"cannot be downloaded"
-                                     : L"does not load");
+            FailPicture(picture,
+                        status == Status::InvalidFormat
+                            ? L"does not decode"
+                        : status == Status::NetworkError
+                            ? L"cannot be downloaded"
+                            : L"does not load",
+                        // One that arrived but does not decode never will.
+                        IsWebPicture(picture) &&
+                            status != Status::InvalidFormat);
         });
     return surface;
 }
@@ -19141,8 +19191,10 @@ bool ShowFallbackPicture() {
         bitmap.ImageFailed(
             [picture](auto&&, ExceptionRoutedEventArgs const& e) {
                 if (!g_unloading) {
-                    FailPicture(picture, L"does not load: " +
-                                             std::wstring(e.ErrorMessage()));
+                    FailPicture(picture,
+                                L"does not load: " +
+                                    std::wstring(e.ErrorMessage()),
+                                IsWebPicture(picture));
                 }
             });
         bitmap.UriSource(
