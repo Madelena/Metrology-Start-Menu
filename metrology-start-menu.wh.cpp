@@ -21996,6 +21996,8 @@ void AbandonInjection(xc::Panel const& frame) {
     } catch (...) {
         Log(L"[inject] removing the failed UI threw");
     }
+    // What Windows' Start is left as, for telling why it does not show.
+    LogFrame(frame);
     g_injectFailures++;
     Log(L"[inject] abandoned, failure %d of %d%s", g_injectFailures,
         kInjectTries,
