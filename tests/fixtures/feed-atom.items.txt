@@ -8,13 +8,13 @@ published: 1733850000 (2024-12-10T17:00:00Z)
 description: A summary with a link & an entity.
 ---
 title: Only updated, only content, a relative link
-link: /posts/2
+link: 
 image: 
 published: 1733745600 (2024-12-09T12:00:00Z)
 description: Heading Content as the description.
 ---
 title: <b>Markup</b> in a title &amp; a mailto link
-link: mailto:someone@example.com
+link: 
 image: 
 published: 0
 description: Plain text summary, no date

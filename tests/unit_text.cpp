@@ -110,13 +110,149 @@ TEST(DecodeEntities_LeavesUnknownAlone) {
 }
 
 
+// OLD TAG STRIPPER
+// Strips tags as StripTags did before #75, searching to the end for every
+// unclosed "<": the reference its linear successor must agree with.
+static std::wstring OldStripTags(std::wstring const& html) {
+    static constexpr wchar_t const* kInline[] = {
+        L"a", L"abbr", L"b", L"cite", L"code", L"em", L"font", L"i",
+        L"mark", L"q", L"s", L"small", L"span", L"strong", L"sub", L"sup",
+        L"u"};
+    std::wstring lower = html;
+    for (auto& c : lower) c = towlower(c);
+    std::wstring out;
+    size_t n = html.size();
+    for (size_t i = 0; i < n;) {
+        wchar_t next = i + 1 < n ? html[i + 1] : 0;
+        bool tag = html[i] == L'<' && (iswalpha(next) || next == L'/' ||
+                                       next == L'!' || next == L'?');
+        size_t end = tag ? html.find(L'>', i) : std::wstring::npos;
+        if (end == std::wstring::npos) {
+            out += html[i++];
+            continue;
+        }
+        if (lower.compare(i, 4, L"<!--") == 0) {
+            size_t close = lower.find(L"-->", i + 4);
+            i = close == std::wstring::npos ? n : close + 3;
+            out += L' ';
+            continue;
+        }
+        size_t s = i + (next == L'/' ? 2 : 1);
+        size_t e = s;
+        while (e < end && iswalnum(lower[e])) e++;
+        std::wstring name = lower.substr(s, e - s);
+        i = end + 1;
+        if (next != L'/' && (name == L"script" || name == L"style")) {
+            size_t close = lower.find(L"</" + name, i);
+            if (close != std::wstring::npos) close = lower.find(L'>', close);
+            i = close == std::wstring::npos ? n : close + 1;
+        }
+        bool inlineTag =
+            std::any_of(std::begin(kInline), std::end(kInline),
+                        [&](wchar_t const* k) { return name == k; });
+        if (!inlineTag) out += L' ';
+    }
+    return out;
+}
+
+
+// OLD ENTITY SCANNER
+// Scans `text` as DecodeEntities did before #75, searching to the end for
+// every "&", and returns where it found each entity's ";", which is all
+// that the linear successor's bounded search could change.
+static std::vector<size_t> OldEntityEnds(std::wstring const& text) {
+    std::vector<size_t> ends;
+    for (size_t i = 0; i < text.size(); i++) {
+        size_t semi = text[i] == L'&' ? text.find(L';', i + 1)
+                                      : std::wstring::npos;
+        if (semi != std::wstring::npos && semi - i <= 10) ends.push_back(semi);
+    }
+    return ends;
+}
+
+
+// NEW ENTITY SCANNER
+// Scans `text` with DecodeEntities' bounded search, copied from it, and
+// returns the same list as OldEntityEnds for comparison.
+static std::vector<size_t> NewEntityEnds(std::wstring const& text) {
+    std::vector<size_t> ends;
+    for (size_t i = 0; i < text.size(); i++) {
+        if (text[i] != L'&') continue;
+        size_t last = std::min(text.size() - 1, i + 10);
+        for (size_t k = i + 1; k <= last; k++) {
+            if (text[k] == L';') {
+                ends.push_back(k);
+                break;
+            }
+        }
+    }
+    return ends;
+}
+
+
+// LINEAR REWRITE EQUIVALENCE TEST
+// Checks that StripTags gives what it gave before #75, and DecodeEntities
+// finds the same entities, on hand-picked edge cases and on 20000 random
+// strings of markup characters.
+TEST(StripTags_DecodeEntities_SameAsBefore) {
+    std::vector<std::wstring> cases = {
+        L"", L"<", L"&", L"<a", L"<a <a <a", L"<a <a <a>", L"<a><a <a",
+        L"<!-- <a <a", L"<!-- > <a <a", L"<script <a>x</script <a", L"1 < 2 <b",
+        L"&amp", L"&amp;&amp", L"& & & ;", L"&aaaaaaaaa;", L"&aaaaaaaaaa;",
+        L"&&&&&&&&&&;", L"&&&&&&&&&&&;", L"&#x10FFFF;", L"&;", L"a&"};
+    // A fixed seed, so a failure can be run again.
+    uint32_t seed = 12345;
+    constexpr wchar_t kAlphabet[] = L"<<<>>&&&;;!-/#x a1sScript?";
+    for (int i = 0; i < 20000; i++) {
+        std::wstring text;
+        seed = seed * 1664525u + 1013904223u;
+        size_t length = (seed >> 16) % 40;
+        for (size_t k = 0; k < length; k++) {
+            seed = seed * 1664525u + 1013904223u;
+            text += kAlphabet[(seed >> 16) % (std::size(kAlphabet) - 1)];
+        }
+        cases.push_back(text);
+    }
+    int differ = 0;
+    for (auto const& text : cases) {
+        if (StripTags(text) != OldStripTags(text)) differ++;
+        if (NewEntityEnds(text) != OldEntityEnds(text)) differ++;
+    }
+    CHECK_EQ(differ, 0);
+}
+
+
 // UNCLOSED INPUT TEST
-// Checks that StripTags and DecodeEntities leave 2000 unclosed tags and lone
-// ampersands as they are.
-//
-// TODO: #75 makes both linear; this then grows to its 4 MB input with a
-// timing bound, which today's rescans would hold for minutes.
+// Checks that StripTags, DecodeEntities and HtmlToText leave 4 MB runs of
+// unclosed tags and lone ampersands as they are, each within 3 seconds,
+// where the rescans before #75 took minutes.
 TEST(StripTags_DecodeEntities_UnclosedRuns) {
+    constexpr size_t kLength = 4u << 20;
+    // Repeats `unit` up to kLength characters.
+    auto run = [](std::wstring const& unit) {
+        std::wstring text;
+        text.reserve(kLength + unit.size());
+        while (text.size() < kLength) text += unit;
+        return text;
+    };
+    // Runs `fn` on `text` and checks its time and that it gives `expected`.
+    auto within = [](auto fn, std::wstring const& text, std::wstring const& expected) {
+        ULONGLONG began = GetTickCount64();
+        std::wstring out = fn(text);
+        CHECK(GetTickCount64() - began < 3000);
+        CHECK(out == expected);
+    };
+    for (auto unit : {L"<a ", L"<", L"<a", L"</", L"<!-- ", L"<script ", L"<?"}) {
+        std::wstring tags = run(unit);
+        within(StripTags, tags, tags);
+    }
+    for (auto unit : {L"& ", L"&", L"&amp", L"&#", L"&#x41"}) {
+        std::wstring amps = run(unit);
+        within(DecodeEntities, amps, amps);
+        // A ";" at the very end is in reach of only the last few.
+        within(DecodeEntities, run(L"& ") + L";", run(L"& ") + L";");
+    }
+    // The small input pinned before the fix still comes back unchanged.
     std::wstring tags, amps;
     for (int i = 0; i < 2000; i++) {
         tags += L"<a ";
@@ -124,6 +260,38 @@ TEST(StripTags_DecodeEntities_UnclosedRuns) {
     }
     CHECK_EQ(StripTags(tags), tags);
     CHECK_EQ(DecodeEntities(amps), amps);
+    // HtmlToText runs both, twice over for text that decodes to tags.
+    std::wstring both = run(L"<a &lt;b &");
+    ULONGLONG began = GetTickCount64();
+    std::wstring text = HtmlToText(both);
+    CHECK(GetTickCount64() - began < 3000);
+    CHECK(text.starts_with(L"<a <b &<a <b &"));
+}
+
+
+// FEED DESCRIPTION CAP TEST
+// Checks that a feed item's description is read from its first
+// kDescriptionSourceMax characters only, quickly however long it is.
+TEST(FeedDescription_CapsItsSource) {
+    std::string filler(kDescriptionSourceMax, ' ');
+    Feed feed;
+    ParseFeed("<rss><channel><item><title>t</title><description>start" + filler +
+              "never read</description></item><item><title>u</title>"
+              "<description>" + filler.substr(6) + "ending</description></item>"
+              "</channel></rss>", feed);
+    CHECK_EQ(feed.items.size(), 2u);
+    if (feed.items.size() == 2) {
+        CHECK_EQ(feed.items[0].description, L"start");
+        CHECK_EQ(feed.items[1].description, L"ending");
+    }
+    std::string hostile;
+    while (hostile.size() < (4u << 20)) hostile += "&lt;a &amp; ";
+    Feed slow;
+    ULONGLONG began = GetTickCount64();
+    ParseFeed("<rss><channel><item><description>" + hostile +
+              "</description></item></channel></rss>", slow);
+    CHECK(GetTickCount64() - began < 3000);
+    CHECK_EQ(slow.items.size(), 1u);
 }
 
 

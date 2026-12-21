@@ -1,0 +1,8 @@
+title: Fixture DOCTYPE Feed
+items: 1
+---
+title: A DOCTYPE with a subset, cut out & not read
+link: https://doctype.example.com/posts/1
+image: 
+published: 1733850000 (2024-12-10T17:00:00Z)
+description: Predefined entities such as bold & friends still decode

@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.17.2
+// @version         0.17.3
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -1262,6 +1262,91 @@ std::wstring LayoutPath() {
 }
 
 
+// ATOMIC FILE WRITER
+// Writes `bytes` as the whole of file `path` through `<path>.part`, renamed
+// over it only once written and flushed; false, with the old file intact and
+// GetLastError saying why, when it cannot.
+bool WriteFileAtomic(std::wstring const& path, std::string_view bytes) {
+    std::wstring part = path + L".part";
+    HANDLE h = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD written = 0;
+    bool ok = WriteFile(h, bytes.data(), (DWORD)bytes.size(), &written, nullptr);
+    if (ok && written != bytes.size()) {
+        // A short write succeeds, so it is given an error of its own.
+        SetLastError(ERROR_WRITE_FAULT);
+        ok = false;
+    }
+    ok = ok && FlushFileBuffers(h);
+    DWORD error = GetLastError();
+    CloseHandle(h);
+    if (ok && !MoveFileExW(part.c_str(), path.c_str(),
+                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        error = GetLastError();
+        ok = false;
+    }
+    if (!ok) {
+        DeleteFileW(part.c_str());
+        SetLastError(error);
+    }
+    return ok;
+}
+
+
+// What ReadWholeFile made of a file.
+enum class FileRead {
+    Read,        // its bytes are in `out`
+    Absent,      // there is no such file
+    Unreadable,  // it is there, but could not be opened or read whole
+};
+
+// The largest file ReadWholeFile takes, far above any layout.json.
+constexpr LONGLONG kMaxWholeFile = 64 * 1024 * 1024;
+
+
+// WHOLE FILE READER
+// Reads all of file `path` into `out`, telling a missing file from one that
+// could not be opened or read whole, for which GetLastError says why.
+FileRead ReadWholeFile(std::wstring const& path, std::string& out) {
+    out.clear();
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND
+                   ? FileRead::Absent
+                   : FileRead::Unreadable;
+    }
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(h, &size);
+    if (ok && size.QuadPart > kMaxWholeFile) {
+        SetLastError(ERROR_FILE_TOO_LARGE);
+        ok = false;
+    }
+    if (ok) {
+        out.resize((size_t)size.QuadPart);
+        DWORD read = 0;
+        ok = ReadFile(h, out.data(), (DWORD)out.size(), &read, nullptr);
+        if (ok && read != out.size()) {
+            // A short read succeeds, so it is given an error of its own.
+            SetLastError(ERROR_READ_FAULT);
+            ok = false;
+        }
+    }
+    DWORD error = GetLastError();
+    CloseHandle(h);
+    if (!ok) {
+        out.clear();
+        SetLastError(error);
+        return FileRead::Unreadable;
+    }
+    return FileRead::Read;
+}
+
+
 // LAYOUT JSON WRITER
 // Writes `layout` as layout.json's text for LayoutFromJson to read back,
 // `cells` being the cells across a group its tiles are arranged for.
@@ -1455,9 +1540,10 @@ std::string LayoutToJson(Layout const& layout, int cells) {
 
 
 // LAYOUT SAVER
-// Saves g_layout as JSON (LayoutToJson), dropping empty groups first as
-// Windows 10 did, and arranging each group so new or overlapping tiles get
-// cells (ArrangeTiles).
+// Saves g_layout as JSON (LayoutToJson) through a part file
+// (WriteFileAtomic), dropping empty groups first as Windows 10 did, and
+// arranging each group so new or overlapping tiles get cells (ArrangeTiles);
+// before a layout is loaded or seeded (g_layoutLoaded) it writes nothing.
 void SaveLayout() {
     // An unloaded version's leftover handlers must not overwrite newer saves.
     if (g_unloading) {
@@ -1473,17 +1559,17 @@ void SaveLayout() {
     for (auto& g : groups) {
         ArrangeTiles(g.tiles, -1);
     }
-
-    std::string utf8 = LayoutToJson(g_layout, g_grid.cells);
-    HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_WRITE, 0, nullptr,
-                           CREATE_ALWAYS, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        Log(L"[layout] save failed: %u", GetLastError());
+    // Until LoadLayout or SeedLayout says so, the file may be a layout that
+    // could not be read, which g_layout must not replace.
+    if (!g_layoutLoaded) {
         return;
     }
-    DWORD written;
-    WriteFile(h, utf8.data(), (DWORD)utf8.size(), &written, nullptr);
-    CloseHandle(h);
+
+    std::string utf8 = LayoutToJson(g_layout, g_grid.cells);
+    if (!WriteFileAtomic(LayoutPath(), utf8)) {
+        Log(L"[layout] save failed, layout.json left as it was: %u",
+            GetLastError());
+    }
 }
 
 
@@ -1584,10 +1670,17 @@ int ChoiceIndex(ChoiceSpec const& spec, std::wstring_view name, int fallback) {
 }
 
 
+// The last row and column LayoutFromJson lets a saved tile sit at: far below
+// any real group, and the last cell of the widest one, 8 across.
+constexpr int kMaxTileRow = 10000;
+constexpr int kMaxTileCol = 7;
+
+
 // LAYOUT JSON READER
 // Reads layout.json's text into a Layout as it was saved, its tiles neither
-// reflowed nor arranged, and into `cells` the cells across a group it was
-// saved for; nullopt when `utf8` does not parse.
+// reflowed nor arranged but their cells clamped, and into `cells` the cells
+// across a group it was saved for; nullopt when `utf8` does not parse, and
+// winrt::hresult_error thrown when a value has the wrong type.
 std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
     wj::JsonObject root{nullptr};
     if (!wj::JsonObject::TryParse(winrt::to_hstring(utf8), root)) {
@@ -1629,8 +1722,12 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
             Tile t{std::wstring(jt.GetNamedString(L"id", L"")),
                    std::clamp((int)jt.GetNamedNumber(L"size", 1), 0, 3),
                    jt.GetNamedBoolean(L"live", true),
-                   (int)jt.GetNamedNumber(L"row", -1),
-                   (int)jt.GetNamedNumber(L"col", -1)};
+                   // Clamped as numbers, so a corrupt cell cannot overflow
+                   // an int or spin ArrangeTiles down millions of rows.
+                   (int)std::clamp(jt.GetNamedNumber(L"row", -1), -1.0,
+                                   (double)kMaxTileRow),
+                   (int)std::clamp(jt.GetNamedNumber(L"col", -1), -1.0,
+                                   (double)kMaxTileCol)};
             t.label = jt.GetNamedString(L"label", L"");
             t.image = jt.GetNamedString(L"image", L"");
             t.siteName = jt.GetNamedString(L"siteName", L"");
@@ -1708,32 +1805,75 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
 }
 
 
+// What LoadLayout made of layout.json.
+enum class LayoutLoad {
+    Loaded,      // g_layout holds it
+    Absent,      // there is none to keep, so a first layout may be seeded
+    Unreadable,  // it is there but was not read, and must not be replaced
+};
+
+
 // LAYOUT LOADER
 // Loads the layout file (LayoutFromJson) into g_layout, first syncing the
-// tile grid to the settings (SyncGrid, which can reflow the layout kept on
-// false), reconciling its column count, appearance and All apps choice, and
-// giving cells to tiles saved without them; false when there is none or it
-// does not parse.
-bool LoadLayout() {
-    // First, so the groups below, or SeedLayout's on false, are arranged for
-    // the group width the settings ask for.
+// tile grid to the settings (SyncGrid, which can reflow the layout kept
+// otherwise), reconciling its column count, appearance and All apps choice,
+// and giving cells to tiles saved without them.
+// - Absent: there is no file, or it did not parse, an empty one included,
+//   and was moved aside to layout.json.bad.
+// - Unreadable: it could not be opened, read or moved aside now, so it is
+//   left alone, g_layoutLoaded unchanged, for a later call to try again.
+LayoutLoad LoadLayout() {
+    // First, so the groups below, or SeedLayout's after Absent, are arranged
+    // for the group width the settings ask for.
     SyncGrid();
-    HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_READ, FILE_SHARE_READ,
-                           nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        return false;
+    // Whether the file's trouble is logged, as callers retry every 2s.
+    static bool logged = false;
+    std::wstring path = LayoutPath();
+    std::string utf8;
+    FileRead file = ReadWholeFile(path, utf8);
+    if (file == FileRead::Absent) {
+        logged = false;
+        return LayoutLoad::Absent;
     }
-    std::string utf8(GetFileSize(h, nullptr), '\0');
-    DWORD read = 0;
-    ReadFile(h, utf8.data(), (DWORD)utf8.size(), &read, nullptr);
-    CloseHandle(h);
+    if (file == FileRead::Unreadable) {
+        if (!logged) {
+            Log(L"[layout] layout.json cannot be read (error %u), left as it "
+                L"is and tried again; nothing is saved until it loads",
+                GetLastError());
+        }
+        logged = true;
+        return LayoutLoad::Unreadable;
+    }
 
-    int cells = 0;
-    std::optional<Layout> layout = LayoutFromJson(utf8, cells);
-    if (!layout) {
-        Log(L"[layout] layout.json does not parse, starting fresh");
-        return false;
+    // Notepad's UTF-8 byte order mark is not JSON.
+    if (utf8.starts_with("\xEF\xBB\xBF")) {
+        utf8.erase(0, 3);
     }
+    int cells = 0;
+    std::optional<Layout> layout;
+    try {
+        layout = LayoutFromJson(utf8, cells);
+    } catch (winrt::hresult_error const&) {
+        // A value of the wrong type; `layout` stays empty, as for bad JSON.
+    }
+    if (!layout) {
+        if (!MoveFileExW(path.c_str(), (path + L".bad").c_str(),
+                         MOVEFILE_REPLACE_EXISTING)) {
+            if (!logged) {
+                Log(L"[layout] layout.json does not parse and cannot be moved "
+                    L"aside (error %u), left as it is and tried again",
+                    GetLastError());
+            }
+            logged = true;
+            return LayoutLoad::Unreadable;
+        }
+        logged = false;
+        Log(L"[layout] layout.json does not parse (%zu bytes), kept as "
+            L"layout.json.bad, starting fresh",
+            utf8.size());
+        return LayoutLoad::Absent;
+    }
+    logged = false;
     bool reflow = cells != g_grid.cells;
     bool unplaced = false;
     for (auto& g : layout->groups) {
@@ -1757,13 +1897,14 @@ bool LoadLayout() {
     if (save) {
         SaveLayout();
     }
-    return true;
+    return LayoutLoad::Loaded;
 }
 
 
 // LAYOUT SEEDER
 // Seeds a first layout from well-known apps that are installed, falling back
-// to the first apps alphabetically.
+// to the first apps alphabetically, and saves it over layout.json; only for
+// EnsureLayout to call, once LoadLayout answered Absent.
 void SeedLayout() {
     static constexpr wchar_t const* kPreferred[] = {
         L"MSEdge",
@@ -1801,6 +1942,32 @@ void SeedLayout() {
     g_layoutLoaded = true;
     SaveLayout();
     Log(L"[layout] seeded %zu tiles", g_layout.groups[0].tiles.size());
+}
+
+
+// LAYOUT ENSURER
+// Ensures g_layout is the saved layout or, when LoadLayout finds none and
+// the apps are known, a seeded one (SeedLayout); returns true when it loaded
+// or seeded one, and leaves an unreadable layout.json for the next call.
+bool EnsureLayout() {
+    if (g_layoutLoaded && !g_layout.groups.empty()) {
+        return false;
+    }
+    LayoutLoad load = LoadLayout();
+    if (load != LayoutLoad::Absent) {
+        return load == LayoutLoad::Loaded;
+    }
+    if (g_names.empty()) {
+        return false;
+    }
+    if (g_layout.groups.empty()) {
+        SeedLayout();
+    } else {
+        // Tiles pinned before the apps were known are the first layout.
+        g_layoutLoaded = true;
+        SaveLayout();
+    }
+    return true;
 }
 
 
@@ -2824,11 +2991,70 @@ std::wstring FileUri(std::wstring const& path) {
 }
 
 
+// WEB URL CHECKER
+// Checks whether `text`, once trimmed, is an http:// or https:// URL with a
+// host and no control character, the only kind the mod fetches or opens.
+bool IsWebUrl(std::wstring const& text) {
+    std::wstring url = Trim(text);
+    std::wstring head = Lower(url.substr(0, 8));
+    size_t host = head.starts_with(L"https://")  ? 8
+                  : head.starts_with(L"http://") ? 7
+                                                 : 0;
+    if (!host) {
+        return false;
+    }
+    size_t end = std::min(url.find_first_of(L"/?#\\", host), url.size());
+    // Credentials, as in "user:pw@host", come before the host.
+    size_t at = url.rfind(L'@', end);
+    if (at != std::wstring::npos && at >= host) host = at + 1;
+    bool control = std::any_of(url.begin(), url.end(), [](wchar_t c) {
+        return c < 0x20 || c == 0x7F;
+    });
+    return host < end && url[host] != L':' && !control;
+}
+
+
+// NETWORK PATH CHECKER
+// Checks whether `path` starts with two slashes of either kind, as a UNC
+// path does, so that opening it could reach another host.
+bool IsNetworkPath(std::wstring const& path) {
+    auto slash = [](wchar_t c) { return c == L'\\' || c == L'/'; };
+    return path.size() >= 2 && slash(path[0]) && slash(path[1]);
+}
+
+
+// LOADABLE IMAGE URI CHECKER
+// Checks whether an image may be loaded from `uri`: a web URL (IsWebUrl) or
+// a file: URI of a local path, or with `network` any file: URI, which only
+// a source the user chose may ask for.
+bool IsLoadableImageUri(std::wstring const& uri, bool network = false) {
+    if (IsWebUrl(uri)) {
+        return true;
+    }
+    if (Lower(uri.substr(0, 5)) != L"file:") {
+        return false;
+    }
+    if (network) {
+        return true;
+    }
+    // "file:///" has an empty host, unless a further slash starts one.
+    if (uri.size() < 9 || uri.compare(5, 3, L"///") != 0 || uri[8] == L'/' ||
+        uri[8] == L'\\') {
+        return false;
+    }
+    wchar_t path[4096];
+    DWORD n = ARRAYSIZE(path);
+    // Converted too, as escaped slashes can still spell a network path.
+    return SUCCEEDED(PathCreateFromUrlW(uri.c_str(), path, &n, 0)) &&
+           !IsNetworkPath(path);
+}
+
+
 // IMAGE URI RESOLVER
 // Resolves app `aumid`'s image source to a URI UriImage can load: web URIs
 // pass through, while file, ms-appx, ms-appdata and relative sources (joined
-// to `base`, a notification's baseUri) become file URIs of files that exist,
-// empty when there is none.
+// to `base`, a notification's baseUri) become file URIs of local files that
+// exist, empty when there is none or the source names a network path.
 std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base,
                              std::wstring src, AssetContext const& ctx) {
     constexpr wchar_t kSpace[] = L" \t\r\n";
@@ -2866,12 +3092,17 @@ std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base
             }
             path = buf;
         }
+        // Refused before the probe, which would itself reach the other host.
+        if (IsNetworkPath(path)) {
+            return {};
+        }
         // Apps delete toast images from temp and cache folders over time.
         DWORD attrs = GetFileAttributesW(path.c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
             return {};
         }
-        return scheme == L"file" ? src : FileUri(path);
+        // Made anew, so that UriImage gets the one form it takes.
+        return FileUri(path);
     }
     size_t bang = aumid.find(L'!');
     if ((scheme != L"ms-appx" && scheme != L"ms-appdata") ||
@@ -6160,6 +6391,10 @@ struct AppLive {
 // face shows.
 constexpr size_t kDescriptionMax = 600;
 
+// The most characters of a feed item's description that are read at all,
+// markup included, which bounds the work a feed can ask of HtmlToText.
+constexpr size_t kDescriptionSourceMax = 1 << 18;
+
 // A feed's item as FetchFeed reads it, its description as plain text.
 struct FeedItem {
     std::wstring title, link, image, description;
@@ -6577,10 +6812,21 @@ std::wstring WebAppOrigin(std::wstring const& id) {
 }
 
 
+// HttpGet's limits in milliseconds: WinHTTP's timeout for each step of a
+// request, and the deadline for the whole of it, which no step's timeout sets.
+constexpr int kHttpResolveMs = 10000;
+constexpr int kHttpConnectMs = 10000;
+constexpr int kHttpSendMs = 10000;
+constexpr int kHttpReceiveMs = 15000;
+constexpr ULONGLONG kHttpDeadlineMs = 30000;
+
+
 // HTTP GETTER
-// Gets a URL's body over WinHTTP, following redirects, cut off past `cap`
+// Gets a URL's body over WinHTTP, following redirects, cut off at `cap`
 // bytes, its HTTP status into `status` and the URL it ended at after any
-// redirects into `finalUrl` when given; empty on failure.
+// redirects into `finalUrl` when given; empty with a status of 0 on failure,
+// which a URL that is not http(s) is, and a body cut short by a timeout,
+// kHttpDeadlineMs or unloading.
 std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
                     std::wstring* finalUrl) {
     if (status) {
@@ -6598,14 +6844,20 @@ std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
     wchar_t extra[2048];
     uc.lpszExtraInfo = extra;
     uc.dwExtraInfoLength = ARRAYSIZE(extra);
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
+    // WinHTTP cracks an ftp: URL too, and would then ask its host over HTTP.
+    if (!IsWebUrl(url) || !WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
         return {};
     }
     std::wstring object = std::wstring(path) + extra;
     std::string body;
+    ULONGLONG began = GetTickCount64();
     HINTERNET s = WinHttpOpen(L"MetrologyStartMenu/" WH_MOD_VERSION,
                               WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (s) {
+        WinHttpSetTimeouts(s, kHttpResolveMs, kHttpConnectMs, kHttpSendMs,
+                           kHttpReceiveMs);
+    }
     HINTERNET c = s ? WinHttpConnect(s, host, uc.nPort, 0) : nullptr;
     HINTERNET r = c ? WinHttpOpenRequest(
                           c, L"GET", object.c_str(), nullptr, WINHTTP_NO_REFERER,
@@ -6613,8 +6865,26 @@ std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
                           uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE
                                                               : 0)
                     : nullptr;
-    if (r && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+    // No server is sent the user's own credentials, and as the policy leaves
+    // out a host named by its IP address, no challenge is answered at all.
+    DWORD logon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+    DWORD noAuth = WINHTTP_DISABLE_AUTHENTICATION;
+    bool safe = r &&
+                WinHttpSetOption(r, WINHTTP_OPTION_AUTOLOGON_POLICY, &logon,
+                                 sizeof(logon)) &&
+                WinHttpSetOption(r, WINHTTP_OPTION_DISABLE_FEATURE, &noAuth,
+                                 sizeof(noAuth));
+    if (r) {
+        // WinHTTP waits 90s for the headers unless told otherwise.
+        DWORD headers = (DWORD)kHttpDeadlineMs;
+        WinHttpSetOption(r, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &headers,
+                         sizeof(headers));
+    }
+    // Whether the body came whole, or as much of it as `cap` allows.
+    bool whole = false;
+    if (safe && !g_unloading &&
+        WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                           WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(r, nullptr)) {
         DWORD size = sizeof(DWORD);
         if (status) {
@@ -6633,18 +6903,52 @@ std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
                 *finalUrl = ended.c_str();
             }
         }
-        DWORD avail = 0;
-        while (WinHttpQueryDataAvailable(r, &avail) && avail &&
-               body.size() < cap) {
+        while (!whole && !g_unloading) {
+            ULONGLONG spent = GetTickCount64() - began;
+            if (spent >= kHttpDeadlineMs) break;
+            // A read may wait no longer than what is left of the deadline.
+            DWORD wait = (DWORD)std::min<ULONGLONG>(kHttpReceiveMs,
+                                                    kHttpDeadlineMs - spent);
+            WinHttpSetOption(r, WINHTTP_OPTION_RECEIVE_TIMEOUT, &wait,
+                             sizeof(wait));
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(r, &avail)) break;
+            avail = (DWORD)std::min<size_t>(avail, cap - body.size());
+            if (!avail) {
+                whole = true;
+                break;
+            }
             std::string chunk(avail, '\0');
             DWORD read = 0;
-            WinHttpReadData(r, chunk.data(), avail, &read);
+            if (!WinHttpReadData(r, chunk.data(), avail, &read)) break;
             body.append(chunk.data(), read);
+            whole = !read;
+        }
+        // A connection closed early ends the data without an error.
+        DWORD length = 0;
+        size = sizeof(length);
+        if (whole &&
+            WinHttpQueryHeaders(
+                r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                WINHTTP_HEADER_NAME_BY_INDEX, &length, &size,
+                WINHTTP_NO_HEADER_INDEX) &&
+            body.size() < std::min<size_t>(length, cap)) {
+            whole = false;
         }
     }
     if (r) WinHttpCloseHandle(r);
     if (c) WinHttpCloseHandle(c);
     if (s) WinHttpCloseHandle(s);
+    // Part of a document would be parsed, or saved as an icon, as all of it.
+    if (!whole) {
+        if (!body.empty() && !g_unloading) {
+            Log(L"[http] %s: cut off after %llu ms and %zu bytes", host,
+                GetTickCount64() - began, body.size());
+        }
+        body.clear();
+        if (status) *status = 0;
+        if (finalUrl) finalUrl->clear();
+    }
     return body;
 }
 
@@ -6670,7 +6974,7 @@ std::wstring ChildValue(wx::IXmlNode const& parent, wchar_t const* local,
 
 // TAG STRIPPER
 // Strips the HTML tags from `html`, a space for any but an inline one, and
-// drops comments, scripts and styles whole.
+// drops comments, scripts and styles whole, in time linear in its length.
 std::wstring StripTags(std::wstring const& html) {
     static constexpr wchar_t const* kInline[] = {
         L"a", L"abbr", L"b", L"cite", L"code", L"em", L"font", L"i",
@@ -6680,11 +6984,15 @@ std::wstring StripTags(std::wstring const& html) {
     for (auto& c : lower) c = towlower(c);
     std::wstring out;
     size_t n = html.size();
+    // Cleared once no ">" is left, or every later "<" would search to the
+    // end again, quadratic in a run of unclosed tags.
+    bool closes = true;
     for (size_t i = 0; i < n;) {
         wchar_t next = i + 1 < n ? html[i + 1] : 0;
         bool tag = html[i] == L'<' && (iswalpha(next) || next == L'/' ||
                                        next == L'!' || next == L'?');
-        size_t end = tag ? html.find(L'>', i) : std::wstring::npos;
+        size_t end = tag && closes ? html.find(L'>', i) : std::wstring::npos;
+        closes = closes && (!tag || end != std::wstring::npos);
         // A "<" that opens no tag, such as "a <b" in text, stays.
         if (end == std::wstring::npos) {
             out += html[i++];
@@ -6717,7 +7025,8 @@ std::wstring StripTags(std::wstring const& html) {
 
 // ENTITY DECODER
 // Decodes the HTML entities in `text`, the common named ones and numeric
-// ones, leaving any it does not know as they are.
+// ones, leaving any it does not know as they are, in time linear in its
+// length.
 std::wstring DecodeEntities(std::wstring const& text) {
     static constexpr std::pair<wchar_t const*, wchar_t> kNamed[] = {
         {L"amp", L'&'},          {L"lt", L'<'},           {L"gt", L'>'},
@@ -6727,12 +7036,22 @@ std::wstring DecodeEntities(std::wstring const& text) {
         {L"rdquo", L'\u201D'},   {L"laquo", L'\u00AB'},   {L"raquo", L'\u00BB'},
         {L"copy", L'\u00A9'},    {L"reg", L'\u00AE'},     {L"trade", L'\u2122'},
         {L"middot", L'\u00B7'},  {L"bull", L'\u2022'}};
+    // The farthest an entity's ";" is from its "&", as in "&#x10FFFF;" with
+    // a character to spare.
+    constexpr size_t kEntityMax = 10;
     std::wstring out;
     for (size_t i = 0; i < text.size(); i++) {
-        size_t semi = text[i] == L'&' ? text.find(L';', i + 1)
-                                      : std::wstring::npos;
+        size_t semi = std::wstring::npos;
+        // Looked for only that far, as a search to the end for each "&"
+        // would be quadratic in a run of them.
+        if (text[i] == L'&') {
+            size_t last = std::min(text.size() - 1, i + kEntityMax);
+            for (size_t k = i + 1; k <= last && semi == std::wstring::npos; k++) {
+                if (text[k] == L';') semi = k;
+            }
+        }
         // Entities are short, so a far ";" means a lone "&".
-        if (semi == std::wstring::npos || semi - i > 10) {
+        if (semi == std::wstring::npos) {
             out += text[i];
             continue;
         }
@@ -6797,8 +7116,8 @@ std::wstring HtmlToText(std::wstring const& html) {
 
 // FEED DESCRIPTION READER
 // Reads a feed item's description as plain text (HtmlToText), cut to
-// kDescriptionMax: RSS's description, else content:encoded, or Atom's
-// summary, else content.
+// kDescriptionMax, from its first kDescriptionSourceMax characters: RSS's
+// description, else content:encoded, or Atom's summary, else content.
 std::wstring FeedDescription(wx::IXmlNode const& item, bool atom) {
     wchar_t const* names[] = {atom ? L"summary" : L"description",
                               atom ? L"content" : L"encoded"};
@@ -6811,7 +7130,12 @@ std::wstring FeedDescription(wx::IXmlNode const& item, bool atom) {
             auto name = std::wstring(c.NodeName());
             auto colon = name.find(L':');
             if (colon != std::wstring::npos) name = name.substr(colon + 1);
-            if (name == local) text = HtmlToText(std::wstring(c.InnerText()));
+            if (name != local) continue;
+            std::wstring source(c.InnerText());
+            if (source.size() > kDescriptionSourceMax) {
+                source.resize(kDescriptionSourceMax);
+            }
+            text = HtmlToText(source);
         }
     }
     if (text.size() > kDescriptionMax) {
@@ -6898,16 +7222,68 @@ int64_t SteamNewsMaxAge() {
 }
 
 
+// DOCTYPE STRIPPER
+// Strips the document type declaration before `body`'s root element, its
+// internal subset included, in one pass; returns `body` unchanged when it
+// has none or its declaration never ends.
+//
+// Example: "<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY a "b">]><rss/>"
+// gives "<?xml version="1.0"?><rss/>".
+std::string StripDoctype(std::string const& body) {
+    constexpr size_t npos = std::string::npos;
+    size_t n = body.size();
+    // A UTF-8 byte order mark may come first.
+    size_t i = body.starts_with("\xEF\xBB\xBF") ? 3 : 0;
+    // Only whitespace, comments and processing instructions may precede it.
+    for (;;) {
+        while (i < n && isspace((unsigned char)body[i])) i++;
+        bool comment = body.compare(i, 4, "<!--") == 0;
+        if (!comment && body.compare(i, 2, "<?") != 0) break;
+        size_t end = body.find(comment ? "-->" : "?>", i + 2);
+        if (end == npos) return body;
+        i = end + (comment ? 3 : 2);
+    }
+    if (body.compare(i, 9, "<!DOCTYPE") != 0) {
+        return body;
+    }
+    size_t start = i;
+    bool subset = false;
+    for (i += 9; i < n; i++) {
+        char c = body[i];
+        // Literals, and the subset's comments and instructions, are skipped
+        // whole, as a "]" or ">" inside one ends nothing.
+        if (c == '"' || c == '\'') {
+            i = body.find(c, i + 1);
+        } else if (subset && body.compare(i, 4, "<!--") == 0) {
+            i = body.find("-->", i + 4);
+        } else if (subset && body.compare(i, 2, "<?") == 0) {
+            i = body.find("?>", i + 2);
+        } else if (c == '[') {
+            subset = true;
+        } else if (c == ']') {
+            subset = false;
+        } else if (c == '>' && !subset) {
+            return body.substr(0, start) + body.substr(i + 1);
+        }
+        if (i == npos) break;
+    }
+    return body;
+}
+
+
 // FEED PARSER
 // Parses RSS or Atom document `body` into `feed`'s title and newest 5 items,
-// each with its description (FeedDescription); throws winrt::hresult_error,
-// leaving what it had read, when `body` is not XML.
+// each with its description (FeedDescription) and its link and image only
+// when they are web URLs (IsWebUrl); throws winrt::hresult_error, leaving
+// what it had read, when `body` is not XML or uses an entity its DOCTYPE
+// declared.
 void ParseFeed(std::string const& body, Feed& feed) {
     wx::XmlDocument doc;
     wx::XmlLoadSettings settings;
-    settings.ProhibitDtd(false);
     settings.ResolveExternals(false);
-    doc.LoadXml(winrt::to_hstring(body), settings);
+    // DTDs stay prohibited, whose entities can expand a small document
+    // without bound, so a DOCTYPE is cut out rather than read.
+    doc.LoadXml(winrt::to_hstring(StripDoctype(body)), settings);
     auto root = doc.DocumentElement();
     bool atom = std::wstring(root.NodeName()).ends_with(L"feed");
     wx::IXmlNode channel = atom ? root : nullptr;
@@ -6923,11 +7299,18 @@ void ParseFeed(std::string const& body, Feed& feed) {
         if (name != L"item" && name != L"entry") continue;
         FeedItem item;
         item.title = ChildValue(c, L"title");
-        item.link = atom ? ChildValue(c, L"link", L"href")
-                         : ChildValue(c, L"link");
-        item.image = ChildValue(c, L"thumbnail", L"url");
-        if (item.image.empty()) item.image = ChildValue(c, L"content", L"url");
-        if (item.image.empty()) item.image = ChildValue(c, L"enclosure", L"url");
+        item.link = Trim(atom ? ChildValue(c, L"link", L"href")
+                              : ChildValue(c, L"link"));
+        // The shell opens whatever a link names, so only a web page is kept.
+        if (!IsWebUrl(item.link)) item.link.clear();
+        // Start loads an image as the tile draws, so only a web URL is kept.
+        for (auto local : {L"thumbnail", L"content", L"enclosure"}) {
+            std::wstring image = Trim(ChildValue(c, local, L"url"));
+            if (IsWebUrl(image)) {
+                item.image = image;
+                break;
+            }
+        }
         std::wstring date = atom ? ChildValue(c, L"published") : ChildValue(c, L"pubDate");
         if (date.empty()) date = ChildValue(c, atom ? L"updated" : L"date");
         item.published = FeedDate(date);
@@ -6940,10 +7323,16 @@ void ParseFeed(std::string const& body, Feed& feed) {
 
 // FEED FETCHER
 // Fetches a feed and parses it (ParseFeed) into its title and newest 5
-// items; the returned feed has no `parsed` time when either step fails.
+// items; the returned feed has no `parsed` time when either step fails, or
+// when `url` is not a web URL.
 Feed FetchFeed(std::wstring const& url) {
     Feed feed;
     feed.fetched = GetTickCount64();
+    // A layout saved by an older build, or edited by hand, may name any scheme.
+    if (!IsWebUrl(url)) {
+        Log(L"[rss] %s: not a web address", url.c_str());
+        return feed;
+    }
     std::string body = HttpGet(url);
     if (body.empty()) {
         Log(L"[rss] %s: no response", url.c_str());
@@ -8872,7 +9261,7 @@ bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
 bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
     retry = false;
     std::string bytes;
-    if (uri.starts_with(L"http")) {
+    if (IsWebUrl(uri)) {
         DWORD status = 0;
         bytes = HttpGet(uri, &status);
         if (status < 200 || status >= 300) {
@@ -9001,11 +9390,13 @@ xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
 // GLASS CUSTOM ICON MAKER
 // Makes custom icon `uri` in glass, `w` by `h`, fitted whole or with `fill`
 // cropped to fill (to a circle when `circle`), or returns `appIcon` while
-// it decodes and when it cannot (GlassUriBitmap).
+// it decodes and when it cannot (GlassUriBitmap) or may not
+// (IsLoadableImageUri, a file on a network path only with `network`).
 FrameworkElement GlassCustomIcon(FrameworkElement const& appIcon,
                                  std::wstring const& uri, double w, double h,
-                                 bool fill = false, bool circle = false) {
-    if (!(uri.starts_with(L"http") || uri.starts_with(L"file:"))) {
+                                 bool fill = false, bool circle = false,
+                                 bool network = false) {
+    if (!IsLoadableImageUri(uri, network)) {
         return appIcon;
     }
     auto bitmap = GlassUriBitmap(uri, std::max(w, h));
@@ -12312,10 +12703,12 @@ std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
 
 
 // URI IMAGE MAKER
-// Makes an Image for a web or file URL, or nullptr for anything else, such
-// as a package image that ResolveAppImages found no file for.
-xc::Image UriImage(std::wstring const& src, xm::Stretch stretch) {
-    if (!(src.starts_with(L"http") || src.starts_with(L"file:"))) {
+// Makes an Image for a web or file URL (IsLoadableImageUri, a file on a
+// network path only with `network`), or nullptr for anything else, such as
+// a package image that ResolveAppImages found no file for.
+xc::Image UriImage(std::wstring const& src, xm::Stretch stretch,
+                   bool network = false) {
+    if (!IsLoadableImageUri(src, network)) {
         return nullptr;
     }
     try {
@@ -12436,12 +12829,13 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 // Overlays `appLogo` with a notification's logo or a custom icon from web or
 // file URI `src` once it loads, `size` wide and `height` (0 for `size`) tall,
 // cropped to fill (to a circle when `circle`) or fitted whole when `fit`;
-// else returns `appLogo` alone.
+// else, or when `src` may not be loaded (IsLoadableImageUri, a file on a
+// network path only with `network`), returns `appLogo` alone.
 FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
                              std::wstring const& src, bool circle,
                              double size = kBrandLogo, bool fit = false,
-                             double height = 0) {
-    if (!(src.starts_with(L"http") || src.starts_with(L"file:"))) {
+                             double height = 0, bool network = false) {
+    if (!IsLoadableImageUri(src, network)) {
         return appLogo;
     }
     try {
@@ -12507,13 +12901,18 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
     } else {
         icon = AppImage(chrome.id, size, true, true);
     }
+    // The user chose a custom icon, so it may be on a network path.
     if (GlassIcons()) {
         return boxW > 0 ? GlassCustomIcon(icon, chrome.image, boxW,
-                                          boxH > 0 ? boxH : boxW)
-                        : GlassCustomIcon(icon, chrome.image, size, size);
+                                          boxH > 0 ? boxH : boxW, false,
+                                          false, true)
+                        : GlassCustomIcon(icon, chrome.image, size, size,
+                                          false, false, true);
     }
-    return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH)
-                    : OverlayLogo(icon, chrome.image, false, size, true);
+    return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH,
+                                  true)
+                    : OverlayLogo(icon, chrome.image, false, size, true, 0,
+                                  true);
 }
 
 
@@ -12713,7 +13112,8 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
         img = xc::Image();
         img.Source(IconBitmap(thumb.image));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb.uri, xm::Stretch::UniformToFill))) {
+    } else if ((img = UriImage(thumb.uri, xm::Stretch::UniformToFill,
+                               true))) {
         // Decoded near tile size, not at the photo's own.
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
             bitmap.DecodePixelWidth(512);
@@ -12777,7 +13177,8 @@ xc::Grid GalleryFace(std::shared_ptr<JumpThumb const> const& thumb,
         img = xc::Image();
         img.Source(GalleryBitmap(thumb));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb->uri, xm::Stretch::UniformToFill))) {
+    } else if ((img = UriImage(thumb->uri, xm::Stretch::UniformToFill,
+                               true))) {
         // Decoded near tile size, not at the photo's own.
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
             bitmap.DecodePixelWidth(kGalleryPx[std::size(kGalleryPx) - 1]);
@@ -12944,7 +13345,7 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
     } else {
         base = hero;
     }
-    auto img = UriImage(logo, xm::Stretch::Uniform);
+    auto img = UriImage(logo, xm::Stretch::Uniform, true);
     // In glass the logo waits for its decode (DecodeGlassUris redraws), on
     // the icon face, and is left out if it cannot be decoded.
     bool glassLogo = img && GlassIcons();
@@ -14851,10 +15252,10 @@ std::wstring Trim(std::wstring const& s) {
 }
 
 
-// FEED URL NORMALIZER
-// Normalizes a typed feed address, taking https when it has no scheme;
-// empty for blank text.
-std::wstring FeedUrl(std::wstring const& text) {
+// TYPED ADDRESS COMPLETER
+// Completes a typed address: trimmed, with https:// before one that has no
+// "://"; empty for blank text.
+std::wstring CompleteAddress(std::wstring const& text) {
     std::wstring url = Trim(text);
     if (!url.empty() && url.find(L"://") == std::wstring::npos) {
         url = L"https://" + url;
@@ -14863,19 +15264,29 @@ std::wstring FeedUrl(std::wstring const& text) {
 }
 
 
+// FEED URL NORMALIZER
+// Normalizes a typed feed address, taking https when it has no scheme
+// (CompleteAddress); empty for blank text or anything but a web URL
+// (IsWebUrl).
+std::wstring FeedUrl(std::wstring const& text) {
+    std::wstring url = CompleteAddress(text);
+    return IsWebUrl(url) ? url : L"";
+}
+
+
 // CALENDAR URL NORMALIZER
 // Normalizes a typed calendar address to its feed key, "ics:" and an https
 // URL, taking webcal as https and https when it has no scheme; empty for
-// blank text or any other scheme.
+// blank text, any other scheme or no host.
 std::wstring CalendarUrl(std::wstring const& text) {
-    std::wstring url = FeedUrl(text);
+    std::wstring url = CompleteAddress(text);
     std::wstring scheme = Lower(url.substr(0, url.find(L"://") + 3));
     if (scheme == L"webcal://") {
         url = L"https://" + url.substr(9);
     } else if (scheme != L"https://") {
         return {};
     }
-    return L"ics:" + url;
+    return IsWebUrl(url) ? L"ics:" + url : L"";
 }
 
 
@@ -15187,7 +15598,8 @@ void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
             return std::wstring(
                 calendar ? L"Type the https:// or webcal:// address of an ICS "
                            L"calendar."
-                         : L"Type the address of an RSS or Atom feed.");
+                         : L"Type the http:// or https:// address of an RSS "
+                           L"or Atom feed.");
         }
         apply(changed);
         return std::wstring();
@@ -15429,6 +15841,13 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         }
         if (link.empty()) {
             link = own;
+        }
+        // The shell would run a file or any other scheme a hand-edited
+        // layout.json or a feed names, so only a web page is opened.
+        link = Trim(link);
+        if (!IsWebUrl(link)) {
+            Log(L"[tile] not opening %s, not a web address", link.c_str());
+            return;
         }
         if ((INT_PTR)ShellExecuteW(nullptr, L"open", link.c_str(), nullptr,
                                    nullptr, SW_SHOWNORMAL) > 32) {
@@ -19479,7 +19898,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                     std::wstring url = FeedUrl(text);
                     if (url.empty()) {
                         return std::wstring(
-                            L"Type the address of an RSS or Atom feed.");
+                            L"Type the http:// or https:// address of an "
+                            L"RSS or Atom feed.");
                     }
                     PreviewTileEdit(e, [&](Tile& t) { t.id = L"rss:" + url; });
                     return std::wstring();
@@ -19687,7 +20107,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                                     calendar ? L"Type the https:// or "
                                                L"webcal:// address of an ICS "
                                                L"calendar."
-                                             : L"Type the address of an RSS "
+                                             : L"Type the http:// or "
+                                               L"https:// address of an RSS "
                                                L"or Atom feed.");
                             }
                             mine([&](TileFeed& y) { y.url = url; });
@@ -21369,9 +21790,10 @@ xc::Panel FindFrameRoot() {
 // APPS APPLIER
 // Applies apps the worker enumerated: builds new icons and keeps the rest,
 // lists only Steam games with a Start menu shortcut, as Windows does, but
-// offers all of them to Pin a Steam game (g_steamGames), seeds a layout if
-// there is none yet, hides or shows tiles as their apps went or came back
-// (ReconcileMissingTiles), and redraws the list and tiles.
+// offers all of them to Pin a Steam game (g_steamGames), loads the layout or
+// seeds one if there is none yet (EnsureLayout), hides or shows tiles as
+// their apps went or came back (ReconcileMissingTiles), and redraws the list
+// and tiles; with no new apps, it only tries a layout not yet loaded again.
 // During a drag it leaves them pending, as redrawing would end the drag.
 void ApplyPendingApps() {
     if (g_dragActive) {
@@ -21383,6 +21805,11 @@ void ApplyPendingApps() {
         apps.swap(g_pendingApps);
     }
     if (!apps) {
+        // A layout.json that could not be read is tried again on every pass.
+        if (!g_layoutLoaded && EnsureLayout()) {
+            ReconcileMissingTiles();
+            RenderTiles();
+        }
         return;
     }
     g_apps = std::move(*apps);
@@ -21422,9 +21849,7 @@ void ApplyPendingApps() {
     }
     Log(L"[apps] %zu apps, %zu icons, %zu Steam games", g_apps.size(),
         g_icons.size(), g_steamGames.size());
-    if (g_layout.groups.empty() && !LoadLayout()) {
-        SeedLayout();
-    }
+    EnsureLayout();
     ReconcileMissingTiles();
     RenderAppList();
     RenderTiles();
@@ -21537,10 +21962,59 @@ void ApplyPendingSections() {
 }
 
 
+// Injections that threw in a row, which stops Inject building at
+// kInjectTries until the mod reloads (Remove).
+int g_injectFailures = 0;
+constexpr int kInjectTries = 3;
+// Defined below Inject.
+void Remove();
+
+
+// HIDDEN CHILD RESTORER
+// Restores every element in g_hidden to the visibility Windows gave it and
+// empties g_hidden.
+void RestoreHidden() {
+    for (auto& [el, vis] : g_hidden) {
+        // One try each, so an element that throws keeps no other hidden.
+        try {
+            el.Visibility(vis);
+        } catch (...) {
+        }
+    }
+    g_hidden.clear();
+}
+
+
+// INJECTION ABANDONER
+// Abandons an injection that threw while building in `frame`: removes
+// whatever was built, which restores Windows' Start, and counts the failure.
+void AbandonInjection(xc::Panel const& frame) {
+    // Remove detaches the root from g_frameRoot, which Inject sets only later.
+    g_frameRoot = frame;
+    try {
+        Remove();
+    } catch (...) {
+        Log(L"[inject] removing the failed UI threw");
+    }
+    // What Windows' Start is left as, for telling why it does not show.
+    LogFrame(frame);
+    g_injectFailures++;
+    Log(L"[inject] abandoned, failure %d of %d%s", g_injectFailures,
+        kInjectTries,
+        g_injectFailures >= kInjectTries
+            ? L"; Windows' Start stays until the mod reloads"
+            : L"");
+}
+
+
 // THE INJECTOR
 // Injects the mod's UI into Start once FrameRoot exists, hiding Start's own
-// children; safe to call repeatedly.
+// children, or removes what it built if building throws (AbandonInjection);
+// safe to call repeatedly.
 void Inject() {
+    xc::Panel frame{nullptr};
+    // Set from before Windows' children are hidden until the UI is complete.
+    bool building = false;
     try {
         // Before ApplyPendingApps, whose first LoadLayout follows All apps.
         ApplyPendingStart();
@@ -21549,7 +22023,7 @@ void Inject() {
         ApplyPendingLive();
         ApplyPendingJump();
         ApplyPendingFiles();
-        auto frame = FindFrameRoot();
+        frame = FindFrameRoot();
         if (!frame) {
             return;
         }
@@ -21559,12 +22033,17 @@ void Inject() {
                 return;
             }
         }
+        if (g_injectFailures >= kInjectTries) {
+            return;
+        }
 
+        building = true;
         g_dispatcher = Window::Current().Dispatcher();
         // Left on the tree of a Start that rebuilt its UI.
         RestoreOverrides();
         ForgetCompanion();
-        g_hidden.clear();
+        // Restored, not dropped, so g_hidden never records the mod's collapse.
+        RestoreHidden();
         for (auto const& child : frame.Children()) {
             // AnimationRoot stays, showing only the mobile device panel.
             auto grid = child.try_as<xc::Grid>();
@@ -21738,6 +22217,8 @@ void Inject() {
         auto bounds = Window::Current().Bounds();
         Log(L"[inject] done; window %.0fx%.0f, root width %.0f", bounds.Width,
             bounds.Height, g_root.Width());
+        building = false;
+        g_injectFailures = 0;
     } catch (winrt::hresult_error const& e) {
         Log(L"[inject] failed: %08X %s", e.code().value, e.message().c_str());
     } catch (std::exception const& e) {
@@ -21745,12 +22226,16 @@ void Inject() {
     } catch (...) {
         Log(L"[inject] failed: unknown exception");
     }
+    if (building) {
+        AbandonInjection(frame);
+    }
 }
 
 
 // THE REMOVER
 // Removes the mod's UI and restores Start's own children and the properties
-// placement overrode.
+// placement overrode, when the mod unloads or an injection failed
+// (AbandonInjection).
 void Remove() {
     Log(L"[remove] on thread %u, UI %s", GetCurrentThreadId(),
         g_injected ? L"injected" : L"not injected");
@@ -21768,11 +22253,10 @@ void Remove() {
                 frame.Children().RemoveAt(index);
             }
         }
-        for (auto& [el, vis] : g_hidden) {
-            el.Visibility(vis);
-        }
     } catch (...) {
     }
+    // Outside the detach's try, so a root that will not detach hides nothing.
+    RestoreHidden();
     RestoreOverrides();
     ForgetCompanion();
     // The cursor is the CoreWindow's, which outlives the mod's UI.
@@ -21833,10 +22317,8 @@ void Remove() {
     g_previewGroup = -1;
     g_insertGroup = -1;
     g_hoverArea = -1;
-    g_hidden.clear();
     g_frameRoot = nullptr;
     g_letterHeaders.clear();
-    g_icons.clear();
     g_bigIcons.clear();
     g_bigIconsAsked.clear();
     g_bigIconQueue.clear();
@@ -21868,7 +22350,13 @@ void Remove() {
     g_jumpOverlay = nullptr;
     g_jumpLetters = nullptr;
     g_tileColumns = nullptr;
-    g_dispatcher = nullptr;
+    // Kept after a failed injection: the worker sends an unchanged app's icon
+    // only once, and other threads still read the dispatcher.
+    if (g_unloading) {
+        g_icons.clear();
+        g_dispatcher = nullptr;
+        g_injectFailures = 0;
+    }
     g_injected = false;
     Log(L"[remove] done");
 }
@@ -21906,40 +22394,93 @@ HWND FindStartWindow() {
 }
 
 
+// Held by RunFromWindowThread from installing its hook to removing it, as a
+// second hook on the same thread would see the first one's message too.
+std::mutex g_runMutex;
+// The message of a RunFromWindowThread call and the random wParam it must
+// carry, both set once under g_runMutex before the first hook exists.
+std::atomic<UINT> g_runMsg{0};
+std::atomic<uint64_t> g_runCookie{0};
+// The call in flight: its window, and its proc until RunPendingProc takes it.
+std::atomic<HWND> g_runWnd{nullptr};
+std::atomic<void (*)()> g_runProc{nullptr};
+
+
+// RUN COOKIE MAKER
+// Makes the random value that tells RunFromWindowThread's own message from
+// one another process sent under the same registered name.
+uint64_t MakeRunCookie() {
+    // A guessable cookie costs little: the hook runs only the pending proc.
+    try {
+        std::random_device rd;
+        return ((uint64_t)rd() << 32) | rd();
+    } catch (...) {
+        LARGE_INTEGER t{};
+        QueryPerformanceCounter(&t);
+        return (uint64_t)t.QuadPart ^ ((uint64_t)GetCurrentProcessId() << 32);
+    }
+}
+
+
+// PENDING PROC RUNNER
+// Runs the proc of the RunFromWindowThread call in flight, once, when its
+// message reaches its window; the WH_CALLWNDPROC hook procedure.
+LRESULT CALLBACK RunPendingProc(int code, WPARAM wp, LPARAM lp) {
+    auto* cwp = (const CWPSTRUCT*)lp;
+    UINT msg = g_runMsg;
+    if (code == HC_ACTION && msg && cwp->message == msg &&
+        (uint64_t)cwp->wParam == g_runCookie && cwp->hwnd == g_runWnd) {
+        // Taken before the call, so a second delivery finds nothing to run.
+        if (auto proc = g_runProc.exchange(nullptr)) {
+            // An exception unwinding into user32's hook frames ends Start.
+            try {
+                proc();
+            } catch (...) {
+                Log(L"[hook] proc threw");
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+
 // WINDOW THREAD RUNNER
-// Runs `proc` on `hwnd`'s thread through a one-shot WH_CALLWNDPROC hook, and
-// waits for it to finish.
+// Runs `proc` once on `hwnd`'s thread through a one-shot WH_CALLWNDPROC hook
+// (RunPendingProc), one caller at a time, and waits for it to finish.
 void RunFromWindowThread(HWND hwnd, void (*proc)()) {
-    static const UINT msg =
-        RegisterWindowMessageW(L"Windhawk_RunFromWindowThread_" WH_MOD_ID);
     DWORD tid = GetWindowThreadProcessId(hwnd, nullptr);
     if (!tid) {
         return;
     }
+    // Lock-free, so a proc on the window's thread can call this again.
     if (tid == GetCurrentThreadId()) {
         proc();
         return;
     }
-    HHOOK hook = SetWindowsHookExW(
-        WH_CALLWNDPROC,
-        [](int code, WPARAM wp, LPARAM lp) -> LRESULT {
-            auto* cwp = (const CWPSTRUCT*)lp;
-            if (code == HC_ACTION && cwp->message == msg) {
-                // An exception unwinding into user32's hook frames ends Start.
-                try {
-                    ((void (*)())cwp->lParam)();
-                } catch (...) {
-                    Log(L"[hook] proc threw");
-                }
-            }
-            return CallNextHookEx(nullptr, code, wp, lp);
-        },
-        nullptr, tid);
-    if (!hook) {
+    // Callers must hold no lock a proc takes: the wait here ends only when
+    // the window's thread has run every earlier caller's proc.
+    std::lock_guard lock(g_runMutex);
+    if (!g_runMsg) {
+        g_runCookie = MakeRunCookie();
+        g_runMsg =
+            RegisterWindowMessageW(L"Windhawk_RunFromWindowThread_" WH_MOD_ID);
+    }
+    UINT msg = g_runMsg;
+    if (!msg) {
         return;
     }
-    SendMessageW(hwnd, msg, 0, (LPARAM)proc);
-    UnhookWindowsHookEx(hook);
+    g_runWnd = hwnd;
+    g_runProc = proc;
+    HHOOK hook =
+        SetWindowsHookExW(WH_CALLWNDPROC, RunPendingProc, nullptr, tid);
+    if (hook) {
+        // The proc stays here in g_runProc: lParam is sent as 0 and ignored.
+        SendMessageW(hwnd, msg, (WPARAM)g_runCookie.load(), 0);
+        UnhookWindowsHookEx(hook);
+    }
+    // Cleared whether or not it ran, so no later message can run a stale proc.
+    g_runProc = nullptr;
+    g_runWnd = nullptr;
 }
 
 
@@ -22046,7 +22587,6 @@ void ApplySettings() {
     if (!g_injected) {
         return;
     }
-    // Must stay idempotent: two live RunFromWindowThread hooks both run this.
     bool look = ReconcileAppearance();
     bool columns = g_layoutLoaded && ReconcileColumns();
     if ((look || columns) && g_layoutLoaded) {
