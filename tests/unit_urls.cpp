@@ -1,9 +1,8 @@
 // =============================================================================
 // URL AND PATH TESTS
 // =============================================================================
-// Pins the mod's URL, path and image source normalizers as they behave today,
-// known defects included, each marked TODO with its issue; included by
-// run.cpp.
+// Pins the mod's URL, path and image source normalizers and the gates on
+// what it fetches, opens and loads; included by run.cpp.
 
 
 // TEST FILE MAKER
@@ -175,7 +174,7 @@ TEST(ResolveWebUrl_JoinsAndFilters) {
     CHECK_EQ(ResolveWebUrl(page, L"javascript:alert(1)"), L"");
     CHECK_EQ(ResolveWebUrl(page, L"file:///C:/x.png"), L"");
     CHECK_EQ(ResolveWebUrl(page, L"ftp://b.com/x.png"), L"");
-    // TODO: #71 may refuse loopback and private hosts a fetched page names.
+    // A loopback or private host passes, as #71 left refusing them out.
     CHECK_EQ(ResolveWebUrl(page, L"http://127.0.0.1:8080/icon.png"),
              L"http://127.0.0.1:8080/icon.png");
     CHECK_EQ(ResolveWebUrl(L"", L"https://b.com/x"), L"https://b.com/x");

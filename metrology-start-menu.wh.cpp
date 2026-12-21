@@ -6224,6 +6224,10 @@ struct AppLive {
 // face shows.
 constexpr size_t kDescriptionMax = 600;
 
+// The most characters of a feed item's description that are read at all,
+// markup included, which bounds the work a feed can ask of HtmlToText.
+constexpr size_t kDescriptionSourceMax = 1 << 18;
+
 // A feed's item as FetchFeed reads it, its description as plain text.
 struct FeedItem {
     std::wstring title, link, image, description;
@@ -6803,7 +6807,7 @@ std::wstring ChildValue(wx::IXmlNode const& parent, wchar_t const* local,
 
 // TAG STRIPPER
 // Strips the HTML tags from `html`, a space for any but an inline one, and
-// drops comments, scripts and styles whole.
+// drops comments, scripts and styles whole, in time linear in its length.
 std::wstring StripTags(std::wstring const& html) {
     static constexpr wchar_t const* kInline[] = {
         L"a", L"abbr", L"b", L"cite", L"code", L"em", L"font", L"i",
@@ -6813,11 +6817,15 @@ std::wstring StripTags(std::wstring const& html) {
     for (auto& c : lower) c = towlower(c);
     std::wstring out;
     size_t n = html.size();
+    // Cleared once no ">" is left, or every later "<" would search to the
+    // end again, quadratic in a run of unclosed tags.
+    bool closes = true;
     for (size_t i = 0; i < n;) {
         wchar_t next = i + 1 < n ? html[i + 1] : 0;
         bool tag = html[i] == L'<' && (iswalpha(next) || next == L'/' ||
                                        next == L'!' || next == L'?');
-        size_t end = tag ? html.find(L'>', i) : std::wstring::npos;
+        size_t end = tag && closes ? html.find(L'>', i) : std::wstring::npos;
+        closes = closes && (!tag || end != std::wstring::npos);
         // A "<" that opens no tag, such as "a <b" in text, stays.
         if (end == std::wstring::npos) {
             out += html[i++];
@@ -6850,7 +6858,8 @@ std::wstring StripTags(std::wstring const& html) {
 
 // ENTITY DECODER
 // Decodes the HTML entities in `text`, the common named ones and numeric
-// ones, leaving any it does not know as they are.
+// ones, leaving any it does not know as they are, in time linear in its
+// length.
 std::wstring DecodeEntities(std::wstring const& text) {
     static constexpr std::pair<wchar_t const*, wchar_t> kNamed[] = {
         {L"amp", L'&'},          {L"lt", L'<'},           {L"gt", L'>'},
@@ -6860,12 +6869,22 @@ std::wstring DecodeEntities(std::wstring const& text) {
         {L"rdquo", L'\u201D'},   {L"laquo", L'\u00AB'},   {L"raquo", L'\u00BB'},
         {L"copy", L'\u00A9'},    {L"reg", L'\u00AE'},     {L"trade", L'\u2122'},
         {L"middot", L'\u00B7'},  {L"bull", L'\u2022'}};
+    // The farthest an entity's ";" is from its "&", as in "&#x10FFFF;" with
+    // a character to spare.
+    constexpr size_t kEntityMax = 10;
     std::wstring out;
     for (size_t i = 0; i < text.size(); i++) {
-        size_t semi = text[i] == L'&' ? text.find(L';', i + 1)
-                                      : std::wstring::npos;
+        size_t semi = std::wstring::npos;
+        // Looked for only that far, as a search to the end for each "&"
+        // would be quadratic in a run of them.
+        if (text[i] == L'&') {
+            size_t last = std::min(text.size() - 1, i + kEntityMax);
+            for (size_t k = i + 1; k <= last && semi == std::wstring::npos; k++) {
+                if (text[k] == L';') semi = k;
+            }
+        }
         // Entities are short, so a far ";" means a lone "&".
-        if (semi == std::wstring::npos || semi - i > 10) {
+        if (semi == std::wstring::npos) {
             out += text[i];
             continue;
         }
@@ -6930,8 +6949,8 @@ std::wstring HtmlToText(std::wstring const& html) {
 
 // FEED DESCRIPTION READER
 // Reads a feed item's description as plain text (HtmlToText), cut to
-// kDescriptionMax: RSS's description, else content:encoded, or Atom's
-// summary, else content.
+// kDescriptionMax, from its first kDescriptionSourceMax characters: RSS's
+// description, else content:encoded, or Atom's summary, else content.
 std::wstring FeedDescription(wx::IXmlNode const& item, bool atom) {
     wchar_t const* names[] = {atom ? L"summary" : L"description",
                               atom ? L"content" : L"encoded"};
@@ -6944,7 +6963,12 @@ std::wstring FeedDescription(wx::IXmlNode const& item, bool atom) {
             auto name = std::wstring(c.NodeName());
             auto colon = name.find(L':');
             if (colon != std::wstring::npos) name = name.substr(colon + 1);
-            if (name == local) text = HtmlToText(std::wstring(c.InnerText()));
+            if (name != local) continue;
+            std::wstring source(c.InnerText());
+            if (source.size() > kDescriptionSourceMax) {
+                source.resize(kDescriptionSourceMax);
+            }
+            text = HtmlToText(source);
         }
     }
     if (text.size() > kDescriptionMax) {
