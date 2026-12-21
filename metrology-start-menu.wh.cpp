@@ -23321,6 +23321,17 @@ void RunFromWindowThread(HWND hwnd, void (*proc)()) {
 // Reads the values of the settings block at the top and applies changes live.
 
 
+// STRING SETTING READER
+// Reads string setting `name` as a copy, "" when it is missing, and frees
+// Windhawk's own.
+std::wstring StringSetting(wchar_t const* name) {
+    PCWSTR value = Wh_GetStringSetting(name);
+    std::wstring s = value;
+    Wh_FreeStringSetting(value);
+    return s;
+}
+
+
 // SETTINGS LOADER
 // Loads the Windhawk settings into g_settings, clamped to their ranges, with
 // a missing value at its default; safe on any thread.
@@ -23345,23 +23356,18 @@ void LoadSettings() {
     g_settings.fullAppColumns = number(L"fullScreenAppColumns", 3, 1, 6);
     // A missing or unknown value reads as its first, default, name.
     for (auto const& spec : kChoices) {
-        PCWSTR value = Wh_GetStringSetting(spec.key);
-        g_settings.*spec.setting = IndexOf(spec.names, value, 0);
-        Wh_FreeStringSetting(value);
+        g_settings.*spec.setting = IndexOf(spec.names, StringSetting(spec.key), 0);
     }
     // Two cells per Medium tile; a missing value reads "", which is 3.
-    PCWSTR across = Wh_GetStringSetting(L"mediumTilesAcross");
-    g_settings.groupCells = wcscmp(across, L"4") == 0 ? 8 : 6;
-    Wh_FreeStringSetting(across);
+    g_settings.groupCells = StringSetting(L"mediumTilesAcross") == L"4" ? 8 : 6;
     // Indexes a string setting's value among `names`, the default first, so a
     // missing or unknown value reads 0.
     auto option = [](wchar_t const* name, std::initializer_list<wchar_t const*> names) {
-        PCWSTR value = Wh_GetStringSetting(name);
+        std::wstring value = StringSetting(name);
         int index = 0;
         for (int i = 0; i < (int)names.size(); i++) {
-            if (wcscmp(value, names.begin()[i]) == 0) index = i;
+            if (value == names.begin()[i]) index = i;
         }
-        Wh_FreeStringSetting(value);
         return index;
     };
     g_settings.position = option(L"startPosition", {L"startButton", L"windows", L"fixed"});
@@ -23371,12 +23377,11 @@ void LoadSettings() {
         option(L"liveTileAnimation", {L"slide", L"flip"});
     // 0 is both the default and what a missing value reads.
     g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
-    PCWSTR picture = Wh_GetStringSetting(L"backgroundPicture");
+    std::wstring picture = StringSetting(L"backgroundPicture");
     std::wstring source = PictureSource(picture);
     if (source.empty() && !Trim(picture).empty()) {
-        Log(L"[settings] background picture %s names no picture", picture);
+        Log(L"[settings] background picture %s names no picture", picture.c_str());
     }
-    Wh_FreeStringSetting(picture);
     {
         std::lock_guard lock(g_settings.pictureMutex);
         g_settings.picture = source;
