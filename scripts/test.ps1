@@ -23,9 +23,7 @@ $Tests = Join-Path $Root 'tests'
 $meta = Read-ModMetadata $ModFile
 if (-not $meta.id -or -not $meta.version) { throw 'Missing @id or @version' }
 
-$buildDir = Join-Path $env:TEMP 'windhawk-mod-build'
-New-Item -ItemType Directory $buildDir -Force | Out-Null
-$exe = Join-Path $buildDir "$($meta.id)-tests.exe"
+$exe = Join-Path (Get-BuildDir $ModFile) "$($meta.id)-tests.exe"
 
 # The mod takes a minute to compile, so an exe newer than its sources is kept.
 $sources = @(Get-Item $ModFile, (Join-Path $PSScriptRoot 'build-common.ps1')) +

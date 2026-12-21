@@ -51,14 +51,12 @@ function Invoke-Deploy([string] $builtDll) {
 # =============================================================================
 # MAIN
 # =============================================================================
-# Builds into %TEMP%, then deploys unless -BuildOnly.
+# Builds into this checkout's folder in %TEMP%, then deploys unless -BuildOnly.
 
 $meta = Read-ModMetadata $ModFile
 if (-not $meta.id -or -not $meta.version) { throw 'Missing @id or @version' }
 
-$buildDir = Join-Path $env:TEMP 'windhawk-mod-build'
-New-Item -ItemType Directory $buildDir -Force | Out-Null
-$builtDll = Join-Path $buildDir "$($meta.id).dll"
+$builtDll = Join-Path (Get-BuildDir $ModFile) "$($meta.id).dll"
 
 Invoke-Compiler (Get-CompilerArgs $meta $ModFile $builtDll -Dll) $builtDll
 Write-Host "Built $builtDll"

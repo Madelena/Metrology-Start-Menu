@@ -40,6 +40,21 @@ function Read-ModMetadata([string] $path) {
 # Runs clang++ with the same flags Windhawk 1.7 uses for an x64 mod.
 
 
+# BUILD FOLDER FINDER
+# Finds, creating it, the build folder for the checkout holding $modFile:
+# %TEMP%\windhawk-mod-build\<hash of its path>, so builds running in several
+# worktrees at once do not overwrite each other's output.
+function Get-BuildDir([string] $modFile) {
+    $path = (Resolve-Path $modFile).Path.ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $hash = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($path))
+    $name = -join ($hash[0..3] | ForEach-Object { $_.ToString('x2') })
+    $dir = Join-Path $env:TEMP "windhawk-mod-build\$name"
+    New-Item -ItemType Directory $dir -Force | Out-Null
+    return $dir
+}
+
+
 # COMPILER ARGUMENT LISTER
 # Lists clang++'s arguments for compiling $source to $output with the mod's
 # flags and its @compilerOptions: the mod's DLL with -Dll, else a console exe
