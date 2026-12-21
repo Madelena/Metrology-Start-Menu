@@ -294,13 +294,23 @@ differ from their default:
 
 - `SaveLayout` drops empty groups, as Windows 10 did, but keeps one with
   missing tiles. It arranges each group first, so new tiles get cells.
+  It writes `layout.json.part` and renames it over the file
+  (`WriteFileAtomic`), so an interrupted or failed save leaves the old
+  file whole.
 - `LoadLayout` syncs the grid first, clamps values, reflows groups saved at
-  another `cells`, and returns false when the file is missing or does not
-  parse. `version` is written but not read.
+  another `cells`, and answers one of three ways. Loaded sets
+  `g_layoutLoaded`. Absent means there is no file, or one that did not
+  parse (an empty one, or a value of the wrong type), which it has moved
+  aside to `layout.json.bad`. Unreadable means the file could not be
+  opened, read (`ReadWholeFile`) or moved aside now: it is left alone and
+  tried again on every pass. `version` is written but not read.
+- `SaveLayout` writes nothing while `g_layoutLoaded` is false, so no caller
+  can replace a layout that was never read.
 - `LayoutToJson` and `LayoutFromJson` hold the JSON itself, with no file
   access or globals, so `tests/` can round-trip them.
-- `SeedLayout` runs from `ApplyPendingApps` when there is no layout once
-  apps are known: a fixed list of well-known ids, topped up to 6 tiles.
+- `SeedLayout` runs from `ApplyPendingApps`, through `EnsureLayout`, only
+  when `LoadLayout` answered Absent and apps are known: a fixed list of
+  well-known ids, topped up to 6 tiles.
 
 **Settings that also have a menu.** Each appearance choice is a `Choice`,
 its value in effect and the Windhawk setting last seen, described in

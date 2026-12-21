@@ -1262,6 +1262,91 @@ std::wstring LayoutPath() {
 }
 
 
+// ATOMIC FILE WRITER
+// Writes `bytes` as the whole of file `path` through `<path>.part`, renamed
+// over it only once written and flushed; false, with the old file intact and
+// GetLastError saying why, when it cannot.
+bool WriteFileAtomic(std::wstring const& path, std::string_view bytes) {
+    std::wstring part = path + L".part";
+    HANDLE h = CreateFileW(part.c_str(), GENERIC_WRITE, 0, nullptr,
+                           CREATE_ALWAYS, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    DWORD written = 0;
+    bool ok = WriteFile(h, bytes.data(), (DWORD)bytes.size(), &written, nullptr);
+    if (ok && written != bytes.size()) {
+        // A short write succeeds, so it is given an error of its own.
+        SetLastError(ERROR_WRITE_FAULT);
+        ok = false;
+    }
+    ok = ok && FlushFileBuffers(h);
+    DWORD error = GetLastError();
+    CloseHandle(h);
+    if (ok && !MoveFileExW(part.c_str(), path.c_str(),
+                           MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        error = GetLastError();
+        ok = false;
+    }
+    if (!ok) {
+        DeleteFileW(part.c_str());
+        SetLastError(error);
+    }
+    return ok;
+}
+
+
+// What ReadWholeFile made of a file.
+enum class FileRead {
+    Read,        // its bytes are in `out`
+    Absent,      // there is no such file
+    Unreadable,  // it is there, but could not be opened or read whole
+};
+
+// The largest file ReadWholeFile takes, far above any layout.json.
+constexpr LONGLONG kMaxWholeFile = 64 * 1024 * 1024;
+
+
+// WHOLE FILE READER
+// Reads all of file `path` into `out`, telling a missing file from one that
+// could not be opened or read whole, for which GetLastError says why.
+FileRead ReadWholeFile(std::wstring const& path, std::string& out) {
+    out.clear();
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                           OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD error = GetLastError();
+        return error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND
+                   ? FileRead::Absent
+                   : FileRead::Unreadable;
+    }
+    LARGE_INTEGER size{};
+    bool ok = GetFileSizeEx(h, &size);
+    if (ok && size.QuadPart > kMaxWholeFile) {
+        SetLastError(ERROR_FILE_TOO_LARGE);
+        ok = false;
+    }
+    if (ok) {
+        out.resize((size_t)size.QuadPart);
+        DWORD read = 0;
+        ok = ReadFile(h, out.data(), (DWORD)out.size(), &read, nullptr);
+        if (ok && read != out.size()) {
+            // A short read succeeds, so it is given an error of its own.
+            SetLastError(ERROR_READ_FAULT);
+            ok = false;
+        }
+    }
+    DWORD error = GetLastError();
+    CloseHandle(h);
+    if (!ok) {
+        out.clear();
+        SetLastError(error);
+        return FileRead::Unreadable;
+    }
+    return FileRead::Read;
+}
+
+
 // LAYOUT JSON WRITER
 // Writes `layout` as layout.json's text for LayoutFromJson to read back,
 // `cells` being the cells across a group its tiles are arranged for.
@@ -1455,9 +1540,10 @@ std::string LayoutToJson(Layout const& layout, int cells) {
 
 
 // LAYOUT SAVER
-// Saves g_layout as JSON (LayoutToJson), dropping empty groups first as
-// Windows 10 did, and arranging each group so new or overlapping tiles get
-// cells (ArrangeTiles).
+// Saves g_layout as JSON (LayoutToJson) through a part file
+// (WriteFileAtomic), dropping empty groups first as Windows 10 did, and
+// arranging each group so new or overlapping tiles get cells (ArrangeTiles);
+// before a layout is loaded or seeded (g_layoutLoaded) it writes nothing.
 void SaveLayout() {
     // An unloaded version's leftover handlers must not overwrite newer saves.
     if (g_unloading) {
@@ -1473,17 +1559,17 @@ void SaveLayout() {
     for (auto& g : groups) {
         ArrangeTiles(g.tiles, -1);
     }
-
-    std::string utf8 = LayoutToJson(g_layout, g_grid.cells);
-    HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_WRITE, 0, nullptr,
-                           CREATE_ALWAYS, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        Log(L"[layout] save failed: %u", GetLastError());
+    // Until LoadLayout or SeedLayout says so, the file may be a layout that
+    // could not be read, which g_layout must not replace.
+    if (!g_layoutLoaded) {
         return;
     }
-    DWORD written;
-    WriteFile(h, utf8.data(), (DWORD)utf8.size(), &written, nullptr);
-    CloseHandle(h);
+
+    std::string utf8 = LayoutToJson(g_layout, g_grid.cells);
+    if (!WriteFileAtomic(LayoutPath(), utf8)) {
+        Log(L"[layout] save failed, layout.json left as it was: %u",
+            GetLastError());
+    }
 }
 
 
@@ -1584,10 +1670,17 @@ int ChoiceIndex(ChoiceSpec const& spec, std::wstring_view name, int fallback) {
 }
 
 
+// The last row and column LayoutFromJson lets a saved tile sit at: far below
+// any real group, and the last cell of the widest one, 8 across.
+constexpr int kMaxTileRow = 10000;
+constexpr int kMaxTileCol = 7;
+
+
 // LAYOUT JSON READER
 // Reads layout.json's text into a Layout as it was saved, its tiles neither
-// reflowed nor arranged, and into `cells` the cells across a group it was
-// saved for; nullopt when `utf8` does not parse.
+// reflowed nor arranged but their cells clamped, and into `cells` the cells
+// across a group it was saved for; nullopt when `utf8` does not parse, and
+// winrt::hresult_error thrown when a value has the wrong type.
 std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
     wj::JsonObject root{nullptr};
     if (!wj::JsonObject::TryParse(winrt::to_hstring(utf8), root)) {
@@ -1629,8 +1722,12 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
             Tile t{std::wstring(jt.GetNamedString(L"id", L"")),
                    std::clamp((int)jt.GetNamedNumber(L"size", 1), 0, 3),
                    jt.GetNamedBoolean(L"live", true),
-                   (int)jt.GetNamedNumber(L"row", -1),
-                   (int)jt.GetNamedNumber(L"col", -1)};
+                   // Clamped as numbers, so a corrupt cell cannot overflow
+                   // an int or spin ArrangeTiles down millions of rows.
+                   (int)std::clamp(jt.GetNamedNumber(L"row", -1), -1.0,
+                                   (double)kMaxTileRow),
+                   (int)std::clamp(jt.GetNamedNumber(L"col", -1), -1.0,
+                                   (double)kMaxTileCol)};
             t.label = jt.GetNamedString(L"label", L"");
             t.image = jt.GetNamedString(L"image", L"");
             t.siteName = jt.GetNamedString(L"siteName", L"");
@@ -1708,32 +1805,75 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
 }
 
 
+// What LoadLayout made of layout.json.
+enum class LayoutLoad {
+    Loaded,      // g_layout holds it
+    Absent,      // there is none to keep, so a first layout may be seeded
+    Unreadable,  // it is there but was not read, and must not be replaced
+};
+
+
 // LAYOUT LOADER
 // Loads the layout file (LayoutFromJson) into g_layout, first syncing the
-// tile grid to the settings (SyncGrid, which can reflow the layout kept on
-// false), reconciling its column count, appearance and All apps choice, and
-// giving cells to tiles saved without them; false when there is none or it
-// does not parse.
-bool LoadLayout() {
-    // First, so the groups below, or SeedLayout's on false, are arranged for
-    // the group width the settings ask for.
+// tile grid to the settings (SyncGrid, which can reflow the layout kept
+// otherwise), reconciling its column count, appearance and All apps choice,
+// and giving cells to tiles saved without them.
+// - Absent: there is no file, or it did not parse, an empty one included,
+//   and was moved aside to layout.json.bad.
+// - Unreadable: it could not be opened, read or moved aside now, so it is
+//   left alone, g_layoutLoaded unchanged, for a later call to try again.
+LayoutLoad LoadLayout() {
+    // First, so the groups below, or SeedLayout's after Absent, are arranged
+    // for the group width the settings ask for.
     SyncGrid();
-    HANDLE h = CreateFileW(LayoutPath().c_str(), GENERIC_READ, FILE_SHARE_READ,
-                           nullptr, OPEN_EXISTING, 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) {
-        return false;
+    // Whether the file's trouble is logged, as callers retry every 2s.
+    static bool logged = false;
+    std::wstring path = LayoutPath();
+    std::string utf8;
+    FileRead file = ReadWholeFile(path, utf8);
+    if (file == FileRead::Absent) {
+        logged = false;
+        return LayoutLoad::Absent;
     }
-    std::string utf8(GetFileSize(h, nullptr), '\0');
-    DWORD read = 0;
-    ReadFile(h, utf8.data(), (DWORD)utf8.size(), &read, nullptr);
-    CloseHandle(h);
+    if (file == FileRead::Unreadable) {
+        if (!logged) {
+            Log(L"[layout] layout.json cannot be read (error %u), left as it "
+                L"is and tried again; nothing is saved until it loads",
+                GetLastError());
+        }
+        logged = true;
+        return LayoutLoad::Unreadable;
+    }
 
-    int cells = 0;
-    std::optional<Layout> layout = LayoutFromJson(utf8, cells);
-    if (!layout) {
-        Log(L"[layout] layout.json does not parse, starting fresh");
-        return false;
+    // Notepad's UTF-8 byte order mark is not JSON.
+    if (utf8.starts_with("\xEF\xBB\xBF")) {
+        utf8.erase(0, 3);
     }
+    int cells = 0;
+    std::optional<Layout> layout;
+    try {
+        layout = LayoutFromJson(utf8, cells);
+    } catch (winrt::hresult_error const&) {
+        // A value of the wrong type; `layout` stays empty, as for bad JSON.
+    }
+    if (!layout) {
+        if (!MoveFileExW(path.c_str(), (path + L".bad").c_str(),
+                         MOVEFILE_REPLACE_EXISTING)) {
+            if (!logged) {
+                Log(L"[layout] layout.json does not parse and cannot be moved "
+                    L"aside (error %u), left as it is and tried again",
+                    GetLastError());
+            }
+            logged = true;
+            return LayoutLoad::Unreadable;
+        }
+        logged = false;
+        Log(L"[layout] layout.json does not parse (%zu bytes), kept as "
+            L"layout.json.bad, starting fresh",
+            utf8.size());
+        return LayoutLoad::Absent;
+    }
+    logged = false;
     bool reflow = cells != g_grid.cells;
     bool unplaced = false;
     for (auto& g : layout->groups) {
@@ -1757,13 +1897,14 @@ bool LoadLayout() {
     if (save) {
         SaveLayout();
     }
-    return true;
+    return LayoutLoad::Loaded;
 }
 
 
 // LAYOUT SEEDER
 // Seeds a first layout from well-known apps that are installed, falling back
-// to the first apps alphabetically.
+// to the first apps alphabetically, and saves it over layout.json; only for
+// EnsureLayout to call, once LoadLayout answered Absent.
 void SeedLayout() {
     static constexpr wchar_t const* kPreferred[] = {
         L"MSEdge",
@@ -1801,6 +1942,32 @@ void SeedLayout() {
     g_layoutLoaded = true;
     SaveLayout();
     Log(L"[layout] seeded %zu tiles", g_layout.groups[0].tiles.size());
+}
+
+
+// LAYOUT ENSURER
+// Ensures g_layout is the saved layout or, when LoadLayout finds none and
+// the apps are known, a seeded one (SeedLayout); returns true when it loaded
+// or seeded one, and leaves an unreadable layout.json for the next call.
+bool EnsureLayout() {
+    if (g_layoutLoaded && !g_layout.groups.empty()) {
+        return false;
+    }
+    LayoutLoad load = LoadLayout();
+    if (load != LayoutLoad::Absent) {
+        return load == LayoutLoad::Loaded;
+    }
+    if (g_names.empty()) {
+        return false;
+    }
+    if (g_layout.groups.empty()) {
+        SeedLayout();
+    } else {
+        // Tiles pinned before the apps were known are the first layout.
+        g_layoutLoaded = true;
+        SaveLayout();
+    }
+    return true;
 }
 
 
@@ -21369,9 +21536,10 @@ xc::Panel FindFrameRoot() {
 // APPS APPLIER
 // Applies apps the worker enumerated: builds new icons and keeps the rest,
 // lists only Steam games with a Start menu shortcut, as Windows does, but
-// offers all of them to Pin a Steam game (g_steamGames), seeds a layout if
-// there is none yet, hides or shows tiles as their apps went or came back
-// (ReconcileMissingTiles), and redraws the list and tiles.
+// offers all of them to Pin a Steam game (g_steamGames), loads the layout or
+// seeds one if there is none yet (EnsureLayout), hides or shows tiles as
+// their apps went or came back (ReconcileMissingTiles), and redraws the list
+// and tiles; with no new apps, it only tries a layout not yet loaded again.
 // During a drag it leaves them pending, as redrawing would end the drag.
 void ApplyPendingApps() {
     if (g_dragActive) {
@@ -21383,6 +21551,11 @@ void ApplyPendingApps() {
         apps.swap(g_pendingApps);
     }
     if (!apps) {
+        // A layout.json that could not be read is tried again on every pass.
+        if (!g_layoutLoaded && EnsureLayout()) {
+            ReconcileMissingTiles();
+            RenderTiles();
+        }
         return;
     }
     g_apps = std::move(*apps);
@@ -21422,9 +21595,7 @@ void ApplyPendingApps() {
     }
     Log(L"[apps] %zu apps, %zu icons, %zu Steam games", g_apps.size(),
         g_icons.size(), g_steamGames.size());
-    if (g_layout.groups.empty() && !LoadLayout()) {
-        SeedLayout();
-    }
+    EnsureLayout();
     ReconcileMissingTiles();
     RenderAppList();
     RenderTiles();
