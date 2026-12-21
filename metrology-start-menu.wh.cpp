@@ -22331,7 +22331,6 @@ void ApplySettings() {
     if (!g_injected) {
         return;
     }
-    // Must stay idempotent: two live RunFromWindowThread hooks both run this.
     bool look = ReconcileAppearance();
     bool columns = g_layoutLoaded && ReconcileColumns();
     if ((look || columns) && g_layoutLoaded) {
