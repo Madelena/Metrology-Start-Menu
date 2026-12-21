@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.17.1
+// @version         0.17.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -19155,7 +19155,30 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         adders.emplace_back(prefix, add);
     };
 
-    rows.Children().Append(SettingsHeading(L"Appearance", true));
+    std::wstring site = SiteUrl(tile.id);
+    if (!site.empty()) {
+        rows.Children().Append(SettingsHeading(L"Website", true));
+        rows.Children().Append(RowCard(
+            L"Link", L"The web page the tile opens.",
+            SettingsTextBox(site, L"Web page address",
+                            [e](std::wstring const& text) {
+                std::wstring url = WebsiteUrl(text);
+                if (url.empty()) {
+                    return std::wstring(
+                        L"Type the http:// or https:// address of a web page.");
+                }
+                PreviewTileEdit(e, [&](Tile& t) {
+                    if (SiteUrl(t.id) == url) return;
+                    t.id = std::wstring(kWebsitePrefix) + url;
+                    // Read again for the new site (RequestWebsites).
+                    t.siteName.clear();
+                    t.siteIcon.clear();
+                });
+                return std::wstring();
+            }),
+            kRowBelow));
+    }
+    rows.Children().Append(SettingsHeading(L"Appearance", site.empty()));
     auto resetName = DialogButton(L"Reset", false, [edit] {
         edit([](Tile& t) { t.label.clear(); }, true);
     });
