@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- A comment before the DOCTYPE, with <!DOCTYPE in it -->
+<!DOCTYPE rss PUBLIC "-//Netscape Communications//DTD RSS 0.91//EN" "http://my.netscape.com/publish/formats/rss-0.91.dtd" [
+  <!-- A comment with ]> and a quote " in it -->
+  <?instruction with ]> in it?>
+  <!ENTITY unused "a value with ]> and ' in it">
+  <!ELEMENT rss (channel)>
+]>
+<rss version="0.91">
+  <channel>
+    <title>Fixture DOCTYPE Feed</title>
+    <item>
+      <title>A DOCTYPE with a subset, cut out &amp; not read</title>
+      <link>https://doctype.example.com/posts/1</link>
+      <pubDate>Tue, 10 Dec 2024 17:00:00 GMT</pubDate>
+      <description>Predefined entities such as &lt;b&gt;bold&lt;/b&gt; &amp;amp; friends still decode</description>
+    </item>
+  </channel>
+</rss>

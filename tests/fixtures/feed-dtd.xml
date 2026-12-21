@@ -7,10 +7,10 @@
   <channel>
     <title>&site;</title>
     <item>
-      <title>An internal entity, expanded: &twice;</title>
+      <title>An internal entity, no longer declared: &twice;</title>
       <link>https://dtd.example.com/posts/1</link>
       <pubDate>Tue, 10 Dec 2024 17:00:00 GMT</pubDate>
-      <description>The parser allows a DOCTYPE today</description>
+      <description>The DOCTYPE is cut out, so its entities are unknown and this is not XML</description>
     </item>
   </channel>
 </rss>

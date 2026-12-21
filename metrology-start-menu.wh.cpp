@@ -2991,11 +2991,70 @@ std::wstring FileUri(std::wstring const& path) {
 }
 
 
+// WEB URL CHECKER
+// Checks whether `text`, once trimmed, is an http:// or https:// URL with a
+// host and no control character, the only kind the mod fetches or opens.
+bool IsWebUrl(std::wstring const& text) {
+    std::wstring url = Trim(text);
+    std::wstring head = Lower(url.substr(0, 8));
+    size_t host = head.starts_with(L"https://")  ? 8
+                  : head.starts_with(L"http://") ? 7
+                                                 : 0;
+    if (!host) {
+        return false;
+    }
+    size_t end = std::min(url.find_first_of(L"/?#\\", host), url.size());
+    // Credentials, as in "user:pw@host", come before the host.
+    size_t at = url.rfind(L'@', end);
+    if (at != std::wstring::npos && at >= host) host = at + 1;
+    bool control = std::any_of(url.begin(), url.end(), [](wchar_t c) {
+        return c < 0x20 || c == 0x7F;
+    });
+    return host < end && url[host] != L':' && !control;
+}
+
+
+// NETWORK PATH CHECKER
+// Checks whether `path` starts with two slashes of either kind, as a UNC
+// path does, so that opening it could reach another host.
+bool IsNetworkPath(std::wstring const& path) {
+    auto slash = [](wchar_t c) { return c == L'\\' || c == L'/'; };
+    return path.size() >= 2 && slash(path[0]) && slash(path[1]);
+}
+
+
+// LOADABLE IMAGE URI CHECKER
+// Checks whether an image may be loaded from `uri`: a web URL (IsWebUrl) or
+// a file: URI of a local path, or with `network` any file: URI, which only
+// a source the user chose may ask for.
+bool IsLoadableImageUri(std::wstring const& uri, bool network = false) {
+    if (IsWebUrl(uri)) {
+        return true;
+    }
+    if (Lower(uri.substr(0, 5)) != L"file:") {
+        return false;
+    }
+    if (network) {
+        return true;
+    }
+    // "file:///" has an empty host, unless a further slash starts one.
+    if (uri.size() < 9 || uri.compare(5, 3, L"///") != 0 || uri[8] == L'/' ||
+        uri[8] == L'\\') {
+        return false;
+    }
+    wchar_t path[4096];
+    DWORD n = ARRAYSIZE(path);
+    // Converted too, as escaped slashes can still spell a network path.
+    return SUCCEEDED(PathCreateFromUrlW(uri.c_str(), path, &n, 0)) &&
+           !IsNetworkPath(path);
+}
+
+
 // IMAGE URI RESOLVER
 // Resolves app `aumid`'s image source to a URI UriImage can load: web URIs
 // pass through, while file, ms-appx, ms-appdata and relative sources (joined
-// to `base`, a notification's baseUri) become file URIs of files that exist,
-// empty when there is none.
+// to `base`, a notification's baseUri) become file URIs of local files that
+// exist, empty when there is none or the source names a network path.
 std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base,
                              std::wstring src, AssetContext const& ctx) {
     constexpr wchar_t kSpace[] = L" \t\r\n";
@@ -3033,12 +3092,17 @@ std::wstring ResolveImageUri(std::wstring const& aumid, std::wstring const& base
             }
             path = buf;
         }
+        // Refused before the probe, which would itself reach the other host.
+        if (IsNetworkPath(path)) {
+            return {};
+        }
         // Apps delete toast images from temp and cache folders over time.
         DWORD attrs = GetFileAttributesW(path.c_str());
         if (attrs == INVALID_FILE_ATTRIBUTES || (attrs & FILE_ATTRIBUTE_DIRECTORY)) {
             return {};
         }
-        return scheme == L"file" ? src : FileUri(path);
+        // Made anew, so that UriImage gets the one form it takes.
+        return FileUri(path);
     }
     size_t bang = aumid.find(L'!');
     if ((scheme != L"ms-appx" && scheme != L"ms-appdata") ||
@@ -6327,6 +6391,10 @@ struct AppLive {
 // face shows.
 constexpr size_t kDescriptionMax = 600;
 
+// The most characters of a feed item's description that are read at all,
+// markup included, which bounds the work a feed can ask of HtmlToText.
+constexpr size_t kDescriptionSourceMax = 1 << 18;
+
 // A feed's item as FetchFeed reads it, its description as plain text.
 struct FeedItem {
     std::wstring title, link, image, description;
@@ -6744,10 +6812,21 @@ std::wstring WebAppOrigin(std::wstring const& id) {
 }
 
 
+// HttpGet's limits in milliseconds: WinHTTP's timeout for each step of a
+// request, and the deadline for the whole of it, which no step's timeout sets.
+constexpr int kHttpResolveMs = 10000;
+constexpr int kHttpConnectMs = 10000;
+constexpr int kHttpSendMs = 10000;
+constexpr int kHttpReceiveMs = 15000;
+constexpr ULONGLONG kHttpDeadlineMs = 30000;
+
+
 // HTTP GETTER
-// Gets a URL's body over WinHTTP, following redirects, cut off past `cap`
+// Gets a URL's body over WinHTTP, following redirects, cut off at `cap`
 // bytes, its HTTP status into `status` and the URL it ended at after any
-// redirects into `finalUrl` when given; empty on failure.
+// redirects into `finalUrl` when given; empty with a status of 0 on failure,
+// which a URL that is not http(s) is, and a body cut short by a timeout,
+// kHttpDeadlineMs or unloading.
 std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
                     std::wstring* finalUrl) {
     if (status) {
@@ -6765,14 +6844,20 @@ std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
     wchar_t extra[2048];
     uc.lpszExtraInfo = extra;
     uc.dwExtraInfoLength = ARRAYSIZE(extra);
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
+    // WinHTTP cracks an ftp: URL too, and would then ask its host over HTTP.
+    if (!IsWebUrl(url) || !WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) {
         return {};
     }
     std::wstring object = std::wstring(path) + extra;
     std::string body;
+    ULONGLONG began = GetTickCount64();
     HINTERNET s = WinHttpOpen(L"MetrologyStartMenu/" WH_MOD_VERSION,
                               WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
                               WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
+    if (s) {
+        WinHttpSetTimeouts(s, kHttpResolveMs, kHttpConnectMs, kHttpSendMs,
+                           kHttpReceiveMs);
+    }
     HINTERNET c = s ? WinHttpConnect(s, host, uc.nPort, 0) : nullptr;
     HINTERNET r = c ? WinHttpOpenRequest(
                           c, L"GET", object.c_str(), nullptr, WINHTTP_NO_REFERER,
@@ -6780,8 +6865,26 @@ std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
                           uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE
                                                               : 0)
                     : nullptr;
-    if (r && WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
-                                WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
+    // No server is sent the user's own credentials, and as the policy leaves
+    // out a host named by its IP address, no challenge is answered at all.
+    DWORD logon = WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH;
+    DWORD noAuth = WINHTTP_DISABLE_AUTHENTICATION;
+    bool safe = r &&
+                WinHttpSetOption(r, WINHTTP_OPTION_AUTOLOGON_POLICY, &logon,
+                                 sizeof(logon)) &&
+                WinHttpSetOption(r, WINHTTP_OPTION_DISABLE_FEATURE, &noAuth,
+                                 sizeof(noAuth));
+    if (r) {
+        // WinHTTP waits 90s for the headers unless told otherwise.
+        DWORD headers = (DWORD)kHttpDeadlineMs;
+        WinHttpSetOption(r, WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT, &headers,
+                         sizeof(headers));
+    }
+    // Whether the body came whole, or as much of it as `cap` allows.
+    bool whole = false;
+    if (safe && !g_unloading &&
+        WinHttpSendRequest(r, WINHTTP_NO_ADDITIONAL_HEADERS, 0,
+                           WINHTTP_NO_REQUEST_DATA, 0, 0, 0) &&
         WinHttpReceiveResponse(r, nullptr)) {
         DWORD size = sizeof(DWORD);
         if (status) {
@@ -6800,18 +6903,52 @@ std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
                 *finalUrl = ended.c_str();
             }
         }
-        DWORD avail = 0;
-        while (WinHttpQueryDataAvailable(r, &avail) && avail &&
-               body.size() < cap) {
+        while (!whole && !g_unloading) {
+            ULONGLONG spent = GetTickCount64() - began;
+            if (spent >= kHttpDeadlineMs) break;
+            // A read may wait no longer than what is left of the deadline.
+            DWORD wait = (DWORD)std::min<ULONGLONG>(kHttpReceiveMs,
+                                                    kHttpDeadlineMs - spent);
+            WinHttpSetOption(r, WINHTTP_OPTION_RECEIVE_TIMEOUT, &wait,
+                             sizeof(wait));
+            DWORD avail = 0;
+            if (!WinHttpQueryDataAvailable(r, &avail)) break;
+            avail = (DWORD)std::min<size_t>(avail, cap - body.size());
+            if (!avail) {
+                whole = true;
+                break;
+            }
             std::string chunk(avail, '\0');
             DWORD read = 0;
-            WinHttpReadData(r, chunk.data(), avail, &read);
+            if (!WinHttpReadData(r, chunk.data(), avail, &read)) break;
             body.append(chunk.data(), read);
+            whole = !read;
+        }
+        // A connection closed early ends the data without an error.
+        DWORD length = 0;
+        size = sizeof(length);
+        if (whole &&
+            WinHttpQueryHeaders(
+                r, WINHTTP_QUERY_CONTENT_LENGTH | WINHTTP_QUERY_FLAG_NUMBER,
+                WINHTTP_HEADER_NAME_BY_INDEX, &length, &size,
+                WINHTTP_NO_HEADER_INDEX) &&
+            body.size() < std::min<size_t>(length, cap)) {
+            whole = false;
         }
     }
     if (r) WinHttpCloseHandle(r);
     if (c) WinHttpCloseHandle(c);
     if (s) WinHttpCloseHandle(s);
+    // Part of a document would be parsed, or saved as an icon, as all of it.
+    if (!whole) {
+        if (!body.empty() && !g_unloading) {
+            Log(L"[http] %s: cut off after %llu ms and %zu bytes", host,
+                GetTickCount64() - began, body.size());
+        }
+        body.clear();
+        if (status) *status = 0;
+        if (finalUrl) finalUrl->clear();
+    }
     return body;
 }
 
@@ -6837,7 +6974,7 @@ std::wstring ChildValue(wx::IXmlNode const& parent, wchar_t const* local,
 
 // TAG STRIPPER
 // Strips the HTML tags from `html`, a space for any but an inline one, and
-// drops comments, scripts and styles whole.
+// drops comments, scripts and styles whole, in time linear in its length.
 std::wstring StripTags(std::wstring const& html) {
     static constexpr wchar_t const* kInline[] = {
         L"a", L"abbr", L"b", L"cite", L"code", L"em", L"font", L"i",
@@ -6847,11 +6984,15 @@ std::wstring StripTags(std::wstring const& html) {
     for (auto& c : lower) c = towlower(c);
     std::wstring out;
     size_t n = html.size();
+    // Cleared once no ">" is left, or every later "<" would search to the
+    // end again, quadratic in a run of unclosed tags.
+    bool closes = true;
     for (size_t i = 0; i < n;) {
         wchar_t next = i + 1 < n ? html[i + 1] : 0;
         bool tag = html[i] == L'<' && (iswalpha(next) || next == L'/' ||
                                        next == L'!' || next == L'?');
-        size_t end = tag ? html.find(L'>', i) : std::wstring::npos;
+        size_t end = tag && closes ? html.find(L'>', i) : std::wstring::npos;
+        closes = closes && (!tag || end != std::wstring::npos);
         // A "<" that opens no tag, such as "a <b" in text, stays.
         if (end == std::wstring::npos) {
             out += html[i++];
@@ -6884,7 +7025,8 @@ std::wstring StripTags(std::wstring const& html) {
 
 // ENTITY DECODER
 // Decodes the HTML entities in `text`, the common named ones and numeric
-// ones, leaving any it does not know as they are.
+// ones, leaving any it does not know as they are, in time linear in its
+// length.
 std::wstring DecodeEntities(std::wstring const& text) {
     static constexpr std::pair<wchar_t const*, wchar_t> kNamed[] = {
         {L"amp", L'&'},          {L"lt", L'<'},           {L"gt", L'>'},
@@ -6894,12 +7036,22 @@ std::wstring DecodeEntities(std::wstring const& text) {
         {L"rdquo", L'\u201D'},   {L"laquo", L'\u00AB'},   {L"raquo", L'\u00BB'},
         {L"copy", L'\u00A9'},    {L"reg", L'\u00AE'},     {L"trade", L'\u2122'},
         {L"middot", L'\u00B7'},  {L"bull", L'\u2022'}};
+    // The farthest an entity's ";" is from its "&", as in "&#x10FFFF;" with
+    // a character to spare.
+    constexpr size_t kEntityMax = 10;
     std::wstring out;
     for (size_t i = 0; i < text.size(); i++) {
-        size_t semi = text[i] == L'&' ? text.find(L';', i + 1)
-                                      : std::wstring::npos;
+        size_t semi = std::wstring::npos;
+        // Looked for only that far, as a search to the end for each "&"
+        // would be quadratic in a run of them.
+        if (text[i] == L'&') {
+            size_t last = std::min(text.size() - 1, i + kEntityMax);
+            for (size_t k = i + 1; k <= last && semi == std::wstring::npos; k++) {
+                if (text[k] == L';') semi = k;
+            }
+        }
         // Entities are short, so a far ";" means a lone "&".
-        if (semi == std::wstring::npos || semi - i > 10) {
+        if (semi == std::wstring::npos) {
             out += text[i];
             continue;
         }
@@ -6964,8 +7116,8 @@ std::wstring HtmlToText(std::wstring const& html) {
 
 // FEED DESCRIPTION READER
 // Reads a feed item's description as plain text (HtmlToText), cut to
-// kDescriptionMax: RSS's description, else content:encoded, or Atom's
-// summary, else content.
+// kDescriptionMax, from its first kDescriptionSourceMax characters: RSS's
+// description, else content:encoded, or Atom's summary, else content.
 std::wstring FeedDescription(wx::IXmlNode const& item, bool atom) {
     wchar_t const* names[] = {atom ? L"summary" : L"description",
                               atom ? L"content" : L"encoded"};
@@ -6978,7 +7130,12 @@ std::wstring FeedDescription(wx::IXmlNode const& item, bool atom) {
             auto name = std::wstring(c.NodeName());
             auto colon = name.find(L':');
             if (colon != std::wstring::npos) name = name.substr(colon + 1);
-            if (name == local) text = HtmlToText(std::wstring(c.InnerText()));
+            if (name != local) continue;
+            std::wstring source(c.InnerText());
+            if (source.size() > kDescriptionSourceMax) {
+                source.resize(kDescriptionSourceMax);
+            }
+            text = HtmlToText(source);
         }
     }
     if (text.size() > kDescriptionMax) {
@@ -7065,16 +7222,68 @@ int64_t SteamNewsMaxAge() {
 }
 
 
+// DOCTYPE STRIPPER
+// Strips the document type declaration before `body`'s root element, its
+// internal subset included, in one pass; returns `body` unchanged when it
+// has none or its declaration never ends.
+//
+// Example: "<?xml version="1.0"?><!DOCTYPE rss [<!ENTITY a "b">]><rss/>"
+// gives "<?xml version="1.0"?><rss/>".
+std::string StripDoctype(std::string const& body) {
+    constexpr size_t npos = std::string::npos;
+    size_t n = body.size();
+    // A UTF-8 byte order mark may come first.
+    size_t i = body.starts_with("\xEF\xBB\xBF") ? 3 : 0;
+    // Only whitespace, comments and processing instructions may precede it.
+    for (;;) {
+        while (i < n && isspace((unsigned char)body[i])) i++;
+        bool comment = body.compare(i, 4, "<!--") == 0;
+        if (!comment && body.compare(i, 2, "<?") != 0) break;
+        size_t end = body.find(comment ? "-->" : "?>", i + 2);
+        if (end == npos) return body;
+        i = end + (comment ? 3 : 2);
+    }
+    if (body.compare(i, 9, "<!DOCTYPE") != 0) {
+        return body;
+    }
+    size_t start = i;
+    bool subset = false;
+    for (i += 9; i < n; i++) {
+        char c = body[i];
+        // Literals, and the subset's comments and instructions, are skipped
+        // whole, as a "]" or ">" inside one ends nothing.
+        if (c == '"' || c == '\'') {
+            i = body.find(c, i + 1);
+        } else if (subset && body.compare(i, 4, "<!--") == 0) {
+            i = body.find("-->", i + 4);
+        } else if (subset && body.compare(i, 2, "<?") == 0) {
+            i = body.find("?>", i + 2);
+        } else if (c == '[') {
+            subset = true;
+        } else if (c == ']') {
+            subset = false;
+        } else if (c == '>' && !subset) {
+            return body.substr(0, start) + body.substr(i + 1);
+        }
+        if (i == npos) break;
+    }
+    return body;
+}
+
+
 // FEED PARSER
 // Parses RSS or Atom document `body` into `feed`'s title and newest 5 items,
-// each with its description (FeedDescription); throws winrt::hresult_error,
-// leaving what it had read, when `body` is not XML.
+// each with its description (FeedDescription) and its link and image only
+// when they are web URLs (IsWebUrl); throws winrt::hresult_error, leaving
+// what it had read, when `body` is not XML or uses an entity its DOCTYPE
+// declared.
 void ParseFeed(std::string const& body, Feed& feed) {
     wx::XmlDocument doc;
     wx::XmlLoadSettings settings;
-    settings.ProhibitDtd(false);
     settings.ResolveExternals(false);
-    doc.LoadXml(winrt::to_hstring(body), settings);
+    // DTDs stay prohibited, whose entities can expand a small document
+    // without bound, so a DOCTYPE is cut out rather than read.
+    doc.LoadXml(winrt::to_hstring(StripDoctype(body)), settings);
     auto root = doc.DocumentElement();
     bool atom = std::wstring(root.NodeName()).ends_with(L"feed");
     wx::IXmlNode channel = atom ? root : nullptr;
@@ -7090,11 +7299,18 @@ void ParseFeed(std::string const& body, Feed& feed) {
         if (name != L"item" && name != L"entry") continue;
         FeedItem item;
         item.title = ChildValue(c, L"title");
-        item.link = atom ? ChildValue(c, L"link", L"href")
-                         : ChildValue(c, L"link");
-        item.image = ChildValue(c, L"thumbnail", L"url");
-        if (item.image.empty()) item.image = ChildValue(c, L"content", L"url");
-        if (item.image.empty()) item.image = ChildValue(c, L"enclosure", L"url");
+        item.link = Trim(atom ? ChildValue(c, L"link", L"href")
+                              : ChildValue(c, L"link"));
+        // The shell opens whatever a link names, so only a web page is kept.
+        if (!IsWebUrl(item.link)) item.link.clear();
+        // Start loads an image as the tile draws, so only a web URL is kept.
+        for (auto local : {L"thumbnail", L"content", L"enclosure"}) {
+            std::wstring image = Trim(ChildValue(c, local, L"url"));
+            if (IsWebUrl(image)) {
+                item.image = image;
+                break;
+            }
+        }
         std::wstring date = atom ? ChildValue(c, L"published") : ChildValue(c, L"pubDate");
         if (date.empty()) date = ChildValue(c, atom ? L"updated" : L"date");
         item.published = FeedDate(date);
@@ -7107,10 +7323,16 @@ void ParseFeed(std::string const& body, Feed& feed) {
 
 // FEED FETCHER
 // Fetches a feed and parses it (ParseFeed) into its title and newest 5
-// items; the returned feed has no `parsed` time when either step fails.
+// items; the returned feed has no `parsed` time when either step fails, or
+// when `url` is not a web URL.
 Feed FetchFeed(std::wstring const& url) {
     Feed feed;
     feed.fetched = GetTickCount64();
+    // A layout saved by an older build, or edited by hand, may name any scheme.
+    if (!IsWebUrl(url)) {
+        Log(L"[rss] %s: not a web address", url.c_str());
+        return feed;
+    }
     std::string body = HttpGet(url);
     if (body.empty()) {
         Log(L"[rss] %s: no response", url.c_str());
@@ -9039,7 +9261,7 @@ bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
 bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
     retry = false;
     std::string bytes;
-    if (uri.starts_with(L"http")) {
+    if (IsWebUrl(uri)) {
         DWORD status = 0;
         bytes = HttpGet(uri, &status);
         if (status < 200 || status >= 300) {
@@ -9168,11 +9390,13 @@ xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
 // GLASS CUSTOM ICON MAKER
 // Makes custom icon `uri` in glass, `w` by `h`, fitted whole or with `fill`
 // cropped to fill (to a circle when `circle`), or returns `appIcon` while
-// it decodes and when it cannot (GlassUriBitmap).
+// it decodes and when it cannot (GlassUriBitmap) or may not
+// (IsLoadableImageUri, a file on a network path only with `network`).
 FrameworkElement GlassCustomIcon(FrameworkElement const& appIcon,
                                  std::wstring const& uri, double w, double h,
-                                 bool fill = false, bool circle = false) {
-    if (!(uri.starts_with(L"http") || uri.starts_with(L"file:"))) {
+                                 bool fill = false, bool circle = false,
+                                 bool network = false) {
+    if (!IsLoadableImageUri(uri, network)) {
         return appIcon;
     }
     auto bitmap = GlassUriBitmap(uri, std::max(w, h));
@@ -12479,10 +12703,12 @@ std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
 
 
 // URI IMAGE MAKER
-// Makes an Image for a web or file URL, or nullptr for anything else, such
-// as a package image that ResolveAppImages found no file for.
-xc::Image UriImage(std::wstring const& src, xm::Stretch stretch) {
-    if (!(src.starts_with(L"http") || src.starts_with(L"file:"))) {
+// Makes an Image for a web or file URL (IsLoadableImageUri, a file on a
+// network path only with `network`), or nullptr for anything else, such as
+// a package image that ResolveAppImages found no file for.
+xc::Image UriImage(std::wstring const& src, xm::Stretch stretch,
+                   bool network = false) {
+    if (!IsLoadableImageUri(src, network)) {
         return nullptr;
     }
     try {
@@ -12603,12 +12829,13 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 // Overlays `appLogo` with a notification's logo or a custom icon from web or
 // file URI `src` once it loads, `size` wide and `height` (0 for `size`) tall,
 // cropped to fill (to a circle when `circle`) or fitted whole when `fit`;
-// else returns `appLogo` alone.
+// else, or when `src` may not be loaded (IsLoadableImageUri, a file on a
+// network path only with `network`), returns `appLogo` alone.
 FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
                              std::wstring const& src, bool circle,
                              double size = kBrandLogo, bool fit = false,
-                             double height = 0) {
-    if (!(src.starts_with(L"http") || src.starts_with(L"file:"))) {
+                             double height = 0, bool network = false) {
+    if (!IsLoadableImageUri(src, network)) {
         return appLogo;
     }
     try {
@@ -12674,13 +12901,18 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
     } else {
         icon = AppImage(chrome.id, size, true, true);
     }
+    // The user chose a custom icon, so it may be on a network path.
     if (GlassIcons()) {
         return boxW > 0 ? GlassCustomIcon(icon, chrome.image, boxW,
-                                          boxH > 0 ? boxH : boxW)
-                        : GlassCustomIcon(icon, chrome.image, size, size);
+                                          boxH > 0 ? boxH : boxW, false,
+                                          false, true)
+                        : GlassCustomIcon(icon, chrome.image, size, size,
+                                          false, false, true);
     }
-    return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH)
-                    : OverlayLogo(icon, chrome.image, false, size, true);
+    return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH,
+                                  true)
+                    : OverlayLogo(icon, chrome.image, false, size, true, 0,
+                                  true);
 }
 
 
@@ -12880,7 +13112,8 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
         img = xc::Image();
         img.Source(IconBitmap(thumb.image));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb.uri, xm::Stretch::UniformToFill))) {
+    } else if ((img = UriImage(thumb.uri, xm::Stretch::UniformToFill,
+                               true))) {
         // Decoded near tile size, not at the photo's own.
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
             bitmap.DecodePixelWidth(512);
@@ -12944,7 +13177,8 @@ xc::Grid GalleryFace(std::shared_ptr<JumpThumb const> const& thumb,
         img = xc::Image();
         img.Source(GalleryBitmap(thumb));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb->uri, xm::Stretch::UniformToFill))) {
+    } else if ((img = UriImage(thumb->uri, xm::Stretch::UniformToFill,
+                               true))) {
         // Decoded near tile size, not at the photo's own.
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
             bitmap.DecodePixelWidth(kGalleryPx[std::size(kGalleryPx) - 1]);
@@ -13111,7 +13345,7 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
     } else {
         base = hero;
     }
-    auto img = UriImage(logo, xm::Stretch::Uniform);
+    auto img = UriImage(logo, xm::Stretch::Uniform, true);
     // In glass the logo waits for its decode (DecodeGlassUris redraws), on
     // the icon face, and is left out if it cannot be decoded.
     bool glassLogo = img && GlassIcons();
@@ -15018,10 +15252,10 @@ std::wstring Trim(std::wstring const& s) {
 }
 
 
-// FEED URL NORMALIZER
-// Normalizes a typed feed address, taking https when it has no scheme;
-// empty for blank text.
-std::wstring FeedUrl(std::wstring const& text) {
+// TYPED ADDRESS COMPLETER
+// Completes a typed address: trimmed, with https:// before one that has no
+// "://"; empty for blank text.
+std::wstring CompleteAddress(std::wstring const& text) {
     std::wstring url = Trim(text);
     if (!url.empty() && url.find(L"://") == std::wstring::npos) {
         url = L"https://" + url;
@@ -15030,19 +15264,29 @@ std::wstring FeedUrl(std::wstring const& text) {
 }
 
 
+// FEED URL NORMALIZER
+// Normalizes a typed feed address, taking https when it has no scheme
+// (CompleteAddress); empty for blank text or anything but a web URL
+// (IsWebUrl).
+std::wstring FeedUrl(std::wstring const& text) {
+    std::wstring url = CompleteAddress(text);
+    return IsWebUrl(url) ? url : L"";
+}
+
+
 // CALENDAR URL NORMALIZER
 // Normalizes a typed calendar address to its feed key, "ics:" and an https
 // URL, taking webcal as https and https when it has no scheme; empty for
-// blank text or any other scheme.
+// blank text, any other scheme or no host.
 std::wstring CalendarUrl(std::wstring const& text) {
-    std::wstring url = FeedUrl(text);
+    std::wstring url = CompleteAddress(text);
     std::wstring scheme = Lower(url.substr(0, url.find(L"://") + 3));
     if (scheme == L"webcal://") {
         url = L"https://" + url.substr(9);
     } else if (scheme != L"https://") {
         return {};
     }
-    return L"ics:" + url;
+    return IsWebUrl(url) ? L"ics:" + url : L"";
 }
 
 
@@ -15354,7 +15598,8 @@ void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
             return std::wstring(
                 calendar ? L"Type the https:// or webcal:// address of an ICS "
                            L"calendar."
-                         : L"Type the address of an RSS or Atom feed.");
+                         : L"Type the http:// or https:// address of an RSS "
+                           L"or Atom feed.");
         }
         apply(changed);
         return std::wstring();
@@ -15596,6 +15841,13 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         }
         if (link.empty()) {
             link = own;
+        }
+        // The shell would run a file or any other scheme a hand-edited
+        // layout.json or a feed names, so only a web page is opened.
+        link = Trim(link);
+        if (!IsWebUrl(link)) {
+            Log(L"[tile] not opening %s, not a web address", link.c_str());
+            return;
         }
         if ((INT_PTR)ShellExecuteW(nullptr, L"open", link.c_str(), nullptr,
                                    nullptr, SW_SHOWNORMAL) > 32) {
@@ -19646,7 +19898,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                     std::wstring url = FeedUrl(text);
                     if (url.empty()) {
                         return std::wstring(
-                            L"Type the address of an RSS or Atom feed.");
+                            L"Type the http:// or https:// address of an "
+                            L"RSS or Atom feed.");
                     }
                     PreviewTileEdit(e, [&](Tile& t) { t.id = L"rss:" + url; });
                     return std::wstring();
@@ -19854,7 +20107,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                                     calendar ? L"Type the https:// or "
                                                L"webcal:// address of an ICS "
                                                L"calendar."
-                                             : L"Type the address of an RSS "
+                                             : L"Type the http:// or "
+                                               L"https:// address of an RSS "
                                                L"or Atom feed.");
                             }
                             mine([&](TileFeed& y) { y.url = url; });
