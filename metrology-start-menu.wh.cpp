@@ -1419,6 +1419,59 @@ FileRead ReadWholeFile(std::wstring const& path, std::string& out) {
 }
 
 
+// FEED SOURCE WRITER
+// Writes a feed added to a tile as its layout.json object.
+wj::JsonObject SourceToJson(TileFeed const& f) {
+    wj::JsonObject j;
+    j.SetNamedValue(L"url", wj::JsonValue::CreateStringValue(f.url));
+    j.SetNamedValue(L"on", wj::JsonValue::CreateBooleanValue(f.on));
+    WriteFeedLook(j, f.look);
+    return j;
+}
+
+
+// NOTE SOURCE WRITER
+// Writes a notes file or folder added to a tile as its layout.json object.
+wj::JsonObject SourceToJson(TileNote const& n) {
+    wj::JsonObject j;
+    j.SetNamedValue(L"path", wj::JsonValue::CreateStringValue(n.path));
+    j.SetNamedValue(L"on", wj::JsonValue::CreateBooleanValue(n.on));
+    if (n.subfolders) {
+        j.SetNamedValue(L"subfolders", wj::JsonValue::CreateBooleanValue(true));
+    }
+    return j;
+}
+
+
+// GALLERY SOURCE WRITER
+// Writes a picture folder or file added to a tile as its layout.json object:
+// a note's, and its order unless by name.
+wj::JsonObject SourceToJson(TileGallery const& x) {
+    wj::JsonObject j = SourceToJson(TileNote{x.path, x.on, x.subfolders});
+    if (x.order != kOrderName) {
+        j.SetNamedValue(L"order", wj::JsonValue::CreateStringValue(
+                                      kGalleryOrderKeys[x.order]));
+    }
+    return j;
+}
+
+
+// SOURCE LIST WRITER
+// Writes a tile's feeds, notes or galleries into `jt` under `key`, an array
+// of their SourceToJson objects with blank ones left out; nothing for none.
+template <typename Source>
+void WriteSources(wj::JsonObject const& jt, wchar_t const* key,
+                  std::vector<Source> const& sources,
+                  std::wstring Source::*path) {
+    if (sources.empty()) return;
+    wj::JsonArray array;
+    for (auto const& s : sources) {
+        if (!BlankSource(s.*path)) array.Append(SourceToJson(s));
+    }
+    jt.SetNamedValue(key, array);
+}
+
+
 // LAYOUT JSON WRITER
 // Writes `layout` as layout.json's text for LayoutFromJson to read back,
 // `cells` being the cells across a group its tiles are arranged for.
@@ -1539,59 +1592,9 @@ std::string LayoutToJson(Layout const& layout, int cells) {
                 jt.SetNamedValue(L"missingSince", wj::JsonValue::CreateNumberValue(
                                                       (double)t.missingSince));
             }
-            if (!t.feeds.empty()) {
-                wj::JsonArray jfeeds;
-                for (auto const& f : t.feeds) {
-                    if (BlankSource(f.url)) continue;
-                    wj::JsonObject jf;
-                    jf.SetNamedValue(L"url", wj::JsonValue::CreateStringValue(f.url));
-                    jf.SetNamedValue(L"on", wj::JsonValue::CreateBooleanValue(f.on));
-                    WriteFeedLook(jf, f.look);
-                    jfeeds.Append(jf);
-                }
-                jt.SetNamedValue(L"feeds", jfeeds);
-            }
-            if (!t.notes.empty()) {
-                wj::JsonArray jnotes;
-                for (auto const& n : t.notes) {
-                    if (BlankSource(n.path)) continue;
-                    wj::JsonObject jn;
-                    jn.SetNamedValue(L"path",
-                                     wj::JsonValue::CreateStringValue(n.path));
-                    jn.SetNamedValue(L"on",
-                                     wj::JsonValue::CreateBooleanValue(n.on));
-                    if (n.subfolders) {
-                        jn.SetNamedValue(
-                            L"subfolders",
-                            wj::JsonValue::CreateBooleanValue(true));
-                    }
-                    jnotes.Append(jn);
-                }
-                jt.SetNamedValue(L"notes", jnotes);
-            }
-            if (!t.galleries.empty()) {
-                wj::JsonArray jgalleries;
-                for (auto const& x : t.galleries) {
-                    if (BlankSource(x.path)) continue;
-                    wj::JsonObject jx;
-                    jx.SetNamedValue(L"path",
-                                     wj::JsonValue::CreateStringValue(x.path));
-                    jx.SetNamedValue(L"on",
-                                     wj::JsonValue::CreateBooleanValue(x.on));
-                    if (x.subfolders) {
-                        jx.SetNamedValue(
-                            L"subfolders",
-                            wj::JsonValue::CreateBooleanValue(true));
-                    }
-                    if (x.order != kOrderName) {
-                        jx.SetNamedValue(L"order",
-                                         wj::JsonValue::CreateStringValue(
-                                             kGalleryOrderKeys[x.order]));
-                    }
-                    jgalleries.Append(jx);
-                }
-                jt.SetNamedValue(L"galleries", jgalleries);
-            }
+            WriteSources(jt, L"feeds", t.feeds, &TileFeed::url);
+            WriteSources(jt, L"notes", t.notes, &TileNote::path);
+            WriteSources(jt, L"galleries", t.galleries, &TileGallery::path);
             if (t.gallerySubfolders) {
                 jt.SetNamedValue(L"gallerySubfolders",
                                  wj::JsonValue::CreateBooleanValue(true));
@@ -1743,6 +1746,57 @@ int IndexOf(Keys const& keys, std::wstring_view name, int fallback) {
 }
 
 
+// FEED SOURCE READER
+// Reads a feed added to a tile from its layout.json object into `f`; false,
+// its other keys unread, for one with no URL.
+bool SourceFromJson(wj::JsonObject const& j, TileFeed& f) {
+    f.url = j.GetNamedString(L"url", L"");
+    if (f.url.empty()) return false;
+    f.on = j.GetNamedBoolean(L"on", true);
+    f.look = ReadFeedLook(j);
+    return true;
+}
+
+
+// NOTE SOURCE READER
+// Reads a notes file or folder added to a tile from its layout.json object
+// into `n`; false, its other keys unread, for one with no path.
+bool SourceFromJson(wj::JsonObject const& j, TileNote& n) {
+    n.path = j.GetNamedString(L"path", L"");
+    if (n.path.empty()) return false;
+    n.on = j.GetNamedBoolean(L"on", true);
+    n.subfolders = j.GetNamedBoolean(L"subfolders", false);
+    return true;
+}
+
+
+// GALLERY SOURCE READER
+// Reads a picture folder or file added to a tile from its layout.json object
+// into `x`; false for one with no path, unlike a note's read whole even so.
+bool SourceFromJson(wj::JsonObject const& j, TileGallery& x) {
+    x.path = j.GetNamedString(L"path", L"");
+    x.on = j.GetNamedBoolean(L"on", true);
+    x.subfolders = j.GetNamedBoolean(L"subfolders", false);
+    x.order = IndexOf(kGalleryOrderKeys, j.GetNamedString(L"order", L""),
+                      x.order);
+    return !x.path.empty();
+}
+
+
+// SOURCE LIST READER
+// Reads a tile's feeds, notes or galleries from the array under `key` in
+// `jt`, keeping those SourceFromJson finds a path in.
+template <typename Source>
+std::vector<Source> ReadSources(wj::JsonObject const& jt, wchar_t const* key) {
+    std::vector<Source> sources;
+    for (auto const& v : jt.GetNamedArray(key, wj::JsonArray())) {
+        Source s;
+        if (SourceFromJson(v.GetObject(), s)) sources.push_back(std::move(s));
+    }
+    return sources;
+}
+
+
 // The last row and column LayoutFromJson lets a saved tile sit at: far below
 // any real group, and the last cell of the widest one, 8 across.
 constexpr int kMaxTileRow = 10000;
@@ -1826,34 +1880,9 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
             t.recentNames = jt.GetNamedBoolean(L"recentNames", false);
             t.feedLook = ReadFeedLook(
                 jt.GetNamedObject(L"feedLook", wj::JsonObject()));
-            for (auto const& fv : jt.GetNamedArray(L"feeds", wj::JsonArray())) {
-                auto jf = fv.GetObject();
-                std::wstring url(jf.GetNamedString(L"url", L""));
-                if (!url.empty()) {
-                    t.feeds.push_back({url, jf.GetNamedBoolean(L"on", true),
-                                       ReadFeedLook(jf)});
-                }
-            }
-            for (auto const& nv : jt.GetNamedArray(L"notes", wj::JsonArray())) {
-                auto jn = nv.GetObject();
-                std::wstring path(jn.GetNamedString(L"path", L""));
-                if (!path.empty()) {
-                    t.notes.push_back(
-                        {path, jn.GetNamedBoolean(L"on", true),
-                         jn.GetNamedBoolean(L"subfolders", false)});
-                }
-            }
-            for (auto const& xv :
-                 jt.GetNamedArray(L"galleries", wj::JsonArray())) {
-                auto jx = xv.GetObject();
-                TileGallery x;
-                x.path = jx.GetNamedString(L"path", L"");
-                x.on = jx.GetNamedBoolean(L"on", true);
-                x.subfolders = jx.GetNamedBoolean(L"subfolders", false);
-                x.order = IndexOf(kGalleryOrderKeys,
-                                  jx.GetNamedString(L"order", L""), x.order);
-                if (!x.path.empty()) t.galleries.push_back(std::move(x));
-            }
+            t.feeds = ReadSources<TileFeed>(jt, L"feeds");
+            t.notes = ReadSources<TileNote>(jt, L"notes");
+            t.galleries = ReadSources<TileGallery>(jt, L"galleries");
             t.gallerySubfolders =
                 jt.GetNamedBoolean(L"gallerySubfolders", false);
             t.galleryOrder =
