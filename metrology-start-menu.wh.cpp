@@ -22138,40 +22138,93 @@ HWND FindStartWindow() {
 }
 
 
+// Held by RunFromWindowThread from installing its hook to removing it, as a
+// second hook on the same thread would see the first one's message too.
+std::mutex g_runMutex;
+// The message of a RunFromWindowThread call and the random wParam it must
+// carry, both set once under g_runMutex before the first hook exists.
+std::atomic<UINT> g_runMsg{0};
+std::atomic<uint64_t> g_runCookie{0};
+// The call in flight: its window, and its proc until RunPendingProc takes it.
+std::atomic<HWND> g_runWnd{nullptr};
+std::atomic<void (*)()> g_runProc{nullptr};
+
+
+// RUN COOKIE MAKER
+// Makes the random value that tells RunFromWindowThread's own message from
+// one another process sent under the same registered name.
+uint64_t MakeRunCookie() {
+    // A guessable cookie costs little: the hook runs only the pending proc.
+    try {
+        std::random_device rd;
+        return ((uint64_t)rd() << 32) | rd();
+    } catch (...) {
+        LARGE_INTEGER t{};
+        QueryPerformanceCounter(&t);
+        return (uint64_t)t.QuadPart ^ ((uint64_t)GetCurrentProcessId() << 32);
+    }
+}
+
+
+// PENDING PROC RUNNER
+// Runs the proc of the RunFromWindowThread call in flight, once, when its
+// message reaches its window; the WH_CALLWNDPROC hook procedure.
+LRESULT CALLBACK RunPendingProc(int code, WPARAM wp, LPARAM lp) {
+    auto* cwp = (const CWPSTRUCT*)lp;
+    UINT msg = g_runMsg;
+    if (code == HC_ACTION && msg && cwp->message == msg &&
+        (uint64_t)cwp->wParam == g_runCookie && cwp->hwnd == g_runWnd) {
+        // Taken before the call, so a second delivery finds nothing to run.
+        if (auto proc = g_runProc.exchange(nullptr)) {
+            // An exception unwinding into user32's hook frames ends Start.
+            try {
+                proc();
+            } catch (...) {
+                Log(L"[hook] proc threw");
+            }
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+
 // WINDOW THREAD RUNNER
-// Runs `proc` on `hwnd`'s thread through a one-shot WH_CALLWNDPROC hook, and
-// waits for it to finish.
+// Runs `proc` once on `hwnd`'s thread through a one-shot WH_CALLWNDPROC hook
+// (RunPendingProc), one caller at a time, and waits for it to finish.
 void RunFromWindowThread(HWND hwnd, void (*proc)()) {
-    static const UINT msg =
-        RegisterWindowMessageW(L"Windhawk_RunFromWindowThread_" WH_MOD_ID);
     DWORD tid = GetWindowThreadProcessId(hwnd, nullptr);
     if (!tid) {
         return;
     }
+    // Lock-free, so a proc on the window's thread can call this again.
     if (tid == GetCurrentThreadId()) {
         proc();
         return;
     }
-    HHOOK hook = SetWindowsHookExW(
-        WH_CALLWNDPROC,
-        [](int code, WPARAM wp, LPARAM lp) -> LRESULT {
-            auto* cwp = (const CWPSTRUCT*)lp;
-            if (code == HC_ACTION && cwp->message == msg) {
-                // An exception unwinding into user32's hook frames ends Start.
-                try {
-                    ((void (*)())cwp->lParam)();
-                } catch (...) {
-                    Log(L"[hook] proc threw");
-                }
-            }
-            return CallNextHookEx(nullptr, code, wp, lp);
-        },
-        nullptr, tid);
-    if (!hook) {
+    // Callers must hold no lock a proc takes: the wait here ends only when
+    // the window's thread has run every earlier caller's proc.
+    std::lock_guard lock(g_runMutex);
+    if (!g_runMsg) {
+        g_runCookie = MakeRunCookie();
+        g_runMsg =
+            RegisterWindowMessageW(L"Windhawk_RunFromWindowThread_" WH_MOD_ID);
+    }
+    UINT msg = g_runMsg;
+    if (!msg) {
         return;
     }
-    SendMessageW(hwnd, msg, 0, (LPARAM)proc);
-    UnhookWindowsHookEx(hook);
+    g_runWnd = hwnd;
+    g_runProc = proc;
+    HHOOK hook =
+        SetWindowsHookExW(WH_CALLWNDPROC, RunPendingProc, nullptr, tid);
+    if (hook) {
+        // The proc stays here in g_runProc: lParam is sent as 0 and ignored.
+        SendMessageW(hwnd, msg, (WPARAM)g_runCookie.load(), 0);
+        UnhookWindowsHookEx(hook);
+    }
+    // Cleared whether or not it ran, so no later message can run a stale proc.
+    g_runProc = nullptr;
+    g_runWnd = nullptr;
 }
 
 
