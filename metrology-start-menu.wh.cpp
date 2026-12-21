@@ -7326,12 +7326,33 @@ std::string StripDoctype(std::string const& body) {
 }
 
 
+// ATOM LINK FINDER
+// Finds an Atom entry's page among its links: the first with rel "alternate"
+// or no rel, else the first of any kind, so a replies or self link that
+// comes first is not taken.
+std::wstring AtomLink(wx::IXmlNode const& entry) {
+    std::wstring any;
+    for (auto const& c : entry.ChildNodes()) {
+        if (c.NodeType() != wx::NodeType::ElementNode) continue;
+        auto name = std::wstring(c.NodeName());
+        auto colon = name.find(L':');
+        if (colon != std::wstring::npos) name = name.substr(colon + 1);
+        std::wstring href = Attr(c, L"href");
+        if (name != L"link" || href.empty()) continue;
+        std::wstring rel = Trim(Attr(c, L"rel"));
+        if (rel.empty() || !_wcsicmp(rel.c_str(), L"alternate")) return href;
+        if (any.empty()) any = href;
+    }
+    return any;
+}
+
+
 // FEED PARSER
-// Parses RSS or Atom document `body` into `feed`'s title and newest 5 items,
-// each with its description (FeedDescription) and its link and image only
-// when they are web URLs (IsWebUrl); throws winrt::hresult_error, leaving
-// what it had read, when `body` is not XML or uses an entity its DOCTYPE
-// declared.
+// Parses RSS 2.0, RSS 1.0 or Atom document `body` into `feed`'s title and
+// newest 5 items, each with its description (FeedDescription) and its link
+// (Atom's by AtomLink) and image only when they are web URLs (IsWebUrl);
+// throws winrt::hresult_error, leaving what it had read, when `body` is not
+// XML or uses an entity its DOCTYPE declared.
 void ParseFeed(std::string const& body, Feed& feed) {
     wx::XmlDocument doc;
     wx::XmlLoadSettings settings;
@@ -7347,15 +7368,21 @@ void ParseFeed(std::string const& body, Feed& feed) {
             if (std::wstring(c.NodeName()) == L"channel") channel = c;
         }
     }
+    // RSS 1.0 keeps its items beside the channel, so the root is read after.
+    bool beside = channel && !atom;
     if (!channel) channel = root;
     feed.title = ChildValue(channel, L"title");
-    for (auto const& c : channel.ChildNodes()) {
+    std::vector<wx::IXmlNode> nodes;
+    for (auto const& c : channel.ChildNodes()) nodes.push_back(c);
+    if (beside) {
+        for (auto const& c : root.ChildNodes()) nodes.push_back(c);
+    }
+    for (auto const& c : nodes) {
         auto name = std::wstring(c.NodeName());
         if (name != L"item" && name != L"entry") continue;
         FeedItem item;
         item.title = ChildValue(c, L"title");
-        item.link = Trim(atom ? ChildValue(c, L"link", L"href")
-                              : ChildValue(c, L"link"));
+        item.link = Trim(atom ? AtomLink(c) : ChildValue(c, L"link"));
         // The shell opens whatever a link names, so only a web page is kept.
         if (!IsWebUrl(item.link)) item.link.clear();
         // Start loads an image as the tile draws, so only a web URL is kept.
@@ -7497,8 +7524,13 @@ std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
         }
     }
     for (auto const& [url, f] : snap.feeds) {
-        sig += url + L"|" + std::to_wstring(f.items.size()) +
-               (f.items.empty() ? L"" : f.items[0].title) + f.shown;
+        sig += url + L"|" + std::to_wstring(f.items.size()) + f.shown;
+        // What a face shows of each item, the long description as its hash.
+        for (auto const& item : f.items) {
+            sig += L"|" + item.title + L"|" + item.link + L"|" + item.image +
+                   L"|" + std::to_wstring(
+                              std::hash<std::wstring>{}(item.description));
+        }
     }
     for (auto const& [id, origin] : snap.webOrigins) {
         sig += id + L"=" + origin + L";";
@@ -7524,11 +7556,34 @@ bool FeedDue(LiveSnapshot const& last, std::wstring const& url) {
 }
 
 
+// GUARDED FEED FETCHER
+// Fetches a due feed with `fetch`, and when that throws gives a feed fetched
+// now with nothing parsed, so that PollLiveData does not find it due again
+// at every 2s pass.
+template <typename Fetch>
+Feed FetchGuarded(std::wstring const& url, Fetch fetch) {
+    // A fixed buffer, as the throw may be for want of memory.
+    wchar_t why[64] = L"unknown exception";
+    try {
+        return fetch(url);
+    } catch (winrt::hresult_error const& e) {
+        swprintf_s(why, L"%08X", (unsigned)e.code().value);
+    } catch (std::exception const& e) {
+        swprintf_s(why, L"%.60S", e.what());
+    } catch (...) {
+    }
+    Log(L"[live] %s: fetch threw, %s", FeedLogName(url).c_str(), why);
+    Feed failed;
+    failed.fetched = GetTickCount64();
+    return failed;
+}
+
+
 // LIVE DATA POLLER
 // Polls the notification database, the app tiles' web origins and the Steam
-// tiles' art and stats when notifications is true, and any due feeds, keeping
-// the last data for any read skipped or failed, and hands a snapshot to the
-// UI thread when anything changed.
+// tiles' art and stats when notifications is true, and any due feeds
+// (FetchGuarded), keeping the last data for any read skipped or failed, and
+// hands a snapshot to the UI thread when anything changed.
 void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
                   bool notifications) {
     std::vector<std::wstring> urls;
@@ -7571,9 +7626,11 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
         auto it = last.feeds.find(url);
         bool due = FeedDue(last, url);
         bool calendar = IsCalendar(url);
-        Feed feed = !due      ? it->second
-                    : calendar ? FetchCalendar(url)
-                               : FetchFeed(url);
+        Feed feed = !due ? it->second
+                         : FetchGuarded(url, calendar ? FetchCalendar
+                                                      : FetchFeed);
+        // Remembered at once, as a throw further down would lose the snapshot.
+        if (due) last.feeds[url].fetched = feed.fetched;
         bool failed = due && !feed.parsed;
         if (!feed.parsed && it != last.feeds.end()) {
             feed.parsed = it->second.parsed;

@@ -9,6 +9,6 @@
     <title>An item beside the channel</title>
     <link>https://rdf.example.com/posts/1</link>
     <dc:date>2024-12-10T17:00:00Z</dc:date>
-    <description>Not reached by the parser today</description>
+    <description>Read from beside the channel</description>
   </item>
 </rdf:RDF>

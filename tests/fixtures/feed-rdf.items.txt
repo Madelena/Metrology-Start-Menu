@@ -1,2 +1,8 @@
 title: Fixture RSS 1.0 Feed
-items: 0
+items: 1
+---
+title: An item beside the channel
+link: https://rdf.example.com/posts/1
+image: 
+published: 1733850000 (2024-12-10T17:00:00Z)
+description: Read from beside the channel
