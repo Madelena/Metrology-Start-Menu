@@ -93,7 +93,9 @@ FrameRoot and build the UI if the mod's root is not there. So:
 
 - New data reaches the screen within 2s, or at once from a thread that hops
   onto the UI thread itself.
-- If Start rebuilds its frame, the next pass injects again.
+- If Start rebuilds its frame, the next pass injects again, first dropping
+  the timers, handlers and hooks of the old injection (`DropInjection`), and
+  removing a root of the mod's name that is not its own.
 - During a drag, each applier leaves its redraw to `FinishDrag`.
 
 **The other threads**, started by `Wh_ModInit` and joined by
@@ -658,7 +660,9 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
 - **Windows search.** `g_root`'s `LayoutUpdated` runs `PublishStartRect`,
   which writes Start's rect into properties of its CoreWindow. In
   SearchHost, `AttachSearch` subclasses Search's window, and `FitSearch`
-  moves it to `SearchTarget`.
+  moves it to `SearchTarget`. Any process can set those properties, so
+  `ReadStartRect` clips the rect to the virtual screen and `SearchTarget`
+  keeps Search on the work area of Start's monitor.
 
 
 

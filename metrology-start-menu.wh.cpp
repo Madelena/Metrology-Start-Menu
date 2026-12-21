@@ -681,7 +681,10 @@ std::vector<std::pair<std::wstring, std::wstring>> g_steamGames;
 std::vector<std::pair<UIElement, Visibility>> g_hidden;
 // Start's FrameRoot, strong so Remove can always detach g_root (see g_hidden).
 xc::Panel g_frameRoot{nullptr};
+// Written through SetStartDispatcher only; the UI thread reads it directly,
+// any other thread through StartDispatcher.
 wui::Core::CoreDispatcher g_dispatcher{nullptr};
+std::mutex g_dispatcherMutex;
 bool g_dark = true;
 // Tint drawn over the composition backdrop (BuildBackdrop); null when the
 // composition backdrop failed and the root fell back to XAML acrylic.
@@ -885,6 +888,25 @@ void ApplyPendingFiles();
 void ApplyTheme();
 void ApplyAppearance();
 bool ChooseBackgroundPicture(std::wstring const& text);
+
+
+// START DISPATCHER READER
+// Reads Start's dispatcher, null until the first injection and after an
+// unload, for a thread other than the UI thread.
+wui::Core::CoreDispatcher StartDispatcher() {
+    std::lock_guard lock(g_dispatcherMutex);
+    return g_dispatcher;
+}
+
+
+// START DISPATCHER SETTER
+// Sets Start's dispatcher to `dispatcher`, or forgets it with null; call on
+// the UI thread.
+void SetStartDispatcher(wui::Core::CoreDispatcher dispatcher) {
+    // Swapped, so the old one is released on return, outside the lock.
+    std::lock_guard lock(g_dispatcherMutex);
+    std::swap(g_dispatcher, dispatcher);
+}
 
 
 // FULL SCREEN CHECKER
@@ -2608,7 +2630,7 @@ void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
     } else if (!pin && task.verb && !g_unloading) {
         // The shell menu is built on the UI thread, as InvokeAppVerb's other
         // callers do.
-        if (auto d = g_dispatcher) {
+        if (auto d = StartDispatcher()) {
             d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [id = task.id] {
                 if (g_unloading) {
                     return;
@@ -10183,7 +10205,7 @@ void StartDrag(UIElement const& el, xi::PointerRoutedEventArgs const& e,
     try {
         auto op = el.StartDragAsync(e.GetCurrentPoint(nullptr));
         op.Completed([](auto&&, auto&&) {
-            if (auto d = g_dispatcher) {
+            if (auto d = StartDispatcher()) {
                 d.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
                            [] { FinishDrag(L"completed"); });
             }
@@ -11375,7 +11397,7 @@ void UninstallPackage(std::wstring const& id) {
             Log(L"[uninstall] %s: %s 0x%08X", id.c_str(),
                 ok ? L"removed" : L"failed",
                 (unsigned)static_cast<int32_t>(op.ErrorCode()));
-            if (auto d = g_dispatcher; d && !g_unloading) {
+            if (auto d = StartDispatcher(); d && !g_unloading) {
                 d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [id, ok] {
                     if (g_unloading || !g_injected) {
                         return;
@@ -19239,7 +19261,7 @@ std::wstring BackgroundPicture() {
 // With Light or Dark chosen, IsDarkMode ignores the mode, so only the accent,
 // which Metro tiles read when drawn, changes anything.
 void OnColorValuesChanged() {
-    if (auto d = g_dispatcher) {
+    if (auto d = StartDispatcher()) {
         d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
             if (!g_unloading && g_injected) {
                 // App rows are drag sources, so they are left alone; ApplyTheme
@@ -21968,6 +21990,7 @@ int g_injectFailures = 0;
 constexpr int kInjectTries = 3;
 // Defined below Inject.
 void Remove();
+void DropInjection(bool keepDialog);
 
 
 // HIDDEN CHILD RESTORER
@@ -22009,8 +22032,9 @@ void AbandonInjection(xc::Panel const& frame) {
 
 // THE INJECTOR
 // Injects the mod's UI into Start once FrameRoot exists, hiding Start's own
-// children, or removes what it built if building throws (AbandonInjection);
-// safe to call repeatedly.
+// children, after dropping an injection whose root Start has since dropped
+// (DropInjection), or removes what it built if building throws
+// (AbandonInjection); safe to call repeatedly.
 void Inject() {
     xc::Panel frame{nullptr};
     // Set from before Windows' children are hidden until the UI is complete.
@@ -22027,19 +22051,37 @@ void Inject() {
         if (!frame) {
             return;
         }
-        for (auto const& child : frame.Children()) {
-            auto fe = child.try_as<FrameworkElement>();
-            if (fe && fe.Name() == kRootName) {
-                return;
-            }
+        uint32_t at = 0;
+        // By identity, as a root an older copy of this DLL left has the name.
+        if (g_root && frame.Children().IndexOf(g_root, at)) {
+            return;
         }
         if (g_injectFailures >= kInjectTries) {
             return;
         }
 
         building = true;
-        g_dispatcher = Window::Current().Dispatcher();
-        // Left on the tree of a Start that rebuilt its UI.
+        if (g_injected || g_root) {
+            Log(L"[inject] Start dropped the mod's root; dropping the rest of "
+                L"that injection");
+            // Kept, as a dialog outlives Start rebuilding its UI.
+            if (g_dialogSpec && g_dialogBox) {
+                g_dialogSpec->text = g_dialogBox.Text();
+            }
+            DropInjection(true);
+        }
+        // Backwards, so a removal leaves the indices still to visit alone.
+        for (uint32_t i = frame.Children().Size(); i-- > 0;) {
+            auto fe = frame.Children().GetAt(i).try_as<FrameworkElement>();
+            if (fe && fe.Name() == kRootName) {
+                // A DLL still holding it keeps its handlers, now out of the tree.
+                frame.Children().RemoveAt(i);
+                Log(L"[inject] removed a root this copy of the mod did not "
+                    L"build");
+            }
+        }
+        SetStartDispatcher(Window::Current().Dispatcher());
+        // Empty by now, unless a removal that threw left some behind.
         RestoreOverrides();
         ForgetCompanion();
         // Restored, not dropped, so g_hidden never records the mod's collapse.
@@ -22090,10 +22132,7 @@ void Inject() {
         }
         g_root.ColumnDefinitions().Append(xc::ColumnDefinition());
         // Before ApplyTheme, which would redraw a card left in a UI that
-        // Start dropped when it rebuilt, but after saving what was typed in it.
-        if (g_dialogSpec && g_dialogBox) {
-            g_dialogSpec->text = g_dialogBox.Text();
-        }
+        // Start dropped when it rebuilt.
         ForgetDialogCard();
         g_dialog = BuildDialogHost();
         xc::Grid::SetColumnSpan(g_dialog, 3);
@@ -22139,6 +22178,8 @@ void Inject() {
         ApplyPlacement();
         RequestButtonRead();
 
+        // Every timer, token and hook from here on is null or zero by now
+        // (DropInjection), so none is overwritten while still running.
         g_flipTimer = DispatcherTimer();
         g_flipTimer.Interval(std::chrono::seconds(1));
         g_flipTimer.Tick([](auto&&, auto&&) { OnFlipTick(); });
@@ -22161,6 +22202,10 @@ void Inject() {
         WatchOpenings();
         g_activatedToken = Window::Current().Activated(
             [](auto&&, wui::Core::WindowActivatedEventArgs const& e) {
+                // Still subscribed if the mod unloaded without Remove running.
+                if (g_unloading) {
+                    return;
+                }
                 static ULONGLONG deactivatedAt = 0;
                 auto state = e.WindowActivationState();
                 ULONGLONG now = GetTickCount64();
@@ -22237,6 +22282,15 @@ void Inject() {
 // placement overrode, when the mod unloads or an injection failed
 // (AbandonInjection).
 void Remove() {
+    DropInjection(false);
+}
+
+
+// INJECTION DROPPER
+// Drops everything Inject built or subscribed to, wherever its root is by
+// now, and restores Start's own children and the properties placement
+// overrode, closing an open dialog unless `keepDialog`.
+void DropInjection(bool keepDialog) {
     Log(L"[remove] on thread %u, UI %s", GetCurrentThreadId(),
         g_injected ? L"injected" : L"not injected");
     try {
@@ -22282,17 +22336,27 @@ void Remove() {
         g_closeTimer = nullptr;
     }
     // Closed, so a file picker still open drops its answer.
-    if (g_dialogSpec) {
+    if (g_dialogSpec && !keepDialog) {
         g_dialogSpec->closed = true;
         g_dialogSpec = nullptr;
     }
     ForgetDialogCard();
     g_settingsTimer = nullptr;
     g_dialog = nullptr;
+    // One try each, so a revoke that throws leaves no other handler attached.
     try {
         if (g_uiSettings) g_uiSettings.ColorValuesChanged(g_colorToken);
+    } catch (...) {
+    }
+    try {
         if (g_uiSettings) g_uiSettings.AdvancedEffectsEnabledChanged(g_effectsToken);
+    } catch (...) {
+    }
+    try {
         if (g_activatedToken) Window::Current().Activated(g_activatedToken);
+    } catch (...) {
+    }
+    try {
         if (g_windowSizeToken) Window::Current().SizeChanged(g_windowSizeToken);
     } catch (...) {
     }
@@ -22354,7 +22418,7 @@ void Remove() {
     // only once, and other threads still read the dispatcher.
     if (g_unloading) {
         g_icons.clear();
-        g_dispatcher = nullptr;
+        SetStartDispatcher(nullptr);
         g_injectFailures = 0;
     }
     g_injected = false;
@@ -22626,12 +22690,26 @@ constexpr wchar_t kStartTopLeftProp[] = L"MetrologyStart.TopLeft";
 constexpr wchar_t kStartBottomRightProp[] = L"MetrologyStart.BottomRight";
 constexpr LONG kCornerBias = 0x10000000;
 constexpr wchar_t kCoreWindowClass[] = L"Windows.UI.Core.CoreWindow";
+// The least width and height in pixels of a rect ReadStartRect accepts.
+constexpr LONG kStartMinPx = 100;
 
-// SearchHost only: whether this DLL loaded there, Search's CoreWindow, the
-// rect Windows last asked for it, and the thread that attaches to it.
+// Start only, UI thread only: the window PublishStartRect last published on,
+// the rect it published there and the rect it last nudged Search for.
+HWND g_startRectWnd = nullptr;
+RECT g_startRectPublished{}, g_startRectMoved{};
+// Set by ForgetStartRect, on any thread, for PublishStartRect to start anew.
+std::atomic<bool> g_startRectForgotten{false};
+
+// SearchHost only: whether this DLL loaded there, the window an AttachSearch
+// or DetachSearch call is for, and the thread that attaches to Search.
 bool g_searchSide = false;
 std::atomic<HWND> g_searchWnd{nullptr};
-std::optional<RECT> g_searchWindows;
+// Every window subclassed, each with the rect Windows last asked for it;
+// under g_searchMutex, as the search thread and the windows' threads use it.
+std::mutex g_searchMutex;
+std::map<HWND, std::optional<RECT>> g_searchWindows;
+// The window WatchSearch is nudging, whose move is not Windows' own request.
+std::atomic<HWND> g_searchNudged{nullptr};
 HANDLE g_searchWake = nullptr;
 // How far below Search's visible panel its window reaches in DIPs: its
 // shadow's 12 plus a 12 DIP TaskbarMargin, measured on build 26300.
@@ -22651,11 +22729,16 @@ HANDLE PackCorner(LONG x, LONG y) {
 
 
 // CORNER UNPACKER
-// Unpacks a point that PackCorner packed.
+// Unpacks a point that PackCorner packed, holding each coordinate within
+// kCornerBias of 0, so that no value another process set overflows a sum.
 POINT UnpackCorner(HANDLE h) {
     uint64_t v = (uint64_t)(ULONG_PTR)h;
-    return {(LONG)(int32_t)(uint32_t)v - kCornerBias,
-            (LONG)(int32_t)(uint32_t)(v >> 32) - kCornerBias};
+    // Subtracts in 64 bits, where no packed value can overflow.
+    auto coordinate = [](uint32_t packed) {
+        int64_t c = (int64_t)packed - kCornerBias;
+        return (LONG)std::clamp<int64_t>(c, -kCornerBias, kCornerBias);
+    };
+    return {coordinate((uint32_t)v), coordinate((uint32_t)(v >> 32))};
 }
 
 
@@ -22725,10 +22808,16 @@ wf::Rect StartLayoutBounds() {
 // call on the UI thread.
 void PublishStartRect() {
     if (!g_injected || !g_root || g_unloading) return;
-    static HWND start = nullptr;
+    HWND start = g_startRectWnd;
     if (!start || !IsWindow(start)) start = FindStartWindow();
     RECT window;
     if (!start || !GetWindowRect(start, &window)) return;
+    // A new window carries no rect yet, nor does one whose rect was forgotten.
+    if (g_startRectForgotten.exchange(false) || start != g_startRectWnd) {
+        g_startRectWnd = start;
+        g_startRectPublished = {};
+        g_startRectMoved = {};
+    }
     UINT dpi = GetDpiForWindow(start);
     double px = (dpi ? dpi : 96) / 96.0;
     wf::Rect b = StartLayoutBounds();
@@ -22738,15 +22827,16 @@ void PublishStartRect() {
     };
     RECT r{at(window.left, b.X), at(window.top, b.Y),
            at(window.left, b.X + b.Width), at(window.top, b.Y + b.Height)};
-    static RECT published{}, moved{};
-    if (!EqualRect(&r, &published)) {
-        published = r;
+    if (!EqualRect(&r, &g_startRectPublished)) {
+        g_startRectPublished = r;
         SetPropW(start, kStartTopLeftProp, PackCorner(r.left, r.top));
         SetPropW(start, kStartBottomRightProp, PackCorner(r.right, r.bottom));
     }
     // A slide or a resize lays out every frame, and Search need not follow.
-    if (g_slideToken || g_resize.active || EqualRect(&r, &moved)) return;
-    moved = r;
+    if (g_slideToken || g_resize.active || EqualRect(&r, &g_startRectMoved)) {
+        return;
+    }
+    g_startRectMoved = r;
     HWND search = FindSearchWindow();
     Log(L"[search] Start at %s, Search window %p", FormatRect(r).c_str(), search);
     // No move of its own, as FitSearch in SearchHost picks the place, and
@@ -22761,8 +22851,9 @@ void PublishStartRect() {
 
 // START RECT FORGETTER
 // Forgets the rect PublishStartRect published on `start`, so Search goes
-// back to Windows' placement.
+// back to Windows' placement and the next PublishStartRect publishes again.
 void ForgetStartRect(HWND start) {
+    g_startRectForgotten = true;
     if (!start) return;
     RemovePropW(start, kStartTopLeftProp);
     RemovePropW(start, kStartBottomRightProp);
@@ -22770,16 +22861,29 @@ void ForgetStartRect(HWND start) {
 
 
 // START RECT READER
-// Reads the rect Start last published (PublishStartRect), from SearchHost, or
-// nothing while no Start carries one.
-std::optional<RECT> ReadStartRect() {
+// Reads the rect Start last published (PublishStartRect), from SearchHost,
+// clipped to the virtual screen, and the window carrying it into `owner`, or
+// nothing while no CoreWindow carries a plausible one.
+std::optional<RECT> ReadStartRect(HWND* owner = nullptr) {
+    RECT screen{GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0};
+    screen.right = screen.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    screen.bottom = screen.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
     HWND wnd = nullptr;
     while ((wnd = FindWindowExW(nullptr, wnd, kCoreWindowClass, nullptr))) {
         HANDLE topLeft = GetPropW(wnd, kStartTopLeftProp);
         HANDLE bottomRight = GetPropW(wnd, kStartBottomRightProp);
         if (!topLeft || !bottomRight) continue;
         POINT a = UnpackCorner(topLeft), b = UnpackCorner(bottomRight);
-        if (b.x > a.x && b.y > a.y) return RECT{a.x, a.y, b.x, b.y};
+        // Any process can put these on a CoreWindow of its own, so the rect
+        // is trusted only as far as the screen and a size Start could have.
+        RECT r{a.x, a.y, b.x, b.y}, on;
+        if (IntersectRect(&on, &r, &screen) &&
+            on.right - on.left >= kStartMinPx &&
+            on.bottom - on.top >= kStartMinPx) {
+            if (owner) *owner = wnd;
+            return on;
+        }
     }
     return std::nullopt;
 }
@@ -22787,34 +22891,72 @@ std::optional<RECT> ReadStartRect() {
 
 // SEARCH TARGET READER
 // Reads where Search's window of `size` goes: centered across Start, with its
-// visible panel's bottom on Start's, as Search's content keeps its own size.
+// visible panel's bottom on Start's, as Search's content keeps its own size,
+// then moved onto the work area of Start's monitor.
 std::optional<RECT> SearchTarget(HWND hwnd, SIZE size) {
     auto start = ReadStartRect();
     if (!start) return start;
     UINT dpi = GetDpiForWindow(hwnd);
     double px = (dpi ? dpi : 96) / 96.0;
+    LONG inset = (LONG)std::lround(kSearchBottomInset * px);
     LONG x = (start->left + start->right - size.cx) / 2;
-    LONG bottom = start->bottom + (LONG)std::lround(kSearchBottomInset * px);
-    return RECT{x, bottom - size.cy, x + size.cx, bottom};
+    LONG bottom = start->bottom + inset;
+    RECT target{x, bottom - size.cy, x + size.cx, bottom};
+    MONITORINFO mi{sizeof(mi)};
+    if (GetMonitorInfoW(MonitorFromRect(&*start, MONITOR_DEFAULTTONEAREST),
+                        &mi)) {
+        RECT const& work = mi.rcWork;
+        // The window's inset may hang below the work area, as its panel does
+        // not, and the left and top edges win over a Search too large to fit.
+        LONG left = (std::max)(work.left,
+                               (std::min)(target.left, work.right - size.cx));
+        LONG top = (std::max)(
+            work.top, (std::min)(target.top, work.bottom + inset - size.cy));
+        OffsetRect(&target, left - target.left, top - target.top);
+    }
+    return target;
 }
 
 
 
 // SEARCH FITTER
 // Fits a move of Search's window to SearchTarget when both are on one
-// monitor, remembering what Windows asked for so unloading can restore it.
+// monitor, remembering what Windows itself asked for, and not the mod's own
+// nudges, so unloading can restore it.
 void FitSearch(HWND hwnd, WINDOWPOS* wp) {
     RECT now{};
     GetWindowRect(hwnd, &now);
-    LONG x = (wp->flags & SWP_NOMOVE) ? now.left : wp->x;
-    LONG y = (wp->flags & SWP_NOMOVE) ? now.top : wp->y;
-    LONG cx = (wp->flags & SWP_NOSIZE) ? now.right - now.left : wp->cx;
-    LONG cy = (wp->flags & SWP_NOSIZE) ? now.bottom - now.top : wp->cy;
+    bool moves = !(wp->flags & SWP_NOMOVE), sizes = !(wp->flags & SWP_NOSIZE);
+    LONG x = moves ? wp->x : now.left;
+    LONG y = moves ? wp->y : now.top;
+    LONG cx = sizes ? wp->cx : now.right - now.left;
+    LONG cy = sizes ? wp->cy : now.bottom - now.top;
     RECT asked{x, y, x + cx, y + cy};
     auto target = SearchTarget(hwnd, {cx, cy});
-    if (!target || EqualRect(&asked, &*target)) return;
-    if (!g_searchWindows || !EqualRect(&asked, &*g_searchWindows)) {
-        g_searchWindows = asked;
+    bool fits = target && !EqualRect(&asked, &*target);
+    // WatchSearch's nudge and Start's (PublishStartRect), which names no
+    // rect, only repeat where the mod last put Search, as does the target.
+    bool windows =
+        g_searchNudged != hwnd && (moves || sizes) && (!target || fits);
+    bool changed = false;
+    if (windows) {
+        std::lock_guard lock(g_searchMutex);
+        auto it = g_searchWindows.find(hwnd);
+        if (it != g_searchWindows.end()) {
+            RECT want = asked;
+            // A resize alone keeps the place Windows last asked for.
+            if (!moves && it->second) {
+                want = {it->second->left, it->second->top, it->second->left + cx,
+                        it->second->top + cy};
+            }
+            if (!it->second || !EqualRect(&want, &*it->second)) {
+                it->second = want;
+                changed = true;
+            }
+        }
+    }
+    if (!fits) return;
+    if (changed) {
         Log(L"[search] Windows asked for %s, fitting to %s",
             FormatRect(asked).c_str(), FormatRect(target).c_str());
     }
@@ -22834,6 +22976,8 @@ void FitSearch(HWND hwnd, WINDOWPOS* wp) {
 // Fits Search to SearchTarget while it shows, in case Windows uncloaked it
 // without a move.
 void CALLBACK WatchSearch(HWND hwnd, UINT, UINT_PTR, DWORD) {
+    // Still ticking if the detach at unload never reached this window.
+    if (g_unloading) return;
     DWORD cloaked = 0;
     DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
     if (cloaked || !IsWindowVisible(hwnd)) return;
@@ -22843,8 +22987,10 @@ void CALLBACK WatchSearch(HWND hwnd, UINT, UINT_PTR, DWORD) {
         SearchTarget(hwnd, {now.right - now.left, now.bottom - now.top});
     // The current rect again, which FitSearch rewrites to the target.
     if (target && !EqualRect(&now, &*target)) {
+        g_searchNudged = hwnd;
         SetWindowPos(hwnd, nullptr, now.left, now.top, now.right - now.left,
                      now.bottom - now.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        g_searchNudged = nullptr;
     }
 }
 
@@ -22858,38 +23004,59 @@ LRESULT CALLBACK SearchSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     } else if (msg == WM_NCDESTROY) {
         KillTimer(hwnd, kSearchTimer);
         RemoveWindowSubclass(hwnd, SearchSubclassProc, 0);
-        g_searchWnd = nullptr;
+        std::lock_guard lock(g_searchMutex);
+        g_searchWindows.erase(hwnd);
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
 
 // SEARCH ATTACHER
-// Attaches to Search's window on its own thread: subclasses it and starts
-// WatchSearch.
+// Attaches to the window in g_searchWnd on its own thread: subclasses it,
+// records it in g_searchWindows only once that worked, with where it is as
+// what Windows asked for, and starts WatchSearch.
 void AttachSearch() {
     HWND hwnd = g_searchWnd;
     if (!hwnd || !SetWindowSubclass(hwnd, SearchSubclassProc, 0, 0)) {
-        Log(L"[search] could not subclass %p", hwnd);
         return;
     }
-    SetTimer(hwnd, kSearchTimer, kSearchTimerMs, WatchSearch);
     RECT now{};
-    GetWindowRect(hwnd, &now);
-    Log(L"[search] attached to %p at %s, Start %s", hwnd, FormatRect(now).c_str(),
-        FormatRect(ReadStartRect()).c_str());
+    bool placed = GetWindowRect(hwnd, &now);
+    {
+        std::lock_guard lock(g_searchMutex);
+        g_searchWindows.try_emplace(
+            hwnd, placed ? std::optional<RECT>(now) : std::nullopt);
+    }
+    SetTimer(hwnd, kSearchTimer, kSearchTimerMs, WatchSearch);
+    HWND owner = nullptr;
+    auto start = ReadStartRect(&owner);
+    // Whether this container can name the rect's process, were it checked.
+    Log(L"[search] attached to %p at %s, Start %s, its process %s", hwnd,
+        FormatRect(now).c_str(), FormatRect(start).c_str(),
+        !owner ? L"unknown"
+        : IsWindowOfImage(owner, L"StartMenuExperienceHost.exe")
+            ? L"read as Start's"
+            : L"not readable from here, or not Start's");
 }
 
 
 // SEARCH DETACHER
-// Detaches from Search's window on its own thread, and puts it back where
-// Windows last asked for it.
+// Detaches from the window in g_searchWnd on its own thread, forgets it, and
+// puts it back where Windows last asked for it.
 void DetachSearch() {
     HWND hwnd = g_searchWnd;
     if (!hwnd) return;
     KillTimer(hwnd, kSearchTimer);
     RemoveWindowSubclass(hwnd, SearchSubclassProc, 0);
-    if (auto r = g_searchWindows) {
+    std::optional<RECT> asked;
+    {
+        std::lock_guard lock(g_searchMutex);
+        if (auto it = g_searchWindows.find(hwnd); it != g_searchWindows.end()) {
+            asked = it->second;
+            g_searchWindows.erase(it);
+        }
+    }
+    if (auto r = asked) {
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left,
                      r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
@@ -22897,27 +23064,94 @@ void DetachSearch() {
 }
 
 
-// SEARCH THREAD RUNNER
-// Runs SearchHost's one thread until the mod unloads: attaches to each new
-// Search window, checking every 2s, then detaches.
-void RunSearchThread() {
-    while (!g_unloading) {
-        HWND own = nullptr;
-        while ((own = FindWindowExW(nullptr, own, kCoreWindowClass, nullptr))) {
-            DWORD pid = 0;
-            GetWindowThreadProcessId(own, &pid);
-            if (pid == GetCurrentProcessId()) break;
+// OWN SEARCH WINDOW FINDER
+// Finds Search's CoreWindow in this process, SearchHost, counting its
+// CoreWindows into `count`: the one titled "Search", else the only one.
+HWND FindOwnSearchWindow(int& count) {
+    HWND only = nullptr, wnd = nullptr;
+    count = 0;
+    while ((wnd = FindWindowExW(nullptr, wnd, kCoreWindowClass, nullptr))) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(wnd, &pid);
+        if (pid != GetCurrentProcessId()) continue;
+        count++;
+        only = wnd;
+        wchar_t title[64];
+        // Read from the window itself, so a busy Search thread cannot stall it.
+        if (InternalGetWindowText(wnd, title, ARRAYSIZE(title)) > 0 &&
+            wcscmp(title, L"Search") == 0) {
+            return wnd;
         }
-        if (own && own != g_searchWnd) {
-            g_searchWnd = own;
-            g_searchWindows.reset();
-            RunFromWindowThread(own, AttachSearch);
+    }
+    // Windows translates the title, so a lone CoreWindow is taken as Search.
+    return count == 1 ? only : nullptr;
+}
+
+
+// SEARCH WINDOW CHECKER
+// Checks whether `hwnd` is in g_searchWindows, so subclassed.
+bool IsSearchAttached(HWND hwnd) {
+    std::lock_guard lock(g_searchMutex);
+    return g_searchWindows.contains(hwnd);
+}
+
+
+// SEARCH THREAD RUNNER
+// Runs SearchHost's one thread until the mod unloads: attaches to Search's
+// window (FindOwnSearchWindow) when it is new, checking every 2s, then
+// detaches from every window attached.
+void RunSearchThread() {
+    // The last window that would not subclass, and whether several
+    // CoreWindows with no Search among them were logged, each logged once.
+    HWND failed = nullptr;
+    bool ambiguous = false;
+    while (!g_unloading) {
+        int count = 0;
+        HWND search = FindOwnSearchWindow(count);
+        if (search && !IsSearchAttached(search)) {
+            g_searchWnd = search;
+            // Without g_searchMutex, which AttachSearch takes on that thread.
+            RunFromWindowThread(search, AttachSearch);
+            if (IsSearchAttached(search)) {
+                Log(L"[search] %p taken as Search, of %d CoreWindows here",
+                    search, count);
+            } else if (search != failed) {
+                failed = search;
+                Log(L"[search] could not subclass %p, trying again every 2s",
+                    search);
+            }
+        } else if (!search && count > 1 && !ambiguous) {
+            ambiguous = true;
+            Log(L"[search] %d CoreWindows and none titled Search, so attached "
+                L"to none", count);
         }
         WaitForSingleObject(g_searchWake, 2000);
     }
-    HWND wnd = g_searchWnd;
-    if (wnd && IsWindow(wnd)) {
-        RunFromWindowThread(wnd, DetachSearch);
+    std::vector<HWND> attached;
+    {
+        std::lock_guard lock(g_searchMutex);
+        for (auto const& [wnd, asked] : g_searchWindows) attached.push_back(wnd);
+    }
+    for (HWND wnd : attached) {
+        if (IsWindow(wnd)) {
+            g_searchWnd = wnd;
+            RunFromWindowThread(wnd, DetachSearch);
+        }
+    }
+    bool left;
+    {
+        std::lock_guard lock(g_searchMutex);
+        std::erase_if(g_searchWindows,
+                      [](auto const& e) { return !IsWindow(e.first); });
+        left = !g_searchWindows.empty();
+    }
+    // A subclass left behind would call into this DLL once it is unmapped.
+    if (left) {
+        HMODULE self;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(&RunSearchThread), &self);
+        Log(L"[search] a window stays subclassed, so the DLL stays loaded");
     }
 }
 
@@ -22939,17 +23173,45 @@ void RunSearchThread() {
 // Start hides.
 void RunWorker() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
+    // Failures logged so far, so one that repeats every pass is logged once.
+    std::set<std::wstring> logged;
+    // Runs `step` and reports whether it finished: an exception escaping a
+    // std::thread would end Start, so it is logged, once per kind, as `name`.
+    auto guarded = [&logged](wchar_t const* name, auto&& step) {
+        wchar_t why[160];
+        try {
+            step();
+            return true;
+        } catch (winrt::hresult_error const& e) {
+            _snwprintf_s(why, _TRUNCATE, L"%s failed: %08X", name,
+                         (unsigned)e.code().value);
+        } catch (std::exception const& e) {
+            _snwprintf_s(why, _TRUNCATE, L"%s failed: %.100S", name, e.what());
+        } catch (...) {
+            _snwprintf_s(why, _TRUNCATE, L"%s failed: unknown exception", name);
+        }
+        if (logged.size() < 32 && logged.insert(why).second) {
+            Log(L"[worker] %s", why);
+        }
+        return false;
+    };
     // The ids and names last published, which a refresh compares against.
     std::map<std::wstring, std::wstring> known;
-    for (auto const& app : *apps) known[app.id] = KnownName(app);
-    {
+    bool listed = guarded(L"first app list", [&] {
+        auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
+        for (auto const& app : *apps) known[app.id] = KnownName(app);
         std::lock_guard lock(g_pendingMutex);
         g_pendingApps = apps;
+    });
+    // A refresh is the second try at a list that could not be read.
+    if (!listed) {
+        known.clear();
+        RequestAppsRefresh(kAskOpen);
     }
-    apps = nullptr;
-    AppWatch watch = WatchApps();
-    StartWatch startWatch = WatchStartSettings();
+    AppWatch watch;
+    guarded(L"app watch", [&] { watch = WatchApps(); });
+    StartWatch startWatch;
+    guarded(L"Start settings watch", [&] { startWatch = WatchStartSettings(); });
     // The wake event, then the folders' change handles, then the Start
     // settings keys' events, which the wait's index tells apart.
     std::vector<HANDLE> waits{g_workerWake};
@@ -22961,7 +23223,8 @@ void RunWorker() {
     bool startDue = true;
     // The account name, first the local one, then once a pass has reached
     // Start's window, the directory's (ReadDisplayName).
-    std::wstring userName = ReadUserName();
+    std::wstring userName;
+    guarded(L"user name", [&] { userName = ReadUserName(); });
     bool displayNameDue = true, reachedStart = false;
     // When each listed app was first installed, read again after the list
     // changes; the sections picked last; and whether to pick them again.
@@ -22979,134 +23242,149 @@ void RunWorker() {
     int asked = 0;
     ULONGLONG askedFirst = 0, askedLast = 0, recheckAt = 0;
     while (!g_unloading) {
-        ULONGLONG now = GetTickCount64();
-        if (int ask = g_appsAsked.exchange(0)) {
-            if (!asked) askedFirst = now;
-            asked |= ask;
-            askedLast = now;
-            // Start opening reads the Start settings too, in case a watch failed.
-            startDue |= (ask & kAskOpen) != 0;
-        }
-        // Launches from the last opening change Most used.
-        if (g_sectionsAsked.exchange(false)) {
-            sectionsAt = now + kSectionsDelayMs;
-        }
-        if (sectionsAt && now >= sectionsAt) {
-            sectionsAt = 0;
-            sectionsDue = true;
-        }
-        if (displayNameDue && reachedStart) {
-            displayNameDue = false;
-            std::wstring display = ReadDisplayName();
-            Log(L"[start] directory display name: %s",
-                display.empty() ? L"none" : display.c_str());
-            if (!display.empty() && display != userName) {
-                userName = std::move(display);
+        bool passed = guarded(L"pass", [&] {
+            ULONGLONG now = GetTickCount64();
+            if (int ask = g_appsAsked.exchange(0)) {
+                if (!asked) askedFirst = now;
+                asked |= ask;
+                askedLast = now;
+                // Start opening reads the Start settings too, in case a watch
+                // failed.
+                startDue |= (ask & kAskOpen) != 0;
+            }
+            // Launches from the last opening change Most used.
+            if (g_sectionsAsked.exchange(false)) {
+                sectionsAt = now + kSectionsDelayMs;
+            }
+            if (sectionsAt && now >= sectionsAt) {
+                sectionsAt = 0;
+                sectionsDue = true;
+            }
+            if (displayNameDue && reachedStart) {
+                displayNameDue = false;
+                std::wstring display = ReadDisplayName();
+                Log(L"[start] directory display name: %s",
+                    display.empty() ? L"none" : display.c_str());
+                if (!display.empty() && display != userName) {
+                    userName = std::move(display);
+                    startDue = true;
+                }
+            }
+            bool startPublished = false;
+            if (startDue) {
+                startDue = false;
+                startPublished = PublishStartSettings(lastStart, userName);
+                sectionsDue |= startPublished;
+            }
+            if (recheckAt && now >= recheckAt) {
+                recheckAt = 0;
+                if (!asked) askedFirst = askedLast = now;
+                asked |= kAskOpen;
+            }
+            // Start opening needs no quiet; a burst of changes does.
+            ULONGLONG quiet = (asked & kAskChange) ? kAppsQuietMs : 0;
+            bool published = false;
+            if (asked && (now - askedLast >= quiet || now - askedFirst >= kAppsMaxWaitMs)) {
+                if (asked & kAskChange) recheckAt = now + kAppsRecheckMs;
+                asked = 0;
+                // An exception escaping a std::thread would end Start.
+                try {
+                    published = RefreshApps(known);
+                    installedDue |= published;
+                } catch (winrt::hresult_error const& e) {
+                    Log(L"[apps] refresh failed: %08X", e.code().value);
+                } catch (...) {
+                    Log(L"[apps] refresh failed: unknown exception");
+                }
+            }
+            // A new app list or Start settings read is injected at once, not at
+            // the next 2s pass.
+            if (published || startPublished || !lastPass || now - lastPass >= 2000) {
+                lastPass = now;
+                // Timed rather than counted, so a changed interval applies at
+                // once.
+                bool pollDue =
+                    !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
+                if (pollDue) {
+                    lastPoll = now;
+                }
+                // Feeds are checked every pass, so their refresh and a new RSS
+                // tile's first fetch never wait for the notification poll.
+                try {
+                    PollLiveData(lastLive, lastSignature, pollDue);
+                } catch (winrt::hresult_error const& e) {
+                    Log(L"[live] poll failed: %08X", e.code().value);
+                } catch (std::exception const& e) {
+                    Log(L"[live] poll failed: %S", e.what());
+                } catch (...) {
+                    Log(L"[live] poll failed: unknown exception");
+                }
+                if (HWND wnd = FindStartWindow()) {
+                    RunFromWindowThread(wnd, Inject);
+                    reachedStart = true;
+                }
+            }
+            // After the pass, so a new list shows before its install times are
+            // read.
+            if ((installedDue || sectionsDue) && lastStart) {
+                try {
+                    if (installedDue) {
+                        installedDue = false;
+                        installed = ReadInstallTimes(known);
+                    }
+                    sectionsDue = false;
+                    // A new pick is injected at once, by a pass at the next
+                    // turn.
+                    if (PublishAppSections(PickAppSections(*lastStart, installed, known),
+                                           lastSections)) {
+                        lastPass = 0;
+                    }
+                } catch (winrt::hresult_error const& e) {
+                    Log(L"[sections] failed: %08X", e.code().value);
+                } catch (...) {
+                    Log(L"[sections] failed: unknown exception");
+                }
+            }
+            ULONGLONG t = GetTickCount64();
+            ULONGLONG timeout = 2000 - std::min<ULONGLONG>(2000, t - lastPass);
+            if (asked) timeout = std::min<ULONGLONG>(timeout, 250);
+            if (recheckAt) timeout = std::min<ULONGLONG>(timeout, recheckAt > t ? recheckAt - t : 0);
+            if (sectionsAt) timeout = std::min<ULONGLONG>(timeout, sectionsAt > t ? sectionsAt - t : 0);
+            if (displayNameDue && reachedStart) timeout = 0;
+            // Pumps messages too, so COM can call into this apartment while it
+            // waits.
+            DWORD r = MsgWaitForMultipleObjects((DWORD)waits.size(), waits.data(), FALSE,
+                                                (DWORD)timeout, QS_ALLINPUT);
+            size_t index = r - WAIT_OBJECT_0;
+            if (index >= firstStart && index < waits.size()) {
+                // Armed again before the read, so no change in between is
+                // missed.
+                ArmStartWatch(startWatch, index - firstStart);
                 startDue = true;
-            }
-        }
-        bool startPublished = false;
-        if (startDue) {
-            startDue = false;
-            startPublished = PublishStartSettings(lastStart, userName);
-            sectionsDue |= startPublished;
-        }
-        if (recheckAt && now >= recheckAt) {
-            recheckAt = 0;
-            if (!asked) askedFirst = askedLast = now;
-            asked |= kAskOpen;
-        }
-        // Start opening needs no quiet; a burst of changes does.
-        ULONGLONG quiet = (asked & kAskChange) ? kAppsQuietMs : 0;
-        bool published = false;
-        if (asked && (now - askedLast >= quiet || now - askedFirst >= kAppsMaxWaitMs)) {
-            if (asked & kAskChange) recheckAt = now + kAppsRecheckMs;
-            asked = 0;
-            // An exception escaping a std::thread would end Start.
-            try {
-                published = RefreshApps(known);
-                installedDue |= published;
-            } catch (winrt::hresult_error const& e) {
-                Log(L"[apps] refresh failed: %08X", e.code().value);
-            } catch (...) {
-                Log(L"[apps] refresh failed: unknown exception");
-            }
-        }
-        // A new app list or Start settings read is injected at once, not at
-        // the next 2s pass.
-        if (published || startPublished || !lastPass || now - lastPass >= 2000) {
-            lastPass = now;
-            // Timed rather than counted, so a changed interval applies at once.
-            bool pollDue =
-                !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
-            if (pollDue) {
-                lastPoll = now;
-            }
-            // Feeds are checked every pass, so their refresh and a new RSS
-            // tile's first fetch never wait for the notification poll.
-            try {
-                PollLiveData(lastLive, lastSignature, pollDue);
-            } catch (winrt::hresult_error const& e) {
-                Log(L"[live] poll failed: %08X", e.code().value);
-            } catch (std::exception const& e) {
-                Log(L"[live] poll failed: %S", e.what());
-            } catch (...) {
-                Log(L"[live] poll failed: unknown exception");
-            }
-            if (HWND wnd = FindStartWindow()) {
-                RunFromWindowThread(wnd, Inject);
-                reachedStart = true;
-            }
-        }
-        // After the pass, so a new list shows before its install times are read.
-        if ((installedDue || sectionsDue) && lastStart) {
-            try {
-                if (installedDue) {
-                    installedDue = false;
-                    installed = ReadInstallTimes(known);
+            } else if (r > WAIT_OBJECT_0 && index < waits.size()) {
+                FindNextChangeNotification(waits[index]);
+                RequestAppsRefresh(kAskChange);
+            } else if (r == WAIT_OBJECT_0 + waits.size()) {
+                MSG msg;
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
                 }
-                sectionsDue = false;
-                // A new pick is injected at once, by a pass at the next turn.
-                if (PublishAppSections(PickAppSections(*lastStart, installed, known),
-                                       lastSections)) {
-                    lastPass = 0;
-                }
-            } catch (winrt::hresult_error const& e) {
-                Log(L"[sections] failed: %08X", e.code().value);
-            } catch (...) {
-                Log(L"[sections] failed: unknown exception");
+            } else if (r == WAIT_FAILED) {
+                // Without its handles the wait would return at once, every
+                // pass.
+                Sleep((DWORD)timeout);
             }
-        }
-        ULONGLONG t = GetTickCount64();
-        ULONGLONG timeout = 2000 - std::min<ULONGLONG>(2000, t - lastPass);
-        if (asked) timeout = std::min<ULONGLONG>(timeout, 250);
-        if (recheckAt) timeout = std::min<ULONGLONG>(timeout, recheckAt > t ? recheckAt - t : 0);
-        if (sectionsAt) timeout = std::min<ULONGLONG>(timeout, sectionsAt > t ? sectionsAt - t : 0);
-        if (displayNameDue && reachedStart) timeout = 0;
-        // Pumps messages too, so COM can call into this apartment while it waits.
-        DWORD r = MsgWaitForMultipleObjects((DWORD)waits.size(), waits.data(), FALSE,
-                                            (DWORD)timeout, QS_ALLINPUT);
-        size_t index = r - WAIT_OBJECT_0;
-        if (index >= firstStart && index < waits.size()) {
-            // Armed again before the read, so no change in between is missed.
-            ArmStartWatch(startWatch, index - firstStart);
-            startDue = true;
-        } else if (r > WAIT_OBJECT_0 && index < waits.size()) {
-            FindNextChangeNotification(waits[index]);
-            RequestAppsRefresh(kAskChange);
-        } else if (r == WAIT_OBJECT_0 + waits.size()) {
-            MSG msg;
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        } else if (r == WAIT_FAILED) {
-            // Without its handles the wait would return at once, every pass.
-            Sleep((DWORD)timeout);
+        });
+        // The pass may have thrown before its wait, and must not spin.
+        if (!passed && !g_unloading) {
+            WaitForSingleObject(g_workerWake, 2000);
         }
     }
-    UnwatchApps(watch);
-    UnwatchStartSettings(startWatch);
+    guarded(L"unwatching", [&] {
+        UnwatchApps(watch);
+        UnwatchStartSettings(startWatch);
+    });
     CoUninitialize();
 }
 
@@ -23124,8 +23402,9 @@ BOOL Wh_ModInit() {
     Log(L"init %s", WH_MOD_VERSION);
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
-    // SearchHost runs only the search side, and its DLL is not pinned, as
-    // DetachSearch leaves nothing there to call back into it.
+    // SearchHost runs only the search side, and its DLL is not pinned unless
+    // a detach fails (RunSearchThread), as DetachSearch leaves nothing there
+    // to call back into it.
     if (_wcsicmp(PathFindFileNameW(exe), L"SearchHost.exe") == 0) {
         g_searchSide = true;
         g_searchWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
