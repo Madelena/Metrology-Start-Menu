@@ -21708,10 +21708,57 @@ void ApplyPendingSections() {
 }
 
 
+// Injections that threw in a row, which stops Inject building at
+// kInjectTries until the mod reloads (Remove).
+int g_injectFailures = 0;
+constexpr int kInjectTries = 3;
+// Defined below Inject.
+void Remove();
+
+
+// HIDDEN CHILD RESTORER
+// Restores every element in g_hidden to the visibility Windows gave it and
+// empties g_hidden.
+void RestoreHidden() {
+    for (auto& [el, vis] : g_hidden) {
+        // One try each, so an element that throws keeps no other hidden.
+        try {
+            el.Visibility(vis);
+        } catch (...) {
+        }
+    }
+    g_hidden.clear();
+}
+
+
+// INJECTION ABANDONER
+// Abandons an injection that threw while building in `frame`: removes
+// whatever was built, which restores Windows' Start, and counts the failure.
+void AbandonInjection(xc::Panel const& frame) {
+    // Remove detaches the root from g_frameRoot, which Inject sets only later.
+    g_frameRoot = frame;
+    try {
+        Remove();
+    } catch (...) {
+        Log(L"[inject] removing the failed UI threw");
+    }
+    g_injectFailures++;
+    Log(L"[inject] abandoned, failure %d of %d%s", g_injectFailures,
+        kInjectTries,
+        g_injectFailures >= kInjectTries
+            ? L"; Windows' Start stays until the mod reloads"
+            : L"");
+}
+
+
 // THE INJECTOR
 // Injects the mod's UI into Start once FrameRoot exists, hiding Start's own
-// children; safe to call repeatedly.
+// children, or removes what it built if building throws (AbandonInjection);
+// safe to call repeatedly.
 void Inject() {
+    xc::Panel frame{nullptr};
+    // Set from before Windows' children are hidden until the UI is complete.
+    bool building = false;
     try {
         // Before ApplyPendingApps, whose first LoadLayout follows All apps.
         ApplyPendingStart();
@@ -21720,7 +21767,7 @@ void Inject() {
         ApplyPendingLive();
         ApplyPendingJump();
         ApplyPendingFiles();
-        auto frame = FindFrameRoot();
+        frame = FindFrameRoot();
         if (!frame) {
             return;
         }
@@ -21730,12 +21777,17 @@ void Inject() {
                 return;
             }
         }
+        if (g_injectFailures >= kInjectTries) {
+            return;
+        }
 
+        building = true;
         g_dispatcher = Window::Current().Dispatcher();
         // Left on the tree of a Start that rebuilt its UI.
         RestoreOverrides();
         ForgetCompanion();
-        g_hidden.clear();
+        // Restored, not dropped, so g_hidden never records the mod's collapse.
+        RestoreHidden();
         for (auto const& child : frame.Children()) {
             // AnimationRoot stays, showing only the mobile device panel.
             auto grid = child.try_as<xc::Grid>();
@@ -21909,6 +21961,8 @@ void Inject() {
         auto bounds = Window::Current().Bounds();
         Log(L"[inject] done; window %.0fx%.0f, root width %.0f", bounds.Width,
             bounds.Height, g_root.Width());
+        building = false;
+        g_injectFailures = 0;
     } catch (winrt::hresult_error const& e) {
         Log(L"[inject] failed: %08X %s", e.code().value, e.message().c_str());
     } catch (std::exception const& e) {
@@ -21916,12 +21970,16 @@ void Inject() {
     } catch (...) {
         Log(L"[inject] failed: unknown exception");
     }
+    if (building) {
+        AbandonInjection(frame);
+    }
 }
 
 
 // THE REMOVER
 // Removes the mod's UI and restores Start's own children and the properties
-// placement overrode.
+// placement overrode, when the mod unloads or an injection failed
+// (AbandonInjection).
 void Remove() {
     Log(L"[remove] on thread %u, UI %s", GetCurrentThreadId(),
         g_injected ? L"injected" : L"not injected");
@@ -21939,11 +21997,10 @@ void Remove() {
                 frame.Children().RemoveAt(index);
             }
         }
-        for (auto& [el, vis] : g_hidden) {
-            el.Visibility(vis);
-        }
     } catch (...) {
     }
+    // Outside the detach's try, so a root that will not detach hides nothing.
+    RestoreHidden();
     RestoreOverrides();
     ForgetCompanion();
     // The cursor is the CoreWindow's, which outlives the mod's UI.
@@ -22004,10 +22061,8 @@ void Remove() {
     g_previewGroup = -1;
     g_insertGroup = -1;
     g_hoverArea = -1;
-    g_hidden.clear();
     g_frameRoot = nullptr;
     g_letterHeaders.clear();
-    g_icons.clear();
     g_bigIcons.clear();
     g_bigIconsAsked.clear();
     g_bigIconQueue.clear();
@@ -22039,7 +22094,13 @@ void Remove() {
     g_jumpOverlay = nullptr;
     g_jumpLetters = nullptr;
     g_tileColumns = nullptr;
-    g_dispatcher = nullptr;
+    // Kept after a failed injection: the worker sends an unchanged app's icon
+    // only once, and other threads still read the dispatcher.
+    if (g_unloading) {
+        g_icons.clear();
+        g_dispatcher = nullptr;
+        g_injectFailures = 0;
+    }
     g_injected = false;
     Log(L"[remove] done");
 }

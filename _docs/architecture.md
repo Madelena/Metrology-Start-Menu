@@ -151,6 +151,12 @@ found, `Inject`:
 4. Starts the 1s flip timer, and subscribes to theme changes,
    `Window::Activated` and `Window::SizeChanged`.
 
+If any step from 1 on throws, `AbandonInjection` runs `Remove`, so Windows'
+Start shows again and the next pass builds from nothing. After three
+failures in a row `Inject` stops building until the mod reloads.
+`g_hidden` holds only visibilities Windows set: `RestoreHidden` puts them
+back before `Inject` records them again.
+
 **Opening and closing.** The `Activated` handler asks `DetectOpening`
 whether Start just opened (see CLAUDE.md, "Window::Activated"), and if so
 asks for fresh apps, Jump Lists, taskbar states and files, settles the
