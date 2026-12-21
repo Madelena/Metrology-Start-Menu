@@ -630,7 +630,8 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
 - **Glass icons.** While `GlassIcons` is on, icons are drawn white with
   their brightness as opacity (`GlazePixels`), glazed off the UI thread:
   app icons by `MakeGlassIcons`, custom icons by `DecodeGlassUris`.
-  `ForgetGlass` drops them when icons change.
+  `ForgetGlass` drops them when icons change, and `PruneGlassUris`, after
+  a scheduled render, the custom ones that render did not ask for.
 - **Reveal.** Each region (`g_tileReveal`, `g_railReveal`, `g_listReveal`,
   `g_jumpReveal`) holds composition lights per item, which `AimReveal`
   moves with the pointer and `DimReveal` darkens when Start hides or a

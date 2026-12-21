@@ -322,6 +322,9 @@ constexpr int kBigIconPx[] = {128, 192, 256};
 constexpr int kGlassUriPx[] = {32, 64, 128, 256, 512};
 // How long a custom icon that may load later waits to be tried again in glass.
 constexpr ULONGLONG kGlassRetryMs = 60000;
+// The glass custom icons kept without a prune (PruneGlassUris): a toast
+// logo's is 4KB, a Large tile's icon at most 1MB.
+constexpr size_t kGlassUriKeep = 64;
 
 // Tile sizes in cells, indexed by Tile::size.
 constexpr int kSpanCols[] = {1, 2, 4, 4};  // Small, Medium, Wide, Large
@@ -662,6 +665,8 @@ int g_glassGeneration = 0;
 // that failed; the keys asked; and the queue of URIs and sides.
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_glassUris;
 std::set<std::wstring> g_glassUrisAsked;
+// The keys asked for or decoded since the last prune (PruneGlassUris).
+std::set<std::wstring> g_glassUrisUsed;
 std::vector<std::pair<std::wstring, int>> g_glassUriQueue;
 // Keys that failed in a way that may pass, by the tick they are tried again.
 std::map<std::wstring, ULONGLONG> g_glassUriRetry;
@@ -9131,6 +9136,7 @@ void ForgetGlass(bool uris) {
     if (uris) {
         g_glassUris.clear();
         g_glassUrisAsked.clear();
+        g_glassUrisUsed.clear();
         g_glassUriQueue.clear();
         g_glassUriRetry.clear();
     }
@@ -9343,6 +9349,9 @@ void DecodeGlassUris() {
                     icon.id, icon.bgra.empty()
                                  ? xm::Imaging::WriteableBitmap{nullptr}
                                  : IconBitmap(icon));
+                // Else a prune before the redraw below would drop it, and the
+                // redraw decode it again, without end.
+                g_glassUrisUsed.insert(icon.id);
                 made = made || !icon.bgra.empty();
             }
             // A failure leaves the app icon that is already drawn.
@@ -9350,6 +9359,24 @@ void DecodeGlassUris() {
                 RedrawTiles();
             }
         });
+}
+
+
+// GLASS URI PRUNER
+// Prunes g_glassUris, once it holds over kGlassUriKeep icons, down to those
+// asked for or decoded since the last prune, and forgets the retry times
+// that have passed; call it only after a full render (ScheduleRender), which
+// asks for every icon on screen.
+void PruneGlassUris() {
+    if (g_glassUris.size() > kGlassUriKeep) {
+        std::erase_if(g_glassUris, [](auto const& e) {
+            return !g_glassUrisUsed.contains(e.first);
+        });
+    }
+    g_glassUrisUsed.clear();
+    ULONGLONG now = GetTickCount64();
+    std::erase_if(g_glassUriRetry,
+                  [now](auto const& e) { return now >= e.second; });
 }
 
 
@@ -9365,6 +9392,7 @@ xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
     }
     int px = PickSide((int)std::ceil(side * g_iconScale), kGlassUriPx);
     std::wstring key = BigIconKey(uri, px);
+    g_glassUrisUsed.insert(key);
     if (auto it = g_glassUris.find(key); it != g_glassUris.end()) {
         if (failed) *failed = !it->second;
         return it->second;
@@ -9703,12 +9731,15 @@ xm::Brush TileFill() {
 
 // RENDER SCHEDULER
 // Schedules RenderTiles after the current event finishes, so a drop handler
-// never tears down the element that raised it.
+// never tears down the element that raised it, then prunes the glass custom
+// icons the render did not ask for (PruneGlassUris).
 void ScheduleRender() {
     if (g_dispatcher) {
         g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
             if (!g_unloading && g_injected) {
                 RenderTiles();
+                // Only after tiles were built, else nothing was asked for.
+                if (g_tileColumns) PruneGlassUris();
             }
         });
     }
