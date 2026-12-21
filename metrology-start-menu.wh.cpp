@@ -9722,8 +9722,9 @@ bool g_dragActive = false;
 bool g_renderPending = false;
 // Set when the All apps list must render again once the drag ends.
 bool g_listPending = false;
-// When the drag began, or for a touch or pen drag its latest drag event
-// (TrackDragHover), as one may scroll slowly; OnFlipTick times it out.
+// When the drag last showed it was alive: its start, its latest drag event
+// over the tile area (TrackDragHover), an edge scroll step, or a tick with
+// the mouse button still held; OnFlipTick times it out.
 ULONGLONG g_dragStartTick = 0;
 // Whether the drag began from touch or a pen, which alone scrolls the tile
 // area near its edges (TrackEdgeScroll), so the mouse's drag is unchanged.
@@ -9984,8 +9985,9 @@ void OnEdgeScrollTick() {
 
 // DRAG HOVER TRACKER
 // Tracks which spare area a drag's pointer is near, from any drag event over
-// the tile area: starts the 1s dwell that opens it, and closes open areas the
-// pointer has left; a touch or pen drag also scrolls near the edges.
+// the tile area: starts the 1s dwell that opens it, closes open areas the
+// pointer has left, and keeps OnFlipTick from timing the drag out; a touch
+// or pen drag also scrolls near the edges.
 //
 // An open area stays open while the pointer is anywhere below it in the same
 // column, since closing it would pull what the pointer is over up and away.
@@ -9993,8 +9995,9 @@ void TrackDragHover(DragEventArgs const& e) {
     if (!g_dragActive) {
         return;
     }
+    // A drag XAML lost raises no drag events, so OnFlipTick still ends it.
+    g_dragStartTick = GetTickCount64();
     if (g_dragTouch) {
-        g_dragStartTick = GetTickCount64();
         TrackEdgeScroll(e);
     }
     bool tiles = g_drag.kind == DragState::App || g_drag.kind == DragState::TileItem;
@@ -14010,6 +14013,13 @@ ULONGLONG FlipDelay() {
 // Ticks once a second and flips every live tile whose turn has come.
 void OnFlipTick() {
     ULONGLONG now = GetTickCount64();
+    // A mouse held still raises no drag events, and may be off the tile area,
+    // which alone reports them (TrackDragHover), so its held button counts.
+    if (g_dragActive && !g_dragTouch &&
+        GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON
+                                                         : VK_LBUTTON) < 0) {
+        g_dragStartTick = now;
+    }
     // A drag XAML never reports finished must not block redraws for good.
     if (g_dragActive && now - g_dragStartTick > 15000) {
         FinishDrag(L"timed out");
