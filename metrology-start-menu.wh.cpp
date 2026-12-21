@@ -882,7 +882,7 @@ void AddSteamGames(std::vector<AppEntry>& apps,
                    std::set<std::wstring> const* known, HDC dc);
 std::wstring Trim(std::wstring const& s);
 void ApplyPendingFiles();
-void ApplyTheme();
+void ApplyTheme(bool dialog = true);
 void ApplyAppearance();
 bool ChooseBackgroundPicture(std::wstring const& text);
 
@@ -19171,9 +19171,9 @@ bool ShowFallbackPicture() {
 // THEME APPLIER
 // Applies the theme, background and frame corners to the root: XAML theme,
 // backdrop and its tint, or XAML acrylic or a picture when the composition
-// backdrop failed; redraws an open dialog and remakes Reveal's lights to
-// match.
-void ApplyTheme() {
+// backdrop failed; redraws an open dialog, unless `dialog` is false, and
+// remakes Reveal's lights to match.
+void ApplyTheme(bool dialog) {
     g_dark = IsDarkMode();
     if (!g_root) {
         return;
@@ -19223,7 +19223,9 @@ void ApplyTheme() {
     }
     RoundFrame();
     RestyleReveal();
-    RedrawDialog();
+    if (dialog) {
+        RedrawDialog();
+    }
 }
 
 
@@ -19322,7 +19324,10 @@ bool ChooseBackgroundPicture(std::wstring const& text) {
     if (switched) {
         ApplyAppearance();
     } else {
-        ApplyTheme();
+        // The dialog is left as it is, since its picture box commits as OK
+        // or Cancel is pressed, and a new card under the pointer loses the
+        // click.
+        ApplyTheme(false);
     }
     return true;
 }
@@ -19392,8 +19397,11 @@ void ShowCustomizeStart() {
     int columnsSetting = g_layout.columnsSetting;
     std::wstring picture = g_layout.picture;
     auto pictureSeen = g_layout.pictureSeen;
+    // Set once OK or Cancel ends the dialog, as the picture box can still
+    // commit after that, as it loses focus.
+    auto done = std::make_shared<bool>(false);
     auto page = std::make_shared<SettingsPage>();
-    page->fill = [](xc::StackPanel const& rows) {
+    page->fill = [done](xc::StackPanel const& rows) {
         // Makes kChoices[`ci`]'s dropdown, which previews each pick.
         auto choice = [](int ci) {
             std::vector<std::wstring> names;
@@ -19417,12 +19425,12 @@ void ShowCustomizeStart() {
                       L"Transparency effects is off. Picture shows the "
                       L"background picture.",
                       choice(kBackgroundChoice),
-                      [](xc::StackPanel const& kids) {
+                      [done](xc::StackPanel const& kids) {
             auto box = SettingsTextBox(
                 BackgroundPicture(), L"Picture path or http(s) URL",
-                [](std::wstring const& text) {
+                [done](std::wstring const& text) {
                     // Unchanged text, as on losing focus, does not reload it.
-                    if (PictureSource(text) == g_layout.picture) {
+                    if (*done || PictureSource(text) == g_layout.picture) {
                         return std::wstring();
                     }
                     return ChooseBackgroundPicture(text)
@@ -19457,10 +19465,13 @@ void ShowCustomizeStart() {
                 RedrawTiles();
             })));
     };
-    page->ok = [] {
+    page->ok = [done] {
+        *done = true;
         if (g_layoutLoaded) SaveLayout();
     };
-    page->cancel = [before, columns, columnsSetting, picture, pictureSeen] {
+    page->cancel = [done, before, columns, columnsSetting, picture,
+                    pictureSeen] {
+        *done = true;
         bool appearance = false;
         // As for the choices, unless the backgroundPicture setting has won.
         if (g_layout.pictureSeen == pictureSeen &&
