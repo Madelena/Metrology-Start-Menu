@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.16.1
+// @version         0.17.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -386,6 +386,8 @@ constexpr int kGalleryOrderMenu[] = {kOrderName, kOrderDate, kOrderCreated,
                                      kOrderShuffle};
 // What a gallery tile's id holds before its folder's path.
 constexpr std::wstring_view kGalleryPrefix = L"gallery:";
+// What a website tile's id holds before its page's URL.
+constexpr std::wstring_view kWebsitePrefix = L"url:";
 
 // A picture folder or file added to any tile, shown on it while `on`, in
 // `order` (a GalleryOrder).
@@ -414,8 +416,9 @@ constexpr wchar_t const* kIconFaceNames[] = {L"Automatic", L"Always",
 constexpr int kRecentDefault = 5;
 constexpr int kRecentMax = 10;
 
-// An id starting with "rss:" is a feed tile and one starting with "gallery:" a
-// gallery tile (IsAppless); anything else is an AppsFolder id.
+// An id starting with "rss:" is a feed tile, one starting with "gallery:" a
+// gallery tile and one starting with "url:" a website tile (IsAppless);
+// anything else is an AppsFolder id.
 // Row and col are the top-left cell, -1 until ArrangeTiles places the tile.
 struct Tile {
     std::wstring id;
@@ -425,6 +428,10 @@ struct Tile {
     int col = -1;
     std::wstring label;  // custom name, empty for the app's or feed's own
     std::wstring image;  // custom icon as a web or file URI, empty for none
+    // A website tile's name and icon, a file URI, read from its page once
+    // (ApplyWebsites); an empty name means not read yet.
+    std::wstring siteName;
+    std::wstring siteIcon;
     int sources = -1;    // kSource bits, -1 for the default (TileSources)
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
     std::vector<TileNote> notes;
@@ -446,6 +453,9 @@ struct Tile {
     int64_t missingSince = 0;
 };
 
+// The last Group::key handed out.
+uint64_t g_groupKeys = 0;
+
 struct Group {
     std::wstring name;
     int column = 0;
@@ -453,6 +463,9 @@ struct Group {
     // Tiles of apps that are missing, hidden and kept at their cells until
     // the app returns or a week passes (ReconcileMissingTiles).
     std::vector<Tile> missing;
+    // Names the group for this session only, unsaved, so a reloaded layout's
+    // groups are new ones (MenuGroupTiles).
+    uint64_t key = ++g_groupKeys;
 };
 
 // Values of the appearance choices, each indexing its ChoiceSpec's names.
@@ -728,6 +741,9 @@ UIElement g_rail{nullptr};
 xc::StackPanel g_railViews{nullptr};
 // The tile area's ScrollViewer, hidden behind full screen's All apps view.
 xc::ScrollViewer g_tileScroll{nullptr};
+// The Group::key of the group a tile area menu request came from, 0 outside
+// every group: set by BuildGroup, taken and cleared as the menu opens.
+uint64_t g_menuGroupKey = 0;
 // The rail button that shows or hides the mobile device panel
 // (UpdateCompanionButton).
 xc::Button g_companionButton{nullptr};
@@ -859,7 +875,7 @@ double CompanionRoom();
 void ToggleCompanion();
 void UpdateCompanionButton();
 std::string HttpGet(std::wstring const& url, DWORD* status = nullptr,
-                    size_t cap = 4 << 20);
+                    size_t cap = 4 << 20, std::wstring* finalUrl = nullptr);
 std::wstring IconPath(std::wstring const& uri);
 uint64_t Ticks(FILETIME const& ft);
 void AddSteamGames(std::vector<AppEntry>& apps,
@@ -879,9 +895,11 @@ bool IsFullScreen() {
 
 
 // APPLESS TILE CHECKER
-// Checks whether a tile id names no app: an RSS tile's or a gallery tile's.
+// Checks whether a tile id names no app: an RSS tile's, a gallery tile's or
+// a website tile's.
 bool IsAppless(std::wstring const& id) {
-    return id.starts_with(L"rss:") || id.starts_with(kGalleryPrefix);
+    return id.starts_with(L"rss:") || id.starts_with(kGalleryPrefix) ||
+           id.starts_with(kWebsitePrefix);
 }
 
 
@@ -897,6 +915,14 @@ bool BlankSource(std::wstring const& s) {
 // Reads a gallery tile's folder from its id, or "" for any other tile.
 std::wstring GalleryFolder(std::wstring const& id) {
     return id.starts_with(kGalleryPrefix) ? id.substr(kGalleryPrefix.size())
+                                          : std::wstring();
+}
+
+
+// SITE URL READER
+// Reads a website tile's page URL from its id, or "" for any other tile.
+std::wstring SiteUrl(std::wstring const& id) {
+    return id.starts_with(kWebsitePrefix) ? id.substr(kWebsitePrefix.size())
                                           : std::wstring();
 }
 
@@ -1106,6 +1132,17 @@ std::vector<Tile>& FirstGroupTiles() {
 }
 
 
+// MENU GROUP FINDER
+// Finds the group the tile area menu was opened in, by its Group::key, and
+// returns its tiles, or FirstGroupTiles' when the key is 0 or the group gone.
+std::vector<Tile>& MenuGroupTiles(uint64_t key) {
+    for (auto& g : g_layout.groups) {
+        if (key && g.key == key) return g.tiles;
+    }
+    return FirstGroupTiles();
+}
+
+
 // TILE REFLOWER
 // Reflows a group's placed tiles into g_grid.cells cells across, packing them
 // first-fit in reading order by 2x2 block, so Small tiles sharing a block
@@ -1301,6 +1338,14 @@ void SaveLayout() {
             }
             if (!t.image.empty()) {
                 jt.SetNamedValue(L"image", wj::JsonValue::CreateStringValue(t.image));
+            }
+            if (!t.siteName.empty()) {
+                jt.SetNamedValue(L"siteName",
+                                 wj::JsonValue::CreateStringValue(t.siteName));
+            }
+            if (!t.siteIcon.empty()) {
+                jt.SetNamedValue(L"siteIcon",
+                                 wj::JsonValue::CreateStringValue(t.siteIcon));
             }
             if (t.sources >= 0) {
                 jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(
@@ -1595,6 +1640,8 @@ bool LoadLayout() {
                    (int)jt.GetNamedNumber(L"col", -1)};
             t.label = jt.GetNamedString(L"label", L"");
             t.image = jt.GetNamedString(L"image", L"");
+            t.siteName = jt.GetNamedString(L"siteName", L"");
+            t.siteIcon = jt.GetNamedString(L"siteIcon", L"");
             int sources = (int)jt.GetNamedNumber(L"sources", -1);
             bool nowPlaying = jt.GetNamedBoolean(L"nowPlaying", true);
             t.sources = sources < 0 ? -1
@@ -6505,10 +6552,15 @@ std::wstring WebAppOrigin(std::wstring const& id) {
 
 // HTTP GETTER
 // Gets a URL's body over WinHTTP, following redirects, cut off past `cap`
-// bytes, and its HTTP status into `status` when given; empty on failure.
-std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap) {
+// bytes, its HTTP status into `status` and the URL it ended at after any
+// redirects into `finalUrl` when given; empty on failure.
+std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap,
+                    std::wstring* finalUrl) {
     if (status) {
         *status = 0;
+    }
+    if (finalUrl) {
+        finalUrl->clear();
     }
     URL_COMPONENTS uc{sizeof(uc)};
     wchar_t host[256], path[2048];
@@ -6542,6 +6594,17 @@ std::string HttpGet(std::wstring const& url, DWORD* status, size_t cap) {
             WinHttpQueryHeaders(r, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
                                 WINHTTP_HEADER_NAME_BY_INDEX, status, &size,
                                 WINHTTP_NO_HEADER_INDEX);
+        }
+        DWORD bytes = 0;
+        // Asked for its size first, as a URL may be longer than any buffer.
+        if (finalUrl &&
+            !WinHttpQueryOption(r, WINHTTP_OPTION_URL, nullptr, &bytes) &&
+            GetLastError() == ERROR_INSUFFICIENT_BUFFER && bytes) {
+            std::wstring ended(bytes / sizeof(wchar_t), L'\0');
+            if (WinHttpQueryOption(r, WINHTTP_OPTION_URL, ended.data(),
+                                   &bytes)) {
+                *finalUrl = ended.c_str();
+            }
         }
         DWORD avail = 0;
         while (WinHttpQueryDataAvailable(r, &avail) && avail &&
@@ -8715,42 +8778,11 @@ void ShowGlassIcon(xc::Image const& img, std::wstring const& key,
 }
 
 
-// ICON DECODER
-// Decodes the image at web or file URI `uri` into `icon` as premultiplied
-// BGRA within `px` square, from an .ico its largest frame; false when it
-// cannot, with `retry` set when that may pass, as with no network or a file
-// not there. Blocks, so never call it on the UI thread.
-bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
-    retry = false;
-    std::string bytes;
-    if (uri.starts_with(L"http")) {
-        DWORD status = 0;
-        bytes = HttpGet(uri, &status);
-        if (status < 200 || status >= 300) {
-            // 0 is no answer at all, such as no network yet at sign-in.
-            retry = status == 0 || status == 408 || status == 429 ||
-                    status >= 500;
-            return false;
-        }
-    } else {
-        HANDLE h = CreateFileW(IconPath(uri).c_str(), GENERIC_READ,
-                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                               OPEN_EXISTING, 0, nullptr);
-        if (h == INVALID_HANDLE_VALUE) {
-            // The file may yet appear, or its drive be mounted.
-            retry = true;
-            return false;
-        }
-        LARGE_INTEGER size{};
-        // HttpGet's own cap on a download.
-        if (GetFileSizeEx(h, &size) && size.QuadPart < 4 * 1024 * 1024) {
-            bytes.resize((size_t)size.QuadPart);
-            DWORD read = 0;
-            ReadFile(h, bytes.data(), (DWORD)bytes.size(), &read, nullptr);
-            bytes.resize(read);
-        }
-        CloseHandle(h);
-    }
+// ICON BYTES DECODER
+// Decodes image `bytes` into `icon` as premultiplied BGRA within `px`
+// square, from an .ico its largest frame, or returns false when it cannot;
+// blocks, so never call it on the UI thread.
+bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
     if (bytes.empty()) {
         return false;
     }
@@ -8795,6 +8827,45 @@ bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
     }
     icon.bgra.assign(pixels.begin(), pixels.end());
     return true;
+}
+
+
+// ICON DECODER
+// Decodes the image at web or file URI `uri` into `icon` (DecodeIconBytes);
+// false when it cannot, with `retry` set when that may pass, as with no
+// network or a file not there. Blocks, so never call it on the UI thread.
+bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
+    retry = false;
+    std::string bytes;
+    if (uri.starts_with(L"http")) {
+        DWORD status = 0;
+        bytes = HttpGet(uri, &status);
+        if (status < 200 || status >= 300) {
+            // 0 is no answer at all, such as no network yet at sign-in.
+            retry = status == 0 || status == 408 || status == 429 ||
+                    status >= 500;
+            return false;
+        }
+    } else {
+        HANDLE h = CreateFileW(IconPath(uri).c_str(), GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                               OPEN_EXISTING, 0, nullptr);
+        if (h == INVALID_HANDLE_VALUE) {
+            // The file may yet appear, or its drive be mounted.
+            retry = true;
+            return false;
+        }
+        LARGE_INTEGER size{};
+        // HttpGet's own cap on a download.
+        if (GetFileSizeEx(h, &size) && size.QuadPart < 4 * 1024 * 1024) {
+            bytes.resize((size_t)size.QuadPart);
+            DWORD read = 0;
+            ReadFile(h, bytes.data(), (DWORD)bytes.size(), &read, nullptr);
+            bytes.resize(read);
+        }
+        CloseHandle(h);
+    }
+    return DecodeIconBytes(bytes, px, icon);
 }
 
 
@@ -12379,9 +12450,9 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
 
 
 // TILE ICON MAKER
-// Makes a tile's icon `size` square, the app's icon or an RSS tile's feed
-// glyph or a gallery tile's folder glyph at `glyphSize`, overlaid by the
-// tile's custom icon once that loads,
+// Makes a tile's icon `size` square, the app's icon or, at `glyphSize`, a
+// gallery tile's folder glyph or an RSS or website tile's globe, overlaid by
+// the tile's custom icon or website's own icon once that loads,
 // fitted to `boxW` by `boxH` when given (Fit tile), else to `size` square;
 // both in glass while the glassIcons setting is on (GlassCustomIcon).
 FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize,
@@ -12391,8 +12462,9 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
         xc::Grid box;
         box.Width(size);
         box.Height(size);
-        auto g = Glyph(chrome.id.starts_with(L"rss:") ? L"\uE774" : L"\uE8B7",
-                       glyphSize);
+        auto g = Glyph(
+            chrome.id.starts_with(kGalleryPrefix) ? L"\uE8B7" : L"\uE774",
+            glyphSize);
         g.HorizontalAlignment(HorizontalAlignment::Center);
         g.VerticalAlignment(VerticalAlignment::Center);
         box.Children().Append(g);
@@ -12524,8 +12596,9 @@ constexpr double kDescriptionGap = 2;
 
 // DESCRIPTION BODY MAKER
 // Makes a feed face's text with a description, in ContentStack's margins:
-// `headline`, its lines already capped, over `description` in captionSubtle,
-// trimmed with an ellipsis to the whole lines left under it.
+// `headline`, its lines already capped, or none (nullptr), over
+// `description` in captionSubtle, trimmed with an ellipsis to the whole lines
+// left.
 xc::Grid DescriptionBody(xc::TextBlock const& headline,
                          std::wstring const& description,
                          bool roomForBranding) {
@@ -12537,16 +12610,18 @@ xc::Grid DescriptionBody(xc::TextBlock const& headline,
     rest.Height(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
     body.RowDefinitions().Append(top);
     body.RowDefinitions().Append(rest);
-    body.Children().Append(headline);
     xc::TextBlock text;
     text.Text(description);
-    StyleText(text, L"captionSubtle");
     text.TextWrapping(TextWrapping::WrapWholeWords);
     text.TextTrimming(TextTrimming::CharacterEllipsis);
-    // A fixed line height, so the lines that fit can be counted.
+    StyleText(text, L"captionSubtle");
+    // Evenly spaced whatever the glyphs.
     text.LineStackingStrategy(LineStackingStrategy::BlockLineHeight);
     text.LineHeight(kDescriptionLine);
-    text.Margin(ThicknessHelper::FromLengths(0, kDescriptionGap, 0, 0));
+    if (headline) {
+        body.Children().Append(headline);
+        text.Margin(ThicknessHelper::FromLengths(0, kDescriptionGap, 0, 0));
+    }
     text.VerticalAlignment(VerticalAlignment::Top);
     // Bounded by the star row, so its trimming ends it on a whole line.
     xc::Grid::SetRow(text, 1);
@@ -13053,6 +13128,11 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         int room = tile.size == 3 ? kHeadlineLinesMax : 3;
         for (auto const& item : it->second.items) {
             if (!FeedItemFresh(item, maxAge)) continue;
+            // A post with no title, as Mastodon's are, shows its text alone.
+            bool untitled = item.title.empty();
+            if (untitled && item.description.empty() && item.image.empty()) {
+                continue;
+            }
             bool picture = look.picture || small;
             auto face = FaceFrame(picture ? item.image : std::wstring(), 45,
                                   chrome, true, true);
@@ -13061,7 +13141,13 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
             StyleText(t, tile.size == 3 ? L"largeHeading" : L"base");
             t.TextWrapping(TextWrapping::WrapWholeWords);
             t.TextTrimming(TextTrimming::CharacterEllipsis);
-            if (!small && look.description && !item.description.empty()) {
+            if (untitled) {
+                if (!small && !item.description.empty()) {
+                    face.Children().Append(
+                        DescriptionBody(nullptr, item.description, branded));
+                }
+            } else if (!small && look.description &&
+                       !item.description.empty()) {
                 int cap = look.headlineLines;
                 t.MaxLines(cap > 0 ? std::min(cap, room) : room);
                 face.Children().Append(
@@ -13673,6 +13759,610 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
 }
 
 
+
+// =============================================================================
+// WEBSITE TILES
+// =============================================================================
+// Reads a website tile's name, icon and feed from its page once, off the UI
+// thread, and saves them with the tile.
+
+// The most of a page read for its head, which inline scripts can make long.
+constexpr size_t kSitePageCap = 2 << 20;
+// The most icon links one read downloads before it settles for the globe.
+constexpr size_t kSiteIconTries = 8;
+// How long a read waits before it goes again, after its page gave no answer
+// or while it is still under way.
+constexpr ULONGLONG kSiteRetryMs = 10 * 60000;
+
+// An icon link in a page's head or manifest, with the side its `sizes`
+// names, 0 for none.
+struct SiteIconLink {
+    std::wstring url;
+    int side = 0;
+};
+
+// What a page's head says about its site (ReadSiteHead), every URL absolute.
+struct SiteHead {
+    std::wstring siteName;  // og:site_name
+    std::wstring appName;   // application-name
+    std::wstring title;
+    std::wstring manifest;
+    std::wstring feed;  // the first RSS or Atom feed it links
+    std::vector<SiteIconLink> touchIcons;  // apple-touch-icon, largest first
+    std::vector<SiteIconLink> icons;       // rel="icon", largest first
+};
+
+// A finished website read (ReadWebsite): its name, its icon as a file URI
+// and its feed, or `retry` when the page gave no answer.
+struct SiteFound {
+    std::wstring name;
+    std::wstring icon;
+    std::wstring feed;
+    bool retry = false;
+};
+
+// Website reads done and waiting for ApplyWebsites, and when each URL may be
+// read again; UI thread only.
+std::map<std::wstring, SiteFound> g_sitesFound;
+std::map<std::wstring, ULONGLONG> g_sitesRetry;
+
+
+// SITE HOST EXTRACTOR
+// Extracts a website's host without "www." or a port, the name its tile
+// shows until its page is read and the only part of its URL ever logged.
+std::wstring SiteHost(std::wstring const& url) {
+    // CalendarHost already drops the path, the query and any credentials.
+    std::wstring host = Lower(CalendarHost(url));
+    size_t colon = host.rfind(L':');
+    if (colon != std::wstring::npos && host.find(L']') == std::wstring::npos) {
+        host.resize(colon);
+    }
+    return host.starts_with(L"www.") ? host.substr(4) : host;
+}
+
+
+// WEB URL RESOLVER
+// Resolves link `href`, absolute or relative, against page URL `base`;
+// empty unless the result is http(s), which drops data: and javascript:.
+std::wstring ResolveWebUrl(std::wstring const& base, std::wstring const& href) {
+    std::wstring rel = Trim(href);
+    wchar_t out[4096];
+    DWORD n = ARRAYSIZE(out);
+    if (rel.empty() ||
+        FAILED(UrlCombineW(base.c_str(), rel.c_str(), out, &n,
+                           URL_ESCAPE_SPACES_ONLY |
+                               URL_DONT_ESCAPE_EXTRA_INFO))) {
+        return {};
+    }
+    std::wstring url = out;
+    std::wstring scheme = Lower(url.substr(0, url.find(L':') + 1));
+    return scheme == L"http:" || scheme == L"https:" ? url : L"";
+}
+
+
+// ICON SIDE READER
+// Reads the largest side an icon's `sizes` names, 0 for none or "any".
+//
+// Example: "16x16 32x32" gives 32.
+int IconSide(std::wstring const& sizes) {
+    int best = 0;
+    for (wchar_t const* p = sizes.c_str(); *p;) {
+        if (!iswdigit(*p)) {
+            p++;
+            continue;
+        }
+        wchar_t* end = nullptr;
+        long side = wcstol(p, &end, 10);
+        best = std::max(best, (int)std::min(side, 4096L));
+        // Past the height, as the width alone sizes a square icon.
+        p = end;
+        while (*p && !iswspace(*p)) p++;
+    }
+    return best;
+}
+
+
+// SVG LINK CHECKER
+// Checks whether an icon link names an SVG, by its type or its extension,
+// since BitmapImage cannot draw one.
+bool IsSvgLink(std::wstring const& url, std::wstring const& type) {
+    std::wstring path = Lower(url.substr(0, url.find_first_of(L"?#")));
+    return Lower(type).find(L"svg") != std::wstring::npos ||
+           path.ends_with(L".svg");
+}
+
+
+// TAG ATTRIBUTE READER
+// Reads into `attrs` the attributes of the tag whose name ends at `p` in
+// `html`, names lowercased and the first of a repeated one kept; returns
+// where the tag ends.
+size_t ReadTagAttrs(std::wstring const& html, size_t p,
+                    std::map<std::wstring, std::wstring>& attrs) {
+    size_t n = html.size();
+    while (p < n) {
+        while (p < n && (iswspace(html[p]) || html[p] == L'/')) p++;
+        if (p < n && html[p] == L'>') {
+            return p + 1;
+        }
+        size_t start = p;
+        while (p < n && !iswspace(html[p]) && html[p] != L'=' &&
+               html[p] != L'>' && html[p] != L'/') {
+            p++;
+        }
+        std::wstring name = Lower(html.substr(start, p - start));
+        while (p < n && iswspace(html[p])) p++;
+        std::wstring value;
+        if (p < n && html[p] == L'=') {
+            p++;
+            while (p < n && iswspace(html[p])) p++;
+            if (p < n && (html[p] == L'"' || html[p] == L'\'')) {
+                size_t close = std::min(html.find(html[p], p + 1), n);
+                value = html.substr(p + 1, close - p - 1);
+                p = close + 1;
+            } else {
+                start = p;
+                while (p < n && !iswspace(html[p]) && html[p] != L'>') p++;
+                value = html.substr(start, p - start);
+            }
+        } else if (name.empty()) {
+            // A stray "=" names nothing; stepping past it keeps this moving.
+            p++;
+            continue;
+        }
+        attrs.emplace(name, value);
+    }
+    return std::min(p, n);
+}
+
+
+// SITE HEAD READER
+// Reads what page `html` says about its site in its head, up to </head> or
+// <body>, its links resolved against the head's <base> or else `pageUrl`.
+SiteHead ReadSiteHead(std::wstring const& html, std::wstring const& pageUrl) {
+    SiteHead head;
+    std::wstring lower = Lower(html);
+    std::wstring base = pageUrl;
+    size_t n = html.size();
+    size_t i = 0;
+    while ((i = lower.find(L'<', i)) != std::wstring::npos) {
+        if (lower.compare(i, 4, L"<!--") == 0) {
+            size_t end = lower.find(L"-->", i + 4);
+            if (end == std::wstring::npos) break;
+            i = end + 3;
+            continue;
+        }
+        size_t p = i + 1;
+        bool closing = p < n && lower[p] == L'/';
+        if (closing) p++;
+        size_t start = p;
+        while (p < n && (iswalnum(lower[p]) || lower[p] == L'-')) p++;
+        std::wstring tag = lower.substr(start, p - start);
+        if ((closing && tag == L"head") || (!closing && tag == L"body")) {
+            break;
+        }
+        if (closing || tag.empty()) {
+            i = p;
+            continue;
+        }
+        std::map<std::wstring, std::wstring> attrs;
+        i = ReadTagAttrs(html, p, attrs);
+        auto attr = [&](wchar_t const* name) {
+            auto it = attrs.find(name);
+            return it == attrs.end() ? std::wstring() : it->second;
+        };
+        // Skipped whole, as a script's text can hold "<link" or "<body".
+        if (tag == L"script" || tag == L"style" || tag == L"title") {
+            size_t end = std::min(lower.find(L"</" + tag, i), n);
+            if (tag == L"title" && head.title.empty()) {
+                head.title = HtmlToText(html.substr(i, end - i));
+            }
+            i = end;
+        } else if (tag == L"base" && base == pageUrl) {
+            std::wstring href =
+                ResolveWebUrl(pageUrl, DecodeEntities(attr(L"href")));
+            if (!href.empty()) base = href;
+        } else if (tag == L"meta") {
+            std::wstring key = Lower(attr(L"property"));
+            if (key.empty()) key = Lower(attr(L"name"));
+            std::wstring content = HtmlToText(attr(L"content"));
+            if (key == L"og:site_name" && head.siteName.empty()) {
+                head.siteName = content;
+            } else if (key == L"application-name" && head.appName.empty()) {
+                head.appName = content;
+            }
+        } else if (tag == L"link") {
+            // Padded, so each of rel's tokens matches whole.
+            std::wstring rel = L" " + Lower(attr(L"rel")) + L" ";
+            for (auto& c : rel) {
+                if (iswspace(c)) c = L' ';
+            }
+            auto has = [&](wchar_t const* token) {
+                return rel.find(L" " + std::wstring(token) + L" ") !=
+                       std::wstring::npos;
+            };
+            std::wstring href = DecodeEntities(attr(L"href"));
+            std::wstring type = Lower(Trim(attr(L"type")));
+            SiteIconLink icon{href, IconSide(attr(L"sizes"))};
+            // GitHub's PNG favicon is rel="alternate icon", so only a feed's
+            // type makes an alternate a feed.
+            bool feed = has(L"alternate") &&
+                        (type == L"application/rss+xml" ||
+                         type == L"application/atom+xml");
+            if (has(L"manifest")) {
+                if (head.manifest.empty()) head.manifest = href;
+            } else if (feed) {
+                if (head.feed.empty()) head.feed = href;
+            } else if (IsSvgLink(href, type)) {
+                continue;
+            } else if (has(L"apple-touch-icon") ||
+                       has(L"apple-touch-icon-precomposed")) {
+                head.touchIcons.push_back(icon);
+            } else if (has(L"icon")) {
+                head.icons.push_back(icon);
+            }
+        }
+    }
+    // Resolved last, as a <base> sets the base of links before it too.
+    head.manifest = ResolveWebUrl(base, head.manifest);
+    head.feed = ResolveWebUrl(base, head.feed);
+    for (auto* list : {&head.touchIcons, &head.icons}) {
+        for (auto& icon : *list) icon.url = ResolveWebUrl(base, icon.url);
+        std::erase_if(*list, [](SiteIconLink const& icon) {
+            return icon.url.empty();
+        });
+        std::stable_sort(list->begin(), list->end(),
+                         [](SiteIconLink const& a, SiteIconLink const& b) {
+            return a.side > b.side;
+        });
+    }
+    return head;
+}
+
+
+// PAGE TEXT DECODER
+// Decodes a page's bytes as UTF-8, or as Windows-1252 when they are not
+// UTF-8, after dropping a character HttpGet's cap cut in two.
+std::wstring DecodePage(std::string bytes) {
+    if (bytes.starts_with("\xEF\xBB\xBF")) {
+        bytes.erase(0, 3);
+    }
+    size_t k = bytes.size();
+    while (k > 0 && bytes.size() - k < 3 &&
+           ((unsigned char)bytes[k - 1] & 0xC0) == 0x80) {
+        k--;
+    }
+    if (k > 0) {
+        unsigned char lead = bytes[k - 1];
+        size_t need = lead >= 0xF0   ? 4
+                      : lead >= 0xE0 ? 3
+                      : lead >= 0xC0 ? 2
+                                     : 1;
+        if (bytes.size() - (k - 1) < need) bytes.resize(k - 1);
+    }
+    for (UINT cp : {(UINT)CP_UTF8, 1252u}) {
+        DWORD flags = cp == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
+        int len = MultiByteToWideChar(cp, flags, bytes.data(),
+                                      (int)bytes.size(), nullptr, 0);
+        if (len > 0) {
+            std::wstring text(len, L'\0');
+            MultiByteToWideChar(cp, flags, bytes.data(), (int)bytes.size(),
+                                text.data(), len);
+            return text;
+        }
+    }
+    return {};
+}
+
+
+// MANIFEST ICON READER
+// Reads the icons a web app manifest lists, resolved against its URL, SVGs
+// left out, largest first, with those only for masking, then those only
+// monochrome, after the rest.
+std::vector<SiteIconLink> ReadManifestIcons(std::wstring const& url) {
+    std::vector<std::pair<int, SiteIconLink>> found;
+    try {
+        DWORD status = 0;
+        std::wstring at;
+        std::string body = HttpGet(url, &status, 1 << 20, &at);
+        wj::JsonObject root{nullptr};
+        if (status < 200 || status >= 300 ||
+            !wj::JsonObject::TryParse(DecodePage(body), root)) {
+            return {};
+        }
+        for (auto const& v : root.GetNamedArray(L"icons", wj::JsonArray())) {
+            if (v.ValueType() != wj::JsonValueType::Object) continue;
+            auto o = v.GetObject();
+            auto text = [&](wchar_t const* key) {
+                auto value = o.TryLookup(key);
+                return value && value.ValueType() == wj::JsonValueType::String
+                           ? std::wstring(value.GetString())
+                           : std::wstring();
+            };
+            std::wstring src =
+                ResolveWebUrl(at.empty() ? url : at, text(L"src"));
+            if (src.empty() || IsSvgLink(src, text(L"type"))) continue;
+            // Padded, so each of purpose's tokens matches whole.
+            std::wstring purpose = L" " + Lower(text(L"purpose")) + L" ";
+            bool any = Trim(purpose).empty() ||
+                       purpose.find(L" any ") != std::wstring::npos;
+            int rank = any ? 0
+                       : purpose.find(L" maskable ") != std::wstring::npos ? 1
+                                                                          : 2;
+            found.push_back({rank, {src, IconSide(text(L"sizes"))}});
+        }
+    } catch (...) {
+        return {};
+    }
+    std::stable_sort(found.begin(), found.end(),
+                     [](auto const& a, auto const& b) {
+        return a.first != b.first ? a.first < b.first
+                                  : a.second.side > b.second.side;
+    });
+    std::vector<SiteIconLink> icons;
+    for (auto const& f : found) icons.push_back(f.second);
+    return icons;
+}
+
+
+// ICO PNG CONVERTER
+// Converts .ico `bytes` to a PNG of their largest frame, at most 256px, or
+// returns "" when they do not decode; blocks, so never call it on the UI
+// thread.
+std::string IcoToPng(std::string const& bytes) {
+    try {
+        AppEntry frame;
+        if (!DecodeIconBytes(bytes, 256, frame)) {
+            return {};
+        }
+        wss::InMemoryRandomAccessStream stream;
+        auto encoder = wgi::BitmapEncoder::CreateAsync(
+                           wgi::BitmapEncoder::PngEncoderId(), stream)
+                           .get();
+        auto first = frame.bgra.data();
+        encoder.SetPixelData(
+            wgi::BitmapPixelFormat::Bgra8, wgi::BitmapAlphaMode::Premultiplied,
+            (uint32_t)frame.w, (uint32_t)frame.h, 96, 96,
+            winrt::array_view<uint8_t const>(first,
+                                             first + frame.bgra.size()));
+        encoder.FlushAsync().get();
+        std::string png((size_t)stream.Size(), '\0');
+        wss::DataReader reader(stream.GetInputStreamAt(0));
+        reader.LoadAsync((uint32_t)png.size()).get();
+        auto out = (uint8_t*)png.data();
+        reader.ReadBytes(winrt::array_view<uint8_t>(out, out + png.size()));
+        return png;
+    } catch (...) {
+        return {};
+    }
+}
+
+
+// SITE ICON SAVER
+// Saves a downloaded site icon in the sites folder beside layout.json under
+// a name hashed from its bytes, an .ico as a PNG of its largest frame
+// (IcoToPng), returning its file URI, or "" when it is no image a tile can
+// draw (DecodeIcon), such as an SVG or an error page.
+std::wstring SaveSiteIcon(std::string const& bytes) {
+    auto is = [&](std::string_view magic, size_t at = 0) {
+        return bytes.size() >= at + magic.size() &&
+               bytes.compare(at, magic.size(), magic) == 0;
+    };
+    std::wstring ext = is("\x89PNG")                         ? L".png"
+                       : is("\xFF\xD8")                      ? L".jpg"
+                       : is("GIF8")                          ? L".gif"
+                       : is("BM")                            ? L".bmp"
+                       : is(std::string_view("\0\0\1\0", 4)) ? L".ico"
+                       : is("RIFF") && is("WEBP", 8)         ? L".webp"
+                                                             : L"";
+    if (ext.empty() || g_unloading) {
+        return {};
+    }
+    // OverlayLogo's BitmapImage may pick an .ico's first frame, often 16px.
+    std::string png;
+    if (ext == L".ico") {
+        png = IcoToPng(bytes);
+        if (png.empty()) {
+            return {};
+        }
+        ext = L".png";
+    }
+    std::string const& data = png.empty() ? bytes : png;
+    std::wstring layout = LayoutPath();
+    std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\sites";
+    CreateDirectoryW(dir.c_str(), nullptr);
+    std::wstring name;
+    size_t hash = std::hash<std::string>{}(data);
+    for (int i = 0; i < 16; i++, hash >>= 4) {
+        name += L"0123456789abcdef"[hash & 15];
+    }
+    std::wstring path = dir + L"\\" + name + ext;
+    // CREATE_NEW leaves alone the same icon saved for another tile.
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
+                           0, nullptr);
+    bool created = h != INVALID_HANDLE_VALUE;
+    if (created) {
+        DWORD written = 0;
+        bool ok = WriteFile(h, data.data(), (DWORD)data.size(), &written,
+                            nullptr) &&
+                  written == data.size();
+        CloseHandle(h);
+        if (!ok) {
+            DeleteFileW(path.c_str());
+            return {};
+        }
+    }
+    std::wstring uri = FileUri(path);
+    if (uri.empty()) {
+        return {};
+    }
+    AppEntry probe;
+    bool drawn = false;
+    // Another read of the same site may still be writing a file this call did
+    // not make, so a locked one gets up to 1s before it counts as failed.
+    for (int tries = 0; tries < 10; tries++) {
+        bool again = false;
+        try {
+            drawn = DecodeIcon(uri, 64, probe, again);
+        } catch (...) {
+        }
+        if (drawn || created || !again) break;
+        Sleep(100);
+    }
+    if (!drawn) {
+        // Only the call that made the file deletes it, since another made it
+        // for a tile that may already show it.
+        if (created) DeleteFileW(path.c_str());
+        return {};
+    }
+    return uri;
+}
+
+
+// WEBSITE APPLIER
+// Applies the reads in g_sitesFound to every website tile of their URL not
+// read yet, adding the feed its page links, and saves them; waits while a
+// dialog shows, since Customize tile's Cancel would undo them.
+void ApplyWebsites() {
+    if (g_sitesFound.empty() || g_dialogSpec) {
+        return;
+    }
+    bool changed = false;
+    for (auto& g : g_layout.groups) {
+        for (auto& t : g.tiles) {
+            auto it = g_sitesFound.find(SiteUrl(t.id));
+            if (it == g_sitesFound.end() || !t.siteName.empty()) continue;
+            SiteFound const& site = it->second;
+            t.siteName = site.name;
+            t.siteIcon = site.icon;
+            bool has = std::any_of(t.feeds.begin(), t.feeds.end(),
+                                   [&](TileFeed const& f) {
+                return f.url == site.feed;
+            });
+            if (!site.feed.empty() && !has) t.feeds.push_back({site.feed});
+            changed = true;
+        }
+    }
+    g_sitesFound.clear();
+    if (changed) {
+        Commit();
+    }
+}
+
+
+// WEBSITE READER
+// Reads website `url`'s name, icon and first feed from its page off the UI
+// thread, trying apple-touch-icons, then the manifest's, rel=icon and
+// /favicon.ico until one saves (SaveSiteIcon), then hands them to
+// ApplyWebsites, or, when the page gave no answer, lets RequestWebsites try
+// again after kSiteRetryMs.
+void ReadWebsite(std::wstring const& url) {
+    auto found = std::make_shared<SiteFound>();
+    RunInBackground(
+        [url, found] {
+            std::wstring host = SiteHost(url);
+            DWORD status = 0;
+            std::wstring page;
+            std::string body = HttpGet(url, &status, kSitePageCap, &page);
+            // 0 is no answer at all, such as no network yet at sign-in.
+            if (status == 0 || status == 408 || status == 429 ||
+                status >= 500) {
+                Log(L"[site] %s: no page yet (%u)", host.c_str(),
+                    (unsigned)status);
+                found->retry = true;
+                return;
+            }
+            if (page.empty()) page = url;
+            // An error page's head names the error, not the site.
+            SiteHead head;
+            if (status >= 200 && status < 300) {
+                head = ReadSiteHead(DecodePage(body), page);
+            }
+            found->name = !head.siteName.empty() ? head.siteName
+                          : !head.appName.empty() ? head.appName
+                          : !head.title.empty()   ? head.title
+                                                  : host;
+            found->feed = head.feed;
+            std::set<std::wstring> tried;
+            // Tries links in turn until one saves or the tries run out.
+            auto tryIcons = [&](std::vector<SiteIconLink> const& links) {
+                for (auto const& link : links) {
+                    if (!found->icon.empty() || g_unloading ||
+                        tried.size() >= kSiteIconTries) {
+                        return;
+                    }
+                    if (!tried.insert(link.url).second) continue;
+                    DWORD got = 0;
+                    std::string bytes = HttpGet(link.url, &got);
+                    if (got >= 200 && got < 300) {
+                        found->icon = SaveSiteIcon(bytes);
+                    }
+                }
+            };
+            tryIcons(head.touchIcons);
+            if (found->icon.empty() && !head.manifest.empty()) {
+                tryIcons(ReadManifestIcons(head.manifest));
+            }
+            tryIcons(head.icons);
+            if (std::wstring origin = UrlOrigin(page); !origin.empty()) {
+                tryIcons({SiteIconLink{origin + L"favicon.ico"}});
+            }
+            Log(L"[site] %s: read (%u), %s, %s", host.c_str(), (unsigned)status,
+                found->icon.empty() ? L"no icon" : L"icon saved",
+                found->feed.empty() ? L"no feed" : L"a feed");
+        },
+        [url, found] {
+            if (found->retry) {
+                g_sitesRetry[url] = GetTickCount64() + kSiteRetryMs;
+                return;
+            }
+            g_sitesRetry.erase(url);
+            g_sitesFound[url] = *found;
+            ApplyWebsites();
+        });
+}
+
+
+// WEBSITE REQUESTER
+// Requests a read (ReadWebsite) of each website tile's page not read yet,
+// one at a time per URL, after applying the reads already done.
+void RequestWebsites() {
+    ApplyWebsites();
+    ULONGLONG now = GetTickCount64();
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            std::wstring url = SiteUrl(t.id);
+            if (url.empty() || !t.siteName.empty() ||
+                g_sitesFound.contains(url)) {
+                continue;
+            }
+            if (auto it = g_sitesRetry.find(url);
+                it != g_sitesRetry.end() && now < it->second) {
+                continue;
+            }
+            // Also holds off a second read of it while this one runs.
+            g_sitesRetry[url] = now + kSiteRetryMs;
+            ReadWebsite(url);
+        }
+    }
+}
+
+
+// TEXT COPIER
+// Copies `text` to the clipboard, logging when Windows refuses it.
+void CopyText(std::wstring const& text) {
+    try {
+        dt::DataPackage package;
+        package.SetText(text);
+        dt::Clipboard::SetContent(package);
+        // Kept on the clipboard after Start's process ends.
+        dt::Clipboard::Flush();
+    } catch (...) {
+        Log(L"[menu] the clipboard refused the copy");
+    }
+}
+
+
+
 // =============================================================================
 // TILES
 // =============================================================================
@@ -14093,8 +14783,9 @@ std::wstring FeedTitle(std::wstring const& url) {
 
 // TILE NAMER
 // Names a tile as it shows everywhere: its custom name, unless `custom` is
-// false, else the app's name, an RSS tile's FeedTitle or a gallery tile's
-// folder's name (PathTitle), else its id.
+// false, else the app's name, an RSS tile's FeedTitle, a gallery tile's
+// folder's name (PathTitle) or a website tile's name from its page, else its
+// host until that is read (SiteHost), else its id.
 std::wstring TileName(Tile const& tile, bool custom = true) {
     if (custom && !tile.label.empty()) {
         return tile.label;
@@ -14104,6 +14795,9 @@ std::wstring TileName(Tile const& tile, bool custom = true) {
     }
     if (std::wstring folder = GalleryFolder(tile.id); !folder.empty()) {
         return PathTitle(folder);
+    }
+    if (std::wstring url = SiteUrl(tile.id); !url.empty()) {
+        return tile.siteName.empty() ? SiteHost(url) : tile.siteName;
     }
     auto it = g_names.find(tile.id);
     return it != g_names.end() ? it->second : tile.id;
@@ -14147,6 +14841,26 @@ std::wstring CalendarUrl(std::wstring const& text) {
         return {};
     }
     return L"ics:" + url;
+}
+
+
+// WEBSITE URL NORMALIZER
+// Normalizes a typed web page address, taking https when it has no scheme
+// and adding the "/" path a bare host lacks; empty for blank text, a scheme
+// other than http(s) or no host.
+std::wstring WebsiteUrl(std::wstring const& text) {
+    std::wstring url = FeedUrl(text);
+    size_t scheme = url.find(L"://");
+    std::wstring name = Lower(url.substr(0, scheme));
+    if (url.empty() || (name != L"http" && name != L"https") ||
+        SiteHost(url).empty()) {
+        return {};
+    }
+    url = name + url.substr(scheme);
+    if (url.find_first_of(L"/?#", scheme + 3) == std::wstring::npos) {
+        url += L"/";
+    }
+    return url;
 }
 
 
@@ -14447,6 +15161,29 @@ void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
 }
 
 
+// WEBSITE DIALOG SHOWER
+// Shows Add website tile's dialog, which hands the typed address normalized
+// (WebsiteUrl) to `apply` and refuses anything but an http(s) address.
+void ShowWebsiteDialog(std::function<void(std::wstring const&)> apply) {
+    auto spec = std::make_shared<DialogSpec>();
+    spec->title = L"Add website tile";
+    spec->placeholder = L"Web page address";
+    spec->action = L"Add tile";
+    spec->hint = L"Start finds the site's name and icon, and shows the "
+                 L"headlines of a feed it links.";
+    spec->submit = [apply](std::wstring const& text) {
+        std::wstring url = WebsiteUrl(text);
+        if (url.empty()) {
+            return std::wstring(
+                L"Type the http:// or https:// address of a web page.");
+        }
+        apply(url);
+        return std::wstring();
+    };
+    ShowDialog(spec);
+}
+
+
 // PATH DIALOG SHOWER
 // Shows a dialog asking for a gallery's folder or, when `notes`, a Markdown
 // file or folder, with Browse buttons and an Include subfolders box checked
@@ -14507,19 +15244,20 @@ std::vector<std::pair<std::wstring, std::wstring>> UnpinnedSteamGames() {
 
 // STEAM PICKER SHOWER
 // Shows Pin a Steam game, a dialog listing the installed Steam games not
-// pinned yet, which pins the one picked to the end of the first group.
-void ShowSteamPicker() {
+// pinned yet, which pins the one picked to the end of group `key`
+// (MenuGroupTiles).
+void ShowSteamPicker(uint64_t key) {
     auto spec = std::make_shared<DialogSpec>();
     spec->title = L"Pin a Steam game";
     spec->placeholder = L"Search installed games";
     spec->action = L"Pin";
     spec->choices = UnpinnedSteamGames();
-    spec->submit = [](std::wstring const& id) {
+    spec->submit = [key](std::wstring const& id) {
         if (id.empty()) {
             return std::wstring(L"No installed game matches.");
         }
         Log(L"[steam] pinned %s", id.c_str());
-        AppendTile(FirstGroupTiles(), NewTile(id));
+        AppendTile(MenuGroupTiles(key), NewTile(id));
         Commit();
         return std::wstring();
     };
@@ -14560,13 +15298,13 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     t.Background(TileFill());
     AddTilt(t);
 
-    bool isFeed = tile.id.starts_with(L"rss:");
     std::wstring name = TileName(tile);
 
     auto chrome = std::make_shared<TileChrome>();
     chrome->id = tile.id;
     chrome->name = name;
-    chrome->image = tile.image;
+    // A website's own icon is drawn as a custom icon, under any the user set.
+    chrome->image = tile.image.empty() ? tile.siteIcon : tile.image;
     chrome->size = tile.size;
     chrome->live = tile.live;
     chrome->showName = tile.showName;
@@ -14630,26 +15368,32 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
 
     std::wstring id = tile.id;
     std::wstring folder = GalleryFolder(id);
-    t.Tapped([id, isFeed, folder, flip](auto&&, auto&&) {
+    // An RSS tile's feed or a website tile's page, opened in the browser.
+    std::wstring own = id.starts_with(L"rss:") ? id.substr(4) : SiteUrl(id);
+    bool site = !SiteUrl(id).empty();
+    t.Tapped([id, own, site, folder, flip](auto&&, auto&&) {
         if (g_unloading) {
             return;
         }
-        // A feed face opens its headline, else a gallery tile opens its
-        // folder and a feed tile the feed.
+        // A website tile opens its page even on a feed face, else a feed face
+        // opens its headline, a gallery tile its folder and a feed tile its
+        // own link.
         std::wstring link;
-        if (flip && flip->current < (int)flip->links.size()) {
+        if (site) {
+            link = own;
+        } else if (flip && flip->current < (int)flip->links.size()) {
             link = flip->links[flip->current];
         }
         if (link.empty() && !folder.empty()) {
             OpenFolder(folder);
             return;
         }
-        if (link.empty() && !isFeed) {
+        if (link.empty() && own.empty()) {
             Launch(id);
             return;
         }
         if (link.empty()) {
-            link = id.substr(4);
+            link = own;
         }
         if ((INT_PTR)ShellExecuteW(nullptr, L"open", link.c_str(), nullptr,
                                    nullptr, SW_SHOWNORMAL) > 32) {
@@ -14695,6 +15439,11 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         menu.Items().Append(MenuItem(L"Customize...", [gi, ti, id] {
             ShowCustomizeTile(gi, ti, id);
         }, L"\uE771"));
+        if (std::wstring url = SiteUrl(id); !url.empty()) {
+            menu.Items().Append(MenuItem(L"Copy link", [url] {
+                CopyText(url);
+            }, L"\uE71B"));
+        }
         xc::MenuFlyoutSubItem more;
         if (uint32_t appid = SteamAppId(id)) {
             more.Items().Append(MenuItem(L"Open in Steam", [appid] {
@@ -14820,9 +15569,14 @@ void ParkFocus() {
 // GROUP BUILDER
 // Builds a group: a drag grip, an editable name, its canvas of tiles, each at
 // its own cell, and the gap strip below; registers the canvas in
-// g_groupViews.
+// g_groupViews, and makes a right-click inside it add to it (BuildTileArea).
 UIElement BuildGroup(int gi) {
     Group const& group = g_layout.groups[gi];
+    // On the header and the canvas, not the panel, as the gap strip and the
+    // insert bar lie between groups; tiles handle their own requests.
+    auto markGroup = [key = group.key](auto&&, auto&&) {
+        g_menuGroupKey = key;
+    };
     xc::StackPanel panel;
     panel.Width(g_grid.groupWidth);
     auto insert = BuildInsertBar();
@@ -14872,6 +15626,29 @@ UIElement BuildGroup(int gi) {
             SaveLayout();
         }
     });
+    // The tile area menu replaces the box's text menu, shown here as the box
+    // may handle the request before it bubbles, even from Shift+F10.
+    name.ContextFlyout(nullptr);
+    auto nameMenu = [key = group.key](UIElement const& s,
+                                      xi::ContextRequestedEventArgs const& e) {
+        auto menu = g_tileScroll
+                        ? g_tileScroll.ContextFlyout().try_as<xc::MenuFlyout>()
+                        : nullptr;
+        if (!menu) return;
+        e.Handled(true);
+        g_menuGroupKey = key;
+        xc::Primitives::FlyoutShowOptions options;
+        wf::Point at;
+        if (e.TryGetPosition(s, at)) {
+            options.Position(wf::IReference<wf::Point>(at));
+        }
+        menu.ShowAt(s, options);
+    };
+    name.AddHandler(UIElement::ContextRequestedEvent(),
+                    winrt::box_value(wf::TypedEventHandler<
+                                     UIElement, xi::ContextRequestedEventArgs>(
+                        nameMenu)),
+                    true);
     header.Children().Append(name);
 
     xc::Grid grip;
@@ -14945,6 +15722,7 @@ UIElement BuildGroup(int gi) {
         e.Handled(true);
         DropAt(gi, -1, -1);
     });
+    header.ContextRequested(markGroup);
     panel.Children().Append(header);
 
     GroupView view;
@@ -14955,6 +15733,7 @@ UIElement BuildGroup(int gi) {
     view.target = CanvasRows(view) * g_grid.cell;
     canvas.Height(view.target);
     canvas.Background(Brush(0, 0, 0, 0));
+    canvas.ContextRequested(markGroup);
     AcceptDrag(canvas);
     canvas.DragOver([gi](wf::IInspectable const& s, DragEventArgs const& e) {
         TrackDragHover(e);
@@ -15275,7 +16054,8 @@ int CountShownColumns() {
 // THE TILE RENDERER
 // Renders every group into the group columns that fit (CountShownColumns),
 // then fits Start to them (FitStart), after syncing the tile grid to the
-// settings (SyncGrid) and saving the layout when that reflowed it.
+// settings (SyncGrid), saving the layout when that reflowed it, and reading
+// the pages of website tiles not read yet (RequestWebsites).
 void RenderTiles() {
     if (!g_tileColumns) {
         return;
@@ -15349,6 +16129,7 @@ void RenderTiles() {
         if (!added.empty()) RequestJumpLists(added, false);
     }
     PublishFileSources();
+    RequestWebsites();
     // Before the new group zones, whose drops and insert bars depend on it.
     g_shownColumns = CountShownColumns();
     // Each column is its groups, then its new group zone filling the rest.
@@ -15406,8 +16187,9 @@ void RefitColumns() {
 
 // TILE AREA BUILDER
 // Builds the scrolling tile area, which tracks the pointer for Reveal and whose
-// right-click menu opens Customize Start and adds feed, gallery and Steam game
-// tiles.
+// right-click menu opens Customize Start and adds feed, website, gallery and
+// Steam game tiles to the group right-clicked, else the first group
+// (MenuGroupTiles).
 UIElement BuildTileArea() {
     xc::ScrollViewer scroll;
     // Before RenderTiles, whose FitStart shows or hides it (EndSlide).
@@ -15420,32 +16202,41 @@ UIElement BuildTileArea() {
     scroll.VerticalContentAlignment(VerticalAlignment::Stretch);
 
     // Refilled on opening, so Pin a Steam game shows only while a game is
-    // not pinned.
+    // not pinned, and each item keeps the group BuildGroup marked through
+    // its dialog.
     auto fillMenu = [](xc::MenuFlyout const& menu) {
+        uint64_t key = std::exchange(g_menuGroupKey, 0);
         menu.Items().Clear();
         menu.Items().Append(MenuItem(L"Customize...", [] {
             ShowCustomizeStart();
         }));
         menu.Items().Append(xc::MenuFlyoutSeparator());
-        menu.Items().Append(MenuItem(L"Add RSS feed tile...", [] {
+        menu.Items().Append(MenuItem(L"Add RSS feed tile...", [key] {
             ShowFeedDialog(L"Add RSS feed tile", L"", L"Add tile",
-                           [](std::wstring const& url) {
-                AppendTile(FirstGroupTiles(), {L"rss:" + url, 2, true});
+                           [key](std::wstring const& url) {
+                AppendTile(MenuGroupTiles(key), {L"rss:" + url, 2, true});
                 Commit();
             });
         }));
-        menu.Items().Append(MenuItem(L"Add gallery tile...", [] {
+        menu.Items().Append(MenuItem(L"Add website tile...", [key] {
+            ShowWebsiteDialog([key](std::wstring const& url) {
+                AppendTile(MenuGroupTiles(key),
+                           NewTile(std::wstring(kWebsitePrefix) + url, 1));
+                Commit();
+            });
+        }));
+        menu.Items().Append(MenuItem(L"Add gallery tile...", [key] {
             ShowPathDialog(L"Add gallery tile", L"", false, L"Add tile", false,
-                           [](std::wstring const& folder, bool sub) {
+                           [key](std::wstring const& folder, bool sub) {
                 Tile tile = NewTile(std::wstring(kGalleryPrefix) + folder, 2);
                 tile.gallerySubfolders = sub;
-                AppendTile(FirstGroupTiles(), tile);
+                AppendTile(MenuGroupTiles(key), tile);
                 Commit();
             });
         }));
         if (!UnpinnedSteamGames().empty()) {
-            menu.Items().Append(MenuItem(L"Pin a Steam game...", [] {
-                ShowSteamPicker();
+            menu.Items().Append(MenuItem(L"Pin a Steam game...", [key] {
+                ShowSteamPicker(key);
             }));
         }
     };
@@ -18364,7 +19155,30 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         adders.emplace_back(prefix, add);
     };
 
-    rows.Children().Append(SettingsHeading(L"Appearance", true));
+    std::wstring site = SiteUrl(tile.id);
+    if (!site.empty()) {
+        rows.Children().Append(SettingsHeading(L"Website", true));
+        rows.Children().Append(RowCard(
+            L"Link", L"The web page the tile opens.",
+            SettingsTextBox(site, L"Web page address",
+                            [e](std::wstring const& text) {
+                std::wstring url = WebsiteUrl(text);
+                if (url.empty()) {
+                    return std::wstring(
+                        L"Type the http:// or https:// address of a web page.");
+                }
+                PreviewTileEdit(e, [&](Tile& t) {
+                    if (SiteUrl(t.id) == url) return;
+                    t.id = std::wstring(kWebsitePrefix) + url;
+                    // Read again for the new site (RequestWebsites).
+                    t.siteName.clear();
+                    t.siteIcon.clear();
+                });
+                return std::wstring();
+            }),
+            kRowBelow));
+    }
+    rows.Children().Append(SettingsHeading(L"Appearance", site.empty()));
     auto resetName = DialogButton(L"Reset", false, [edit] {
         edit([](Tile& t) { t.label.clear(); }, true);
     });
