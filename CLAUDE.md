@@ -6,6 +6,11 @@ place, inside `StartMenuExperienceHost.exe`: a left rail, an All apps list,
 tile groups in columns with four tile sizes, drag and drop, live tiles fed by
 the Windows notification database, and RSS tiles. The original design is in
 `_docs/plan.md`; its status note says which parts were superseded.
+`_docs/architecture.md` describes how the code is built today: threads, the
+UI tree, rendering, layout, drag and drop, and live tiles.
+`_docs/glossary.md` names the parts of the UI and the actions on them: use
+those names in issues, comments and conversation. Open work is tracked as
+GitHub issues.
 
 The comment conventions in the user's global CLAUDE.md apply to every file
 here, including the PowerShell scripts.
