@@ -2240,10 +2240,18 @@ void Launch(std::wstring const& target) {
 
 
 // COMMAND RUNNER
-// Runs a system command such as shutdown.exe without a console window, then
-// closes Start.
+// Runs the system folder's `exe`, such as shutdown.exe, by its full path and
+// without a console window, then closes Start.
 void RunCommand(wchar_t const* exe, wchar_t const* args) {
-    if ((INT_PTR)ShellExecuteW(nullptr, L"open", exe, args, nullptr,
+    wchar_t system[MAX_PATH];
+    UINT length = GetSystemDirectoryW(system, MAX_PATH);
+    if (!length || length >= MAX_PATH) {
+        Log(L"[launch] %s: no system folder", exe);
+        return;
+    }
+    // A bare name would be searched for, Start's own folder and PATH included.
+    std::wstring path = std::wstring(system) + L"\\" + exe;
+    if ((INT_PTR)ShellExecuteW(nullptr, L"open", path.c_str(), args, nullptr,
                                SW_HIDE) > 32) {
         CloseStart();
     }
@@ -3835,8 +3843,20 @@ std::map<uint32_t, SteamStats> ReadSteamStats(std::wstring const& steam,
 }
 
 
+// STEAM ART FOLDER CHECKER
+// Checks whether an entry of the Steam art cache is a game's folder, named by
+// its appid, and not a link or junction, whose files are somewhere else.
+bool IsSteamArtEntry(WIN32_FIND_DATAW const& fd) {
+    constexpr DWORD kFolder = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+    std::wstring_view name = fd.cFileName;
+    return (fd.dwFileAttributes & kFolder) == FILE_ATTRIBUTE_DIRECTORY &&
+           !name.empty() && std::all_of(name.begin(), name.end(), iswdigit);
+}
+
+
 // STEAM ART PRUNER
-// Prunes the Steam art cache down to the games whose appids `keep` holds.
+// Prunes the Steam art cache down to the games whose appids `keep` holds,
+// touching only its game folders (IsSteamArtEntry).
 void PruneSteamArt(std::set<std::wstring> const& keep) {
     if (g_unloading) {
         return;
@@ -3851,8 +3871,7 @@ void PruneSteamArt(std::set<std::wstring> const& keep) {
     }
     do {
         std::wstring name = fd.cFileName;
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || name == L"." ||
-            name == L".." || keep.contains(name)) {
+        if (!IsSteamArtEntry(fd) || keep.contains(name)) {
             continue;
         }
         std::wstring game = dir + L"\\" + name;
@@ -3876,7 +3895,8 @@ void PruneSteamArt(std::set<std::wstring> const& keep) {
 
 // STEAM TILES READER
 // Reads the art and play stats of the Steam games among tile ids `ids`, by
-// tile id, empty without Steam, and prunes the art cache of the rest.
+// tile id, empty without Steam, and prunes the art cache of the rest unless
+// Steam's folder is not found, when the pinned games' art is kept for later.
 std::map<std::wstring, SteamInfo> ReadSteamTiles(std::vector<std::wstring> const& ids) {
     std::map<std::wstring, SteamInfo> tiles;
     bool any = std::any_of(ids.begin(), ids.end(),
@@ -3901,8 +3921,9 @@ std::map<std::wstring, SteamInfo> ReadSteamTiles(std::vector<std::wstring> const
         }
         pinned.insert(std::to_wstring(appid));
     }
-    // Not before the tiles first render, which publishes the ids.
-    if (!ids.empty()) {
+    // Not before the tiles first render, which publishes the ids, and not
+    // without Steam's folder, when `pinned` is empty though games are pinned.
+    if (!ids.empty() && !(any && steam.empty())) {
         PruneSteamArt(pinned);
     }
     return tiles;

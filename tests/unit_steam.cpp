@@ -1,8 +1,9 @@
 // =============================================================================
 // STEAM TESTS
 // =============================================================================
-// Pins the VDF parser, the Steam tile id helpers and which targets Launch
-// runs by their scheme, a Steam game's among them; included by run.cpp.
+// Pins the VDF parser, the Steam tile id helpers, what the art cache pruner
+// may delete and which targets Launch runs by their scheme, a Steam game's
+// among them; included by run.cpp.
 
 
 // VDF TEXT PARSER
@@ -143,4 +144,38 @@ TEST(IsSchemeTarget_SchemesNotDrivePaths) {
                     L"{6D809377}\\odd:name.exe", L"1:x", L":x", L""}) {
         CHECK(!IsSchemeTarget(id));
     }
+}
+
+
+// STEAM ART PRUNER TEST
+// Checks that PruneSteamArt removes an unpinned game's folder and leaves a
+// pinned one's, a folder not named by an appid, a loose file, and a junction
+// with the files behind it.
+TEST(PruneSteamArt_OnlyUnpinnedGameFolders) {
+    namespace fs = std::filesystem;
+    fs::path cache = SteamArtFolder(0);
+    fs::path outside = fs::path(g_test.temp) / L"outside";
+    for (auto dir : {cache / L"440", cache / L"570", cache / L"notes", outside}) {
+        fs::create_directories(dir);
+        CHECK(WriteBytes((dir / L"art.jpg").wstring(), "x"));
+    }
+    CHECK(WriteBytes((cache / L"loose.jpg").wstring(), "x"));
+    // A junction needs no privilege, unlike a symbolic link.
+    std::wstring link = L"cmd /c mklink /J \"" + (cache / L"730").wstring() +
+                        L"\" \"" + outside.wstring() + L"\" >nul";
+    CHECK_EQ(_wsystem(link.c_str()), 0);
+
+    PruneSteamArt({L"440"});
+    CHECK(fs::exists(cache / L"440" / L"art.jpg"));
+    CHECK(!fs::exists(cache / L"570"));
+    CHECK(fs::exists(cache / L"notes" / L"art.jpg"));
+    CHECK(fs::exists(cache / L"loose.jpg"));
+    CHECK(fs::exists(cache / L"730"));
+    CHECK(fs::exists(outside / L"art.jpg"));
+
+    // The junction itself goes first, so nothing behind it is removed.
+    RemoveDirectoryW((cache / L"730").c_str());
+    std::error_code ignored;
+    fs::remove_all(cache, ignored);
+    fs::remove_all(outside, ignored);
 }
