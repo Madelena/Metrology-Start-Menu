@@ -297,6 +297,8 @@ differ from their default:
 - `LoadLayout` syncs the grid first, clamps values, reflows groups saved at
   another `cells`, and returns false when the file is missing or does not
   parse. `version` is written but not read.
+- `LayoutToJson` and `LayoutFromJson` hold the JSON itself, with no file
+  access or globals, so `tests/` can round-trip them.
 - `SeedLayout` runs from `ApplyPendingApps` when there is no layout once
   apps are known: a fixed list of well-known ids, topped up to 6 tiles.
 
@@ -405,7 +407,7 @@ applies `g_pendingMedia`, compared by `MediaFingerprint`.
 calendars added to a tile, and a Steam tile's news (`SteamNewsUrl`).
 
 - **RSS and Atom.** `FetchFeed` gets the feed with `HttpGet` (WinHTTP),
-  parses it with `Windows.Data.Xml.Dom`, and keeps 5 `FeedItem`s with
+  parses it with `Windows.Data.Xml.Dom` (`ParseFeed`), and keeps 5 `FeedItem`s with
   title, link, image, date (`FeedDate`) and description.
   `FeedDescription` takes the description or content as plain text
   (`HtmlToText`: `StripTags`, `DecodeEntities`, whitespace collapsed), cut
@@ -688,12 +690,12 @@ commands and how to verify a deploy.
 | What a drop does | `DropAt`, `DropInNewGroup`, `DropGroupAt` |
 | Which live faces a tile gets, and their order | `BuildLiveFaces`, `TileSources` |
 | The flip animations | `Flip`, `TurnFaces`, `AttachLiveFaces` |
-| Notification, feed or calendar reading | `ReadNotifications`, `FetchFeed`, `IcsEvents` |
+| Notification, feed or calendar reading | `ReadNotifications`, `ParseFeed`, `IcsEvents` |
 | Steam games and art | `AddSteamGames`, `ReadSteamTiles` |
 | Galleries and notes | `ReadGallery`, `ReadNotes` |
 | What a website tile reads | `ReadWebsite` |
 | Customize Start or Customize tile rows | `ShowCustomizeStart`, `FillTileRows` |
-| Fields saved in `layout.json` | `Tile`/`Group`/`Layout`, `SaveLayout`, `LoadLayout` |
+| Fields saved in `layout.json` | `Tile`/`Group`/`Layout`, `LayoutToJson`, `LayoutFromJson` |
 | A setting that also has a menu | `kChoices`, `ReconcileAppearance` |
 | Colours, backdrop and frame | `ApplyTheme`, `SwitchBackdrop`, `RoundFrame` |
 | Where Start sits | `ChoosePlacement`, `ApplyPlacement` |
