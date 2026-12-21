@@ -2,7 +2,7 @@ title: Fixture Atom Feed
 items: 3
 ---
 title: Two links, the alternate one second
-link: https://atom.example.com/posts/1/comments
+link: https://atom.example.com/posts/1
 image: https://atom.example.com/img/1.jpg
 published: 1733850000 (2024-12-10T17:00:00Z)
 description: A summary with a link & an entity.

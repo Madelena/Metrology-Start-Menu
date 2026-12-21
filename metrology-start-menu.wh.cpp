@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.17.3
+// @version         0.17.4
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -322,6 +322,9 @@ constexpr int kBigIconPx[] = {128, 192, 256};
 constexpr int kGlassUriPx[] = {32, 64, 128, 256, 512};
 // How long a custom icon that may load later waits to be tried again in glass.
 constexpr ULONGLONG kGlassRetryMs = 60000;
+// The glass custom icons kept without a prune (PruneGlassUris): a toast
+// logo's is 4KB, a Large tile's icon at most 1MB.
+constexpr size_t kGlassUriKeep = 64;
 
 // Tile sizes in cells, indexed by Tile::size.
 constexpr int kSpanCols[] = {1, 2, 4, 4};  // Small, Medium, Wide, Large
@@ -662,6 +665,8 @@ int g_glassGeneration = 0;
 // that failed; the keys asked; and the queue of URIs and sides.
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_glassUris;
 std::set<std::wstring> g_glassUrisAsked;
+// The keys asked for or decoded since the last prune (PruneGlassUris).
+std::set<std::wstring> g_glassUrisUsed;
 std::vector<std::pair<std::wstring, int>> g_glassUriQueue;
 // Keys that failed in a way that may pass, by the tick they are tried again.
 std::map<std::wstring, ULONGLONG> g_glassUriRetry;
@@ -681,7 +686,10 @@ std::vector<std::pair<std::wstring, std::wstring>> g_steamGames;
 std::vector<std::pair<UIElement, Visibility>> g_hidden;
 // Start's FrameRoot, strong so Remove can always detach g_root (see g_hidden).
 xc::Panel g_frameRoot{nullptr};
+// Written through SetStartDispatcher only; the UI thread reads it directly,
+// any other thread through StartDispatcher.
 wui::Core::CoreDispatcher g_dispatcher{nullptr};
+std::mutex g_dispatcherMutex;
 bool g_dark = true;
 // Tint drawn over the composition backdrop (BuildBackdrop); null when the
 // composition backdrop failed and the root fell back to XAML acrylic.
@@ -701,8 +709,9 @@ int g_backdropAsked = -1;
 int g_backdropShown = kAcrylic;
 bool g_backdropTransparency = true;
 // The picture the sprite was last asked to show, "" for none; one that failed
-// to load, shown as acrylic until chosen again or the UI is rebuilt
-// (FailPicture); and the count of picture loads, so a stale one is dropped.
+// to load, shown as acrylic until chosen again, tried again (RetryPicture)
+// or the UI is rebuilt (FailPicture); and the count of picture loads, so a
+// stale one is dropped.
 std::wstring g_backdropPicture;
 std::wstring g_pictureFailed;
 int g_pictureLoads = 0;
@@ -882,9 +891,29 @@ void AddSteamGames(std::vector<AppEntry>& apps,
                    std::set<std::wstring> const* known, HDC dc);
 std::wstring Trim(std::wstring const& s);
 void ApplyPendingFiles();
-void ApplyTheme();
+void PruneSiteIcons();
+void ApplyTheme(bool dialog = true);
 void ApplyAppearance();
 bool ChooseBackgroundPicture(std::wstring const& text);
+
+
+// START DISPATCHER READER
+// Reads Start's dispatcher, null until the first injection and after an
+// unload, for a thread other than the UI thread.
+wui::Core::CoreDispatcher StartDispatcher() {
+    std::lock_guard lock(g_dispatcherMutex);
+    return g_dispatcher;
+}
+
+
+// START DISPATCHER SETTER
+// Sets Start's dispatcher to `dispatcher`, or forgets it with null; call on
+// the UI thread.
+void SetStartDispatcher(wui::Core::CoreDispatcher dispatcher) {
+    // Swapped, so the old one is released on return, outside the lock.
+    std::lock_guard lock(g_dispatcherMutex);
+    std::swap(g_dispatcher, dispatcher);
+}
 
 
 // FULL SCREEN CHECKER
@@ -1217,9 +1246,33 @@ void ReflowTiles(std::vector<Tile>& tiles) {
 // A log file in %TEMP% and the layout JSON in %LOCALAPPDATA%.
 
 
+// The size past which the log file becomes its one .old copy (RotateLog), so
+// the two never hold much over 8MB together.
+constexpr ULONGLONG kLogMaxBytes = 4 * 1024 * 1024;
+// The lines Log writes between two checks of the file's size.
+constexpr unsigned kLogCheckLines = 1024;
+
+
+// LOG ROTATOR
+// Rotates the log file at `path` to `path`.old, replacing the last one, once
+// it is over `maxBytes`; false when it is not, or when another writer or a
+// reader holds the file open, which leaves it for the next check.
+bool RotateLog(std::wstring const& path, ULONGLONG maxBytes) {
+    WIN32_FILE_ATTRIBUTE_DATA info;
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info)) {
+        return false;
+    }
+    ULONGLONG size = ((ULONGLONG)info.nFileSizeHigh << 32) | info.nFileSizeLow;
+    return size > maxBytes &&
+           MoveFileExW(path.c_str(), (path + L".old").c_str(),
+                       MOVEFILE_REPLACE_EXISTING);
+}
+
+
 // FILE LOGGER
 // Logs a printf-style line to Windhawk and appends it to
-// %TEMP%\metrology-start-menu.log, which survives when no Windhawk log viewer is open.
+// %TEMP%\metrology-start-menu.log, which survives when no Windhawk log
+// viewer is open and is kept under kLogMaxBytes (RotateLog).
 void Log(const wchar_t* format, ...) {
     wchar_t line[2048];
     va_list args;
@@ -1237,6 +1290,11 @@ void Log(const wchar_t* format, ...) {
         return;
     }
     wcscat_s(path, L"metrology-start-menu.log");
+    // On this instance's first line, so at mod start, and now and then.
+    static unsigned lines = 0;
+    if (lines++ % kLogCheckLines == 0) {
+        RotateLog(path, kLogMaxBytes);
+    }
     HANDLE h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
                            OPEN_ALWAYS, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -1250,14 +1308,28 @@ void Log(const wchar_t* format, ...) {
 
 
 // LAYOUT PATH BUILDER
-// Builds the layout file's path, creating its folder on the way.
-std::wstring LayoutPath() {
-    wchar_t base[MAX_PATH];
-    GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
-    std::wstring dir = std::wstring(base) + L"\\MetrologyStartMenu";
-    // Adopts the folder used before the rename from "Windows 10 Start Tiles".
-    MoveFileW((std::wstring(base) + L"\\Windows10StartTiles").c_str(), dir.c_str());
-    CreateDirectoryW(dir.c_str(), nullptr);
+// Builds the layout file's path, "" when %LOCALAPPDATA% cannot be read,
+// creating its folder on the first call and again on `remake`, which a save
+// passes in case the folder was deleted since.
+std::wstring LayoutPath(bool remake = false) {
+    // Kept, as the worker asks at every poll, from any thread.
+    static std::mutex mutex;
+    static std::wstring dir;
+    std::lock_guard lock(mutex);
+    if (dir.empty()) {
+        wchar_t base[MAX_PATH];
+        DWORD n = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+        if (!n || n >= MAX_PATH) {
+            return {};
+        }
+        dir = std::wstring(base) + L"\\MetrologyStartMenu";
+        // Adopts the folder used before the rename from "Windows 10 Start
+        // Tiles".
+        MoveFileW((std::wstring(base) + L"\\Windows10StartTiles").c_str(),
+                  dir.c_str());
+        remake = true;
+    }
+    if (remake) CreateDirectoryW(dir.c_str(), nullptr);
     return dir + L"\\layout.json";
 }
 
@@ -1566,7 +1638,7 @@ void SaveLayout() {
     }
 
     std::string utf8 = LayoutToJson(g_layout, g_grid.cells);
-    if (!WriteFileAtomic(LayoutPath(), utf8)) {
+    if (!WriteFileAtomic(LayoutPath(true), utf8)) {
         Log(L"[layout] save failed, layout.json left as it was: %u",
             GetLastError());
     }
@@ -1936,6 +2008,7 @@ void SeedLayout() {
     seeded.picture = g_layout.picture;
     seeded.pictureSeen = g_layout.pictureSeen;
     seeded.fullScreen = g_layout.fullScreen;
+    seeded.iconStyle = g_layout.iconStyle;
     g_layout = std::move(seeded);
     g_layout.columns = g_layout.columnsSetting = g_settings.columns;
     g_layout.groups.push_back(std::move(g));
@@ -2180,16 +2253,42 @@ void CloseStart() {
 }
 
 
+// SCHEME TARGET CHECKER
+// Checks whether a launch target is given with a scheme, as
+// "ms-settings:display", "shell:Personal" and "steam://rungameid/440" are,
+// and is not an AppsFolder id, which a packaged app's and a drive path are.
+bool IsSchemeTarget(std::wstring const& target) {
+    size_t colon = target.find(L':');
+    // One letter before the colon is a drive, as Windows itself reads it.
+    if (colon == std::wstring::npos || colon < 2 ||
+        target.find(L'!') != std::wstring::npos || !iswalpha(target[0])) {
+        return false;
+    }
+    return std::all_of(target.begin(), target.begin() + colon, [](wchar_t c) {
+        return iswalnum(c) || c == L'+' || c == L'-' || c == L'.';
+    });
+}
+
+
 // APP LAUNCHER
-// Launches an AppsFolder id, or any other shell target given with a scheme,
-// then closes Start.
+// Launches an AppsFolder id, or any other shell target given with a scheme
+// (IsSchemeTarget), then closes Start.
 void Launch(std::wstring const& target) {
-    std::wstring t = target.find(L':') != std::wstring::npos &&
-                             target.find(L"!") == std::wstring::npos
-                         ? target
-                         : L"shell:AppsFolder\\" + target;
+    bool scheme = IsSchemeTarget(target);
+    // Through AppsFolder a desktop app starts as its shortcut says, in its
+    // working folder, which running a drive path id directly would lose.
+    std::wstring t = scheme ? target : L"shell:AppsFolder\\" + target;
     auto res = (INT_PTR)ShellExecuteW(nullptr, L"open", t.c_str(), nullptr,
                                       nullptr, SW_SHOWNORMAL);
+    bool drive = target.size() > 2 && iswalpha(target[0]) && target[1] == L':';
+    // A path AppsFolder does not list, as a hand-edited layout may hold,
+    // still runs directly.
+    if (res <= 32 && !scheme && drive) {
+        Log(L"[launch] %s failed: %d, running the path", t.c_str(), (int)res);
+        t = target;
+        res = (INT_PTR)ShellExecuteW(nullptr, L"open", t.c_str(), nullptr,
+                                     nullptr, SW_SHOWNORMAL);
+    }
     if (res <= 32) {
         Log(L"[launch] %s failed: %d", t.c_str(), (int)res);
         return;
@@ -2199,10 +2298,18 @@ void Launch(std::wstring const& target) {
 
 
 // COMMAND RUNNER
-// Runs a system command such as shutdown.exe without a console window, then
-// closes Start.
+// Runs the system folder's `exe`, such as shutdown.exe, by its full path and
+// without a console window, then closes Start.
 void RunCommand(wchar_t const* exe, wchar_t const* args) {
-    if ((INT_PTR)ShellExecuteW(nullptr, L"open", exe, args, nullptr,
+    wchar_t system[MAX_PATH];
+    UINT length = GetSystemDirectoryW(system, MAX_PATH);
+    if (!length || length >= MAX_PATH) {
+        Log(L"[launch] %s: no system folder", exe);
+        return;
+    }
+    // A bare name would be searched for, Start's own folder and PATH included.
+    std::wstring path = std::wstring(system) + L"\\" + exe;
+    if ((INT_PTR)ShellExecuteW(nullptr, L"open", path.c_str(), args, nullptr,
                                SW_HIDE) > 32) {
         CloseStart();
     }
@@ -2528,7 +2635,7 @@ bool ResolvePinHelper() {
 
 // STA RUNNER
 // Runs `fn` on a short-lived single-threaded apartment and waits for it, for
-// shell calls that fail on the taskbar thread's multithreaded one.
+// shell calls that fail on the taskbar and media threads' multithreaded one.
 void RunOnSta(std::function<void()> const& fn) {
     std::thread sta([&fn] {
         HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -2608,7 +2715,7 @@ void RunTaskbarTask(IPinnableSurface* surface, TaskbarTask const& task) {
     } else if (!pin && task.verb && !g_unloading) {
         // The shell menu is built on the UI thread, as InvokeAppVerb's other
         // callers do.
-        if (auto d = g_dispatcher) {
+        if (auto d = StartDispatcher()) {
             d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [id = task.id] {
                 if (g_unloading) {
                     return;
@@ -3619,9 +3726,11 @@ void AddSteamGames(std::vector<AppEntry>& apps,
 
 // STEAM ART FOLDER FINDER
 // Finds the folder beside layout.json that downloaded Steam art is cached in,
-// or its subfolder for game `appid` when nonzero, creating them when `create`.
+// or its subfolder for game `appid` when nonzero, creating them when `create`;
+// "" when LayoutPath has none.
 std::wstring SteamArtFolder(uint32_t appid, bool create = true) {
     std::wstring layout = LayoutPath();
+    if (layout.empty()) return {};
     std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\steam";
     if (create) CreateDirectoryW(dir.c_str(), nullptr);
     if (appid) {
@@ -3637,7 +3746,11 @@ std::wstring SteamArtFolder(uint32_t appid, bool create = true) {
 // cache unless it is there, returning its path, or "" when the CDN gave none,
 // which is asked for again only after kSteamArtRetryMs.
 std::wstring DownloadSteamArt(uint32_t appid, wchar_t const* name) {
-    std::wstring path = SteamArtFolder(appid) + L"\\" + name;
+    std::wstring folder = SteamArtFolder(appid);
+    if (folder.empty()) {
+        return {};
+    }
+    std::wstring path = folder + L"\\" + name;
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
         return path;
     }
@@ -3788,22 +3901,35 @@ std::map<uint32_t, SteamStats> ReadSteamStats(std::wstring const& steam,
 }
 
 
+// STEAM ART FOLDER CHECKER
+// Checks whether an entry of the Steam art cache is a game's folder, named by
+// its appid, and not a link or junction, whose files are somewhere else.
+bool IsSteamArtEntry(WIN32_FIND_DATAW const& fd) {
+    constexpr DWORD kFolder = FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+    std::wstring_view name = fd.cFileName;
+    return (fd.dwFileAttributes & kFolder) == FILE_ATTRIBUTE_DIRECTORY &&
+           !name.empty() && std::all_of(name.begin(), name.end(), iswdigit);
+}
+
+
 // STEAM ART PRUNER
-// Prunes the Steam art cache down to the games whose appids `keep` holds.
+// Prunes the Steam art cache down to the games whose appids `keep` holds,
+// touching only its game folders (IsSteamArtEntry).
 void PruneSteamArt(std::set<std::wstring> const& keep) {
     if (g_unloading) {
         return;
     }
     std::wstring dir = SteamArtFolder(0, false);
     WIN32_FIND_DATAW fd;
-    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    // With no folder, "\\*" would be the folders at the drive's root.
+    HANDLE find = dir.empty() ? INVALID_HANDLE_VALUE
+                              : FindFirstFileW((dir + L"\\*").c_str(), &fd);
     if (find == INVALID_HANDLE_VALUE) {
         return;
     }
     do {
         std::wstring name = fd.cFileName;
-        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || name == L"." ||
-            name == L".." || keep.contains(name)) {
+        if (!IsSteamArtEntry(fd) || keep.contains(name)) {
             continue;
         }
         std::wstring game = dir + L"\\" + name;
@@ -3827,7 +3953,8 @@ void PruneSteamArt(std::set<std::wstring> const& keep) {
 
 // STEAM TILES READER
 // Reads the art and play stats of the Steam games among tile ids `ids`, by
-// tile id, empty without Steam, and prunes the art cache of the rest.
+// tile id, empty without Steam, and prunes the art cache of the rest unless
+// Steam's folder is not found, when the pinned games' art is kept for later.
 std::map<std::wstring, SteamInfo> ReadSteamTiles(std::vector<std::wstring> const& ids) {
     std::map<std::wstring, SteamInfo> tiles;
     bool any = std::any_of(ids.begin(), ids.end(),
@@ -3852,8 +3979,9 @@ std::map<std::wstring, SteamInfo> ReadSteamTiles(std::vector<std::wstring> const
         }
         pinned.insert(std::to_wstring(appid));
     }
-    // Not before the tiles first render, which publishes the ids.
-    if (!ids.empty()) {
+    // Not before the tiles first render, which publishes the ids, and not
+    // without Steam's folder, when `pinned` is empty though games are pinned.
+    if (!ids.empty() && !(any && steam.empty())) {
         PruneSteamArt(pinned);
     }
     return tiles;
@@ -5233,7 +5361,11 @@ std::map<std::wstring, uint64_t> ReadInstallTimes(
     std::map<std::wstring, uint64_t> times, byId, byTarget;
     ReadShortcutTimes(byId, byTarget);
     wchar_t base[MAX_PATH];
-    GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    DWORD length = GetEnvironmentVariableW(L"LOCALAPPDATA", base, MAX_PATH);
+    // Without it a packaged app has no folder to date, and gets no time.
+    std::wstring packages = length && length < MAX_PATH
+                                ? std::wstring(base) + L"\\Packages\\"
+                                : L"";
     for (auto const& [id, name] : known) {
         if (g_unloading) {
             break;
@@ -5243,9 +5375,9 @@ std::map<std::wstring, uint64_t> ReadInstallTimes(
         WIN32_FILE_ATTRIBUTE_DATA data;
         if (bang != std::wstring::npos) {
             // Its creation survives updates, unlike Package.InstalledDate.
-            std::wstring folder =
-                std::wstring(base) + L"\\Packages\\" + id.substr(0, bang);
-            if (GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &data)) {
+            std::wstring folder = packages + id.substr(0, bang);
+            if (!packages.empty() &&
+                GetFileAttributesExW(folder.c_str(), GetFileExInfoStandard, &data)) {
                 created = Ticks(data.ftCreationTime);
             }
         } else if (auto it = byId.find(Lower(id)); it != byId.end()) {
@@ -5462,6 +5594,12 @@ constexpr int64_t kIcsSlack = 14 * 3600;
 // Caps on one series' periods and instances, against runaway rules.
 constexpr int64_t kIcsMaxPeriods = 100000;
 constexpr int kIcsMaxInstances = 200000;
+// The longest DURATION read, a century, which also keeps its sum in range.
+constexpr int64_t kIcsMaxDuration = 36525LL * 86400;
+// Caps on one calendar: the VEVENTs read, and the periods and instances all
+// its series and zone rules may take between them (IcsRecur's budget).
+constexpr size_t kIcsMaxEvents = 50000;
+constexpr int64_t kIcsBudget = 100000000;
 
 
 // FLOOR DIVIDER
@@ -5689,7 +5827,7 @@ std::wstring IcsText(std::wstring const& v) {
 
 // ICS TIME PARSER
 // Parses one DATE or DATE-TIME value of `line`, by its TZID and VALUE
-// parameters; not ok when unreadable.
+// parameters; not ok when unreadable or a day its month does not have.
 //
 // Example: "20261221T100000Z" gives wall 1797847200 with utc set.
 IcsTime IcsParseTime(std::wstring_view v, IcsLine const& line) {
@@ -5706,7 +5844,9 @@ IcsTime IcsParseTime(std::wstring_view v, IcsLine const& line) {
         return x;
     };
     int y = num(0, 4), mo = num(4, 2), d = num(6, 2);
-    if (y < 0 || mo < 1 || mo > 12 || d < 1 || d > 31) return t;
+    if (y < 0 || mo < 1 || mo > 12 || d < 1 || d > IcsMonthLength(y, mo)) {
+        return t;
+    }
     t.wall = IcsDays(y, mo, d) * 86400;
     t.date = v.size() < 15 || v[8] != L'T' || line.Param(L"VALUE") == L"DATE";
     if (!t.date) {
@@ -5743,7 +5883,7 @@ void IcsParseTimes(IcsLine const& line, std::vector<IcsTime>& out) {
 
 // ICS DURATION READER
 // Reads a DURATION such as "PT1H30M" or "P1W" in seconds, days counting
-// 86400; -1 when unreadable.
+// 86400; -1 when unreadable or over kIcsMaxDuration.
 int64_t IcsDuration(std::wstring_view v) {
     bool negative = !v.empty() && v[0] == L'-';
     if (!v.empty() && (v[0] == L'-' || v[0] == L'+')) v.remove_prefix(1);
@@ -5754,6 +5894,8 @@ int64_t IcsDuration(std::wstring_view v) {
         wchar_t c = v[i];
         if (iswdigit(c)) {
             n = n * 10 + (c - L'0');
+            // Checked at every digit, so no run of them can overflow.
+            if (n > kIcsMaxDuration) return -1;
             digits = true;
             continue;
         }
@@ -5763,6 +5905,7 @@ int64_t IcsDuration(std::wstring_view v) {
                      : c == L'M' ? 60 : c == L'S' ? 1 : 0;
         if (!unit) return -1;
         total += n * unit;
+        if (total > kIcsMaxDuration) return -1;
         n = 0;
         digits = false;
     }
@@ -5855,9 +5998,13 @@ IcsRule IcsParseRule(std::wstring const& v) {
 // RECURRENCE EXPANDER
 // Expands a rule from `start`, a wall time, calling `emit` with each
 // instance's wall time in order, `start` first, until `emit` returns false,
-// COUNT is reached, or a period starts after wall time `limit`.
+// COUNT is reached, a period starts after wall time `limit`, the mod unloads,
+// or `budget`, when given, runs out of the one each period and instance
+// takes; instances before wall time `skipTo` other than `start` may be left
+// out, so `emit` must be one that would only have answered true to them.
 void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
-              std::function<bool(int64_t)> const& emit) {
+              std::function<bool(int64_t)> const& emit,
+              int64_t skipTo = INT64_MIN, int64_t* budget = nullptr) {
     int64_t day0 = IcsFloorDiv(start, 86400), tod = start - day0 * 86400;
     int64_t y0;
     int m0, d0;
@@ -5924,7 +6071,28 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
         days.insert(days.end(), picked.begin(), picked.end());
     };
     int64_t weekStart = day0 - (IcsWeekday(day0) - r.wkst + 7) % 7;
-    for (int64_t k = 0; k < kIcsMaxPeriods; k++) {
+    int64_t k = 0;
+    bool plain = r.byDay.empty() && r.byMonth.empty() &&
+                 r.byMonthDay.empty() && r.bySetPos.empty();
+    // A DAILY or WEEKLY period does not depend on those before it, so the
+    // ones wholly before `skipTo` are jumped; under COUNT only a plain rule
+    // jumps, whose every period holds exactly one instance to count.
+    if ((r.freq == kIcsDaily || r.freq == kIcsWeekly) && skipTo > start &&
+        (!r.count || plain)) {
+        // Every earlier day's instance is before `skipTo`.
+        int64_t needDay = IcsFloorDiv(skipTo - tod, 86400);
+        int64_t span = r.freq == kIcsDaily ? needDay - day0
+                                           : needDay - 6 - weekStart;
+        int64_t width = (r.freq == kIcsDaily ? 1 : 7) * (int64_t)r.interval;
+        k = std::max<int64_t>(0, IcsFloorDiv(span, width));
+        if (r.count && k) {
+            // Periods 1 to k - 1 and `start` made k instances.
+            if (k >= r.count) return;
+            emitted = (int)k;
+        }
+    }
+    for (int64_t walked = 0; walked < kIcsMaxPeriods; walked++, k++) {
+        if (g_unloading) return;
         days.clear();
         int64_t step = k * r.interval, periodStart = 0;
         if (r.freq == kIcsDaily) {
@@ -5975,6 +6143,7 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
             }
         }
         if (periodStart * 86400 > limit) return;
+        if (budget && (*budget -= 1 + (int64_t)days.size()) < 0) return;
         std::sort(days.begin(), days.end());
         days.erase(std::unique(days.begin(), days.end()), days.end());
         if (!r.bySetPos.empty()) {
@@ -6001,6 +6170,7 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
 struct IcsZones {
     std::map<std::wstring, std::vector<IcsZonePart>> defined;
     std::map<std::wstring, void*> icu;  // nullptr: not a zone ICU knows
+    int64_t budget = kIcsBudget;        // the calendar's, for every IcsRecur
 
     ~IcsZones() {
         for (auto const& [id, cal] : icu) {
@@ -6039,8 +6209,8 @@ struct IcsZones {
 
     // ZONE PART ONSET FINDER
     // Finds the latest onset of a VTIMEZONE part at or before wall time
-    // `wall`, INT64_MIN for none.
-    static int64_t Onset(IcsZonePart const& p, int64_t wall) {
+    // `wall`, INT64_MIN for none, its rule's periods taken from `budget`.
+    static int64_t Onset(IcsZonePart const& p, int64_t wall, int64_t* budget) {
         int64_t last = INT64_MIN;
         if (!p.start.ok) return last;
         bool until = p.rule.until.ok;
@@ -6050,7 +6220,7 @@ struct IcsZones {
             if (w > wall || (until && w > untilAt)) return false;
             last = w;
             return true;
-        });
+        }, INT64_MIN, budget);
         for (auto const& rd : p.rdates) {
             int64_t w = rd.wall + (rd.utc ? p.from : 0);
             if (w <= wall) last = std::max(last, w);
@@ -6069,7 +6239,7 @@ struct IcsZones {
             int64_t best = INT64_MIN, first = INT64_MAX;
             int offset = 0, before = 0;
             for (auto const& p : it->second) {
-                int64_t onset = Onset(p, t.wall);
+                int64_t onset = Onset(p, t.wall, &budget);
                 if (onset != INT64_MIN && onset > best) {
                     best = onset;
                     offset = p.to;
@@ -6101,10 +6271,14 @@ struct IcsZones {
 // ICS EVENT EXPANDER
 // Expands ICS text into the occurrences that overlap Unix seconds [from, to),
 // soonest first, recurrences expanded and cancelled ones left out; `name`
-// takes the calendar's X-WR-CALNAME.
+// takes the calendar's X-WR-CALNAME, and `cut` whether events were left out
+// at kIcsMaxEvents or kIcsBudget.
 std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
-                                int64_t to, std::wstring* name = nullptr) {
+                                int64_t to, std::wstring* name = nullptr,
+                                bool* cut = nullptr) {
     std::vector<IcsEvent> events;
+    // Set from the first VEVENT past the cap on, whose lines are dropped.
+    bool over = false;
     IcsZones zones;
     std::vector<std::wstring> stack;
     std::wstring tzid;
@@ -6118,7 +6292,10 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
                                          stack.back() == L"DAYLIGHT");
         if (l.name == L"BEGIN") {
             stack.push_back(value);
-            if (value == L"VEVENT") events.emplace_back();
+            if (value == L"VEVENT") {
+                over = events.size() >= kIcsMaxEvents;
+                if (!over) events.emplace_back();
+            }
             if (value == L"VTIMEZONE") tzid.clear();
             if (value == L"STANDARD" || value == L"DAYLIGHT") part = {};
             continue;
@@ -6130,6 +6307,7 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
         }
         std::wstring const& top = stack.empty() ? L"" : stack.back();
         if (top == L"VEVENT") {
+            if (over) continue;
             IcsEvent& e = events.back();
             std::wstring const& n = l.name;
             if (n == L"UID") e.uid = l.value;
@@ -6178,7 +6356,17 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
                            allDay});
         }
     };
+    bool spent = false;
     for (auto const& e : events) {
+        // An event the budget ran out in may have wrong times, so it goes.
+        size_t mark = out.size();
+        // Tells whether to stop here, dropping this event's occurrences.
+        auto stop = [&] {
+            spent = zones.budget < 0;
+            if (spent || g_unloading) out.resize(mark);
+            return spent || g_unloading;
+        };
+        if (stop()) break;
         if (!e.start.ok || (e.cancelled && !e.recurrenceId.ok)) continue;
         bool single = e.recurrenceId.ok || (!e.rule.freq && e.rdates.empty());
         // A single event far outside the window is left out unconverted, as
@@ -6212,6 +6400,7 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
         };
         if (single) {
             if (!e.cancelled) occur(e.start.wall, zones.ToUnix(e.start));
+            if (stop()) break;
             continue;
         }
         // Tells whether an occurrence starting at wall time `wall`, in any
@@ -6243,6 +6432,9 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
             untilAt = zones.ToUnix(u) - (u.date ? 1 : 0);
         }
         int instances = 0;
+        // The callback answers true to every instance before this wall time
+        // unless the series has ended, when it answers false to the rest too.
+        int64_t skipTo = std::min(from - kIcsSlack - length, to);
         IcsRecur(e.rule, e.start.wall, to + kIcsSlack, [&](int64_t wall) {
             if (wall - kIcsSlack >= to) return false;
             if (until && wall - kIcsSlack > untilAt) return false;
@@ -6254,7 +6446,7 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
             if (until && start > untilAt) return false;
             if (!skipped.contains(start)) occur(wall, start);
             return true;
-        });
+        }, skipTo, &zones.budget);
         for (auto const& rd : e.rdates) {
             if (distant(rd.wall)) continue;
             IcsTime t = rd;
@@ -6262,7 +6454,9 @@ std::vector<CalEvent> IcsEvents(std::wstring_view text, int64_t from,
             int64_t start = zones.ToUnix(t);
             if (!skipped.contains(start)) occur(rd.wall, start);
         }
+        if (stop()) break;
     }
+    if (cut) *cut = over || spent;
     std::sort(out.begin(), out.end(), [](CalEvent const& a, CalEvent const& b) {
         return std::tie(a.start, a.end, a.title) <
                std::tie(b.start, b.end, b.title);
@@ -7149,8 +7343,9 @@ std::wstring FeedDescription(wx::IXmlNode const& item, bool atom) {
 
 
 // FEED DATE PARSER
-// Parses an RSS or Atom item's date to Unix seconds, 0 when unreadable; a
-// zone named by letters, such as EST, counts as UTC.
+// Parses an RSS or Atom item's date to Unix seconds, 0 when unreadable or a
+// day its month does not have; a zone named by letters, such as EST, counts
+// as UTC.
 //
 // Example: "Tue, 10 Dec 2024 18:00:00 +0100" and "2024-12-10T17:00:00Z"
 // both give 1733850000.
@@ -7183,7 +7378,7 @@ int64_t FeedDate(std::wstring const& text) {
         y = number(4);
         if (y < 100) y += 2000;
     }
-    if (!y || mo < 1 || mo > 12 || !d) return 0;
+    if (!y || mo < 1 || mo > 12 || !d || d > IcsMonthLength(y, mo)) return 0;
     int hh = number(2), mi = number(2), ss = 0;
     if (i < text.size() && text[i] == L':') ss = number(2);
     int offset = 0;
@@ -7271,12 +7466,33 @@ std::string StripDoctype(std::string const& body) {
 }
 
 
+// ATOM LINK FINDER
+// Finds an Atom entry's page among its links: the first with rel "alternate"
+// or no rel, else the first of any kind, so a replies or self link that
+// comes first is not taken.
+std::wstring AtomLink(wx::IXmlNode const& entry) {
+    std::wstring any;
+    for (auto const& c : entry.ChildNodes()) {
+        if (c.NodeType() != wx::NodeType::ElementNode) continue;
+        auto name = std::wstring(c.NodeName());
+        auto colon = name.find(L':');
+        if (colon != std::wstring::npos) name = name.substr(colon + 1);
+        std::wstring href = Attr(c, L"href");
+        if (name != L"link" || href.empty()) continue;
+        std::wstring rel = Trim(Attr(c, L"rel"));
+        if (rel.empty() || !_wcsicmp(rel.c_str(), L"alternate")) return href;
+        if (any.empty()) any = href;
+    }
+    return any;
+}
+
+
 // FEED PARSER
-// Parses RSS or Atom document `body` into `feed`'s title and newest 5 items,
-// each with its description (FeedDescription) and its link and image only
-// when they are web URLs (IsWebUrl); throws winrt::hresult_error, leaving
-// what it had read, when `body` is not XML or uses an entity its DOCTYPE
-// declared.
+// Parses RSS 2.0, RSS 1.0 or Atom document `body` into `feed`'s title and
+// newest 5 items, each with its description (FeedDescription) and its link
+// (Atom's by AtomLink) and image only when they are web URLs (IsWebUrl);
+// throws winrt::hresult_error, leaving what it had read, when `body` is not
+// XML or uses an entity its DOCTYPE declared.
 void ParseFeed(std::string const& body, Feed& feed) {
     wx::XmlDocument doc;
     wx::XmlLoadSettings settings;
@@ -7292,15 +7508,21 @@ void ParseFeed(std::string const& body, Feed& feed) {
             if (std::wstring(c.NodeName()) == L"channel") channel = c;
         }
     }
+    // RSS 1.0 keeps its items beside the channel, so the root is read after.
+    bool beside = channel && !atom;
     if (!channel) channel = root;
     feed.title = ChildValue(channel, L"title");
-    for (auto const& c : channel.ChildNodes()) {
+    std::vector<wx::IXmlNode> nodes;
+    for (auto const& c : channel.ChildNodes()) nodes.push_back(c);
+    if (beside) {
+        for (auto const& c : root.ChildNodes()) nodes.push_back(c);
+    }
+    for (auto const& c : nodes) {
         auto name = std::wstring(c.NodeName());
         if (name != L"item" && name != L"entry") continue;
         FeedItem item;
         item.title = ChildValue(c, L"title");
-        item.link = Trim(atom ? ChildValue(c, L"link", L"href")
-                              : ChildValue(c, L"link"));
+        item.link = Trim(atom ? AtomLink(c) : ChildValue(c, L"link"));
         // The shell opens whatever a link names, so only a web page is kept.
         if (!IsWebUrl(item.link)) item.link.clear();
         // Start loads an image as the tile draws, so only a web URL is kept.
@@ -7378,15 +7600,16 @@ std::wstring FeedLogName(std::wstring const& url) {
 
 
 // CALENDAR FETCHER
-// Fetches a calendar by its feed key and expands its events from a day ago to
-// 8 days ahead, enough for its faces between refreshes; the returned feed has
-// no `parsed` time when the fetch or parse fails.
+// Fetches a calendar by its feed key, its first 16 MB, and expands its events
+// from a day ago to 8 days ahead, enough for its faces between refreshes; the
+// returned feed has no `parsed` time when the fetch or parse fails.
 Feed FetchCalendar(std::wstring const& url) {
     Feed feed;
     feed.fetched = GetTickCount64();
     std::wstring host = CalendarHost(url);
     // A calendar with years of history outgrows HttpGet's usual cap.
-    std::string body = HttpGet(url.substr(4), nullptr, 16 << 20);
+    constexpr size_t kCap = 16 << 20;
+    std::string body = HttpGet(url.substr(4), nullptr, kCap);
     std::wstring text(winrt::to_hstring(body));
     if (!text.empty() && text[0] == 0xFEFF) text.erase(0, 1);
     if (body.empty()) {
@@ -7397,8 +7620,19 @@ Feed FetchCalendar(std::wstring const& url) {
         Log(L"[ics] %s: not a calendar", host.c_str());
         return feed;
     }
+    // HttpGet gives a body cut at its cap as whole.
+    if (body.size() >= kCap) {
+        Log(L"[ics] %s: longer than %zu MB, the events past that are left out",
+            host.c_str(), kCap >> 20);
+    }
     int64_t now = UnixNow();
-    feed.events = IcsEvents(text, now - 86400, now + 8 * 86400, &feed.title);
+    bool cut = false;
+    feed.events =
+        IcsEvents(text, now - 86400, now + 8 * 86400, &feed.title, &cut);
+    if (cut) {
+        Log(L"[ics] %s: too many events or recurrences to expand, some are "
+            L"left out", host.c_str());
+    }
     feed.parsed = feed.fetched;
     Log(L"[ics] %s: %zu events near now", host.c_str(), feed.events.size());
     return feed;
@@ -7436,8 +7670,13 @@ std::wstring LiveFingerprint(LiveSnapshot const& snap, bool withBadges) {
         }
     }
     for (auto const& [url, f] : snap.feeds) {
-        sig += url + L"|" + std::to_wstring(f.items.size()) +
-               (f.items.empty() ? L"" : f.items[0].title) + f.shown;
+        sig += url + L"|" + std::to_wstring(f.items.size()) + f.shown;
+        // What a face shows of each item, the long description as its hash.
+        for (auto const& item : f.items) {
+            sig += L"|" + item.title + L"|" + item.link + L"|" + item.image +
+                   L"|" + std::to_wstring(
+                              std::hash<std::wstring>{}(item.description));
+        }
     }
     for (auto const& [id, origin] : snap.webOrigins) {
         sig += id + L"=" + origin + L";";
@@ -7463,11 +7702,34 @@ bool FeedDue(LiveSnapshot const& last, std::wstring const& url) {
 }
 
 
+// GUARDED FEED FETCHER
+// Fetches a due feed with `fetch`, and when that throws gives a feed fetched
+// now with nothing parsed, so that PollLiveData does not find it due again
+// at every 2s pass.
+template <typename Fetch>
+Feed FetchGuarded(std::wstring const& url, Fetch fetch) {
+    // A fixed buffer, as the throw may be for want of memory.
+    wchar_t why[64] = L"unknown exception";
+    try {
+        return fetch(url);
+    } catch (winrt::hresult_error const& e) {
+        swprintf_s(why, L"%08X", (unsigned)e.code().value);
+    } catch (std::exception const& e) {
+        swprintf_s(why, L"%.60S", e.what());
+    } catch (...) {
+    }
+    Log(L"[live] %s: fetch threw, %s", FeedLogName(url).c_str(), why);
+    Feed failed;
+    failed.fetched = GetTickCount64();
+    return failed;
+}
+
+
 // LIVE DATA POLLER
 // Polls the notification database, the app tiles' web origins and the Steam
-// tiles' art and stats when notifications is true, and any due feeds, keeping
-// the last data for any read skipped or failed, and hands a snapshot to the
-// UI thread when anything changed.
+// tiles' art and stats when notifications is true, and any due feeds
+// (FetchGuarded), keeping the last data for any read skipped or failed, and
+// hands a snapshot to the UI thread when anything changed.
 void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
                   bool notifications) {
     std::vector<std::wstring> urls;
@@ -7510,9 +7772,11 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
         auto it = last.feeds.find(url);
         bool due = FeedDue(last, url);
         bool calendar = IsCalendar(url);
-        Feed feed = !due      ? it->second
-                    : calendar ? FetchCalendar(url)
-                               : FetchFeed(url);
+        Feed feed = !due ? it->second
+                         : FetchGuarded(url, calendar ? FetchCalendar
+                                                      : FetchFeed);
+        // Remembered at once, as a throw further down would lose the snapshot.
+        if (due) last.feeds[url].fetched = feed.fetched;
         bool failed = due && !feed.parsed;
         if (!feed.parsed && it != last.feeds.end()) {
             feed.parsed = it->second.parsed;
@@ -7593,6 +7857,7 @@ struct MediaWatch {
     std::map<std::wstring, std::wstring> logged;  // tile id per source logged
     std::map<std::wstring, ArtEntry> arts;        // by source and track
     std::map<std::wstring, std::wstring> exes;    // TileExe's, by tile id
+    std::map<std::wstring, ULONGLONG> exeFailed;  // tick TileExe found no item
     std::map<std::wstring, int32_t> errors;       // last logged per source
     // Of the tracks last published; no poll yields the sentinel, so the first
     // publishes even an empty map over g_nowPlaying's pre-reload tracks.
@@ -7602,27 +7867,56 @@ struct MediaWatch {
 };
 
 
+// How long TileExe waits before asking again for a shell item it did not get.
+constexpr ULONGLONG kExeRetryMs = 60000;
+
+
 // TILE EXE FINDER
 // Finds the lowercased exe name a desktop app tile starts, from its id when
 // that is a path, else from its shortcut's target; "" for packaged apps and
-// entries with no exe, cached in `w`.
+// entries with no exe, cached in `w`, and "" for kExeRetryMs, logged once,
+// for an id that has no shell item.
 std::wstring TileExe(std::wstring const& id, MediaWatch& w) {
     if (auto it = w.exes.find(id); it != w.exes.end()) {
         return it->second;
     }
+    ULONGLONG now = GetTickCount64();
+    auto failed = w.exeFailed.find(id);
+    if (failed != w.exeFailed.end() && now - failed->second < kExeRetryMs) {
+        return {};
+    }
     std::wstring path;
+    HRESULT hr = S_OK;
     if (id.find(L'!') == std::wstring::npos) {
         path = id;
         if (!Lower(path).ends_with(L".exe")) {
             path.clear();
-            PWSTR str = nullptr;
-            auto item = ParseAppItem(id);
-            if (item && SUCCEEDED(item->GetString(kPkeyLinkTarget, &str))) {
-                path = str;
-                CoTaskMemFree(str);
-            }
+            hr = E_UNEXPECTED;
+            // Inside Start, AppsFolder answers E_NOINTERFACE to an MTA caller,
+            // which WatchMedia's thread is.
+            RunOnSta([&] {
+                winrt::com_ptr<IShellItem2> item;
+                hr = SHCreateItemFromParsingName(
+                    (L"shell:AppsFolder\\" + id).c_str(), nullptr,
+                    IID_PPV_ARGS(item.put()));
+                PWSTR str = nullptr;
+                if (SUCCEEDED(hr) &&
+                    SUCCEEDED(item->GetString(kPkeyLinkTarget, &str))) {
+                    path = str;
+                    CoTaskMemFree(str);
+                }
+            });
         }
     }
+    if (FAILED(hr)) {
+        if (failed == w.exeFailed.end()) {
+            Log(L"[media] %s: no shell item to read its exe from: 0x%08X",
+                id.c_str(), (unsigned)hr);
+        }
+        w.exeFailed[id] = now;
+        return {};
+    }
+    w.exeFailed.erase(id);
     // With no separator, npos + 1 wraps to 0 and keeps the whole string.
     std::wstring exe = Lower(path.substr(path.find_last_of(L"\\/") + 1));
     return w.exes[id] = exe.ends_with(L".exe") ? exe : L"";
@@ -7708,9 +8002,10 @@ std::string ReadThumbnail(wss::IRandomAccessStreamReference const& ref,
 
 // ART FOLDER FINDER
 // Finds the folder beside layout.json that album art is cached in, creating
-// it on the way.
+// it on the way; "" when LayoutPath has none.
 std::wstring ArtFolder() {
     std::wstring layout = LayoutPath();
+    if (layout.empty()) return {};
     std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\art";
     CreateDirectoryW(dir.c_str(), nullptr);
     return dir;
@@ -7732,7 +8027,11 @@ std::wstring SaveArt(std::string const& bytes, std::wstring const& type) {
                        : type == L"image/bmp" ? L".bmp"
                        : type == L"image/gif" ? L".gif"
                                               : L".jpg";
-    std::wstring path = ArtFolder() + L"\\" + name + ext;
+    std::wstring folder = ArtFolder();
+    if (folder.empty()) {
+        return {};
+    }
+    std::wstring path = folder + L"\\" + name + ext;
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
         return path;
     }
@@ -7761,7 +8060,9 @@ void PruneArt(std::set<std::wstring> const& keep) {
     }
     std::wstring dir = ArtFolder();
     WIN32_FIND_DATAW fd;
-    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    // With no folder, "\\*" would be the files at the drive's root.
+    HANDLE find = dir.empty() ? INVALID_HANDLE_VALUE
+                              : FindFirstFileW((dir + L"\\*").c_str(), &fd);
     if (find == INVALID_HANDLE_VALUE) {
         return;
     }
@@ -8631,8 +8932,13 @@ Note ParseNote(std::wstring const& text, std::wstring const& fallback) {
 
 // NOTE TEXT READER
 // Reads up to kNoteBytes of a UTF-8 file, with or without a BOM, as text;
-// nullopt when it cannot be read.
-std::optional<std::wstring> ReadNoteText(std::wstring const& path) {
+// nullopt when it cannot be read, or when `attrs`, its attributes, say it
+// is a cloud file not on disk, which opening would download.
+std::optional<std::wstring> ReadNoteText(std::wstring const& path,
+                                         DWORD attrs) {
+    if (attrs & (kRecallOnAccess | FILE_ATTRIBUTE_OFFLINE)) {
+        return std::nullopt;
+    }
     HANDLE h = CreateFileW(path.c_str(), GENERIC_READ,
                            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                            nullptr, OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN,
@@ -8698,7 +9004,7 @@ std::optional<NoteSet> ReadNotes(std::wstring const& path, bool deep,
     set.missing = !found;
     for (auto const& f : files) {
         if (g_unloading) break;
-        if (auto text = ReadNoteText(f.path)) {
+        if (auto text = ReadNoteText(f.path, f.attrs)) {
             set.notes.push_back(ParseNote(*text, PathTitle(f.path)));
         }
     }
@@ -9131,6 +9437,7 @@ void ForgetGlass(bool uris) {
     if (uris) {
         g_glassUris.clear();
         g_glassUrisAsked.clear();
+        g_glassUrisUsed.clear();
         g_glassUriQueue.clear();
         g_glassUriRetry.clear();
     }
@@ -9202,9 +9509,26 @@ void ShowGlassIcon(xc::Image const& img, std::wstring const& key,
 }
 
 
+// The most pixels an image may declare and still be decoded as an icon
+// (IconSizeOk): past an 8K screenshot's 33 million, and 144MB as BGRA.
+constexpr uint64_t kIconMaxPixels = 36'000'000;
+// The frames of an .ico that DecodeIconBytes looks through for the largest;
+// real ones hold about ten, and the format allows 65535.
+constexpr uint32_t kIcoMaxFrames = 64;
+
+
+// ICON SIZE CHECKER
+// Checks that an image `w` by `h` pixels is one DecodeIconBytes may decode:
+// not empty and within kIconMaxPixels, which a few bytes can claim to pass.
+bool IconSizeOk(uint32_t w, uint32_t h) {
+    return w && h && (uint64_t)w * h <= kIconMaxPixels;
+}
+
+
 // ICON BYTES DECODER
 // Decodes image `bytes` into `icon` as premultiplied BGRA within `px`
-// square, from an .ico its largest frame, or returns false when it cannot;
+// square, from an .ico the largest of its first kIcoMaxFrames frames, or
+// returns false when it cannot or the image is too large (IconSizeOk);
 // blocks, so never call it on the UI thread.
 bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
     if (bytes.empty()) {
@@ -9223,13 +9547,15 @@ bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
     // An .ico holds a frame per size, often the smallest first.
     if (decoder.DecoderInformation().CodecId() ==
         wgi::BitmapDecoder::IcoDecoderId()) {
-        for (uint32_t i = 1; i < decoder.FrameCount(); i++) {
+        uint32_t frames = std::min(decoder.FrameCount(), kIcoMaxFrames);
+        for (uint32_t i = 1; i < frames; i++) {
             auto next = decoder.GetFrameAsync(i).get();
             if (next.PixelWidth() > frame.PixelWidth()) frame = next;
         }
     }
     uint32_t w = frame.PixelWidth(), h = frame.PixelHeight();
-    if (!w || !h) {
+    // Before any pixel is decoded, which is where a huge image costs.
+    if (!IconSizeOk(w, h)) {
         return false;
     }
     double scale = std::min(1.0, (double)px / std::max(w, h));
@@ -9343,6 +9669,9 @@ void DecodeGlassUris() {
                     icon.id, icon.bgra.empty()
                                  ? xm::Imaging::WriteableBitmap{nullptr}
                                  : IconBitmap(icon));
+                // Else a prune before the redraw below would drop it, and the
+                // redraw decode it again, without end.
+                g_glassUrisUsed.insert(icon.id);
                 made = made || !icon.bgra.empty();
             }
             // A failure leaves the app icon that is already drawn.
@@ -9350,6 +9679,24 @@ void DecodeGlassUris() {
                 RedrawTiles();
             }
         });
+}
+
+
+// GLASS URI PRUNER
+// Prunes g_glassUris, once it holds over kGlassUriKeep icons, down to those
+// asked for or decoded since the last prune, and forgets the retry times
+// that have passed; call it only after a full render (ScheduleRender), which
+// asks for every icon on screen.
+void PruneGlassUris() {
+    if (g_glassUris.size() > kGlassUriKeep) {
+        std::erase_if(g_glassUris, [](auto const& e) {
+            return !g_glassUrisUsed.contains(e.first);
+        });
+    }
+    g_glassUrisUsed.clear();
+    ULONGLONG now = GetTickCount64();
+    std::erase_if(g_glassUriRetry,
+                  [now](auto const& e) { return now >= e.second; });
 }
 
 
@@ -9365,6 +9712,7 @@ xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
     }
     int px = PickSide((int)std::ceil(side * g_iconScale), kGlassUriPx);
     std::wstring key = BigIconKey(uri, px);
+    g_glassUrisUsed.insert(key);
     if (auto it = g_glassUris.find(key); it != g_glassUris.end()) {
         if (failed) *failed = !it->second;
         return it->second;
@@ -9703,12 +10051,17 @@ xm::Brush TileFill() {
 
 // RENDER SCHEDULER
 // Schedules RenderTiles after the current event finishes, so a drop handler
-// never tears down the element that raised it.
+// never tears down the element that raised it, then prunes the glass custom
+// icons the render did not ask for (PruneGlassUris) and, now and then, the
+// site icon files no tile uses (PruneSiteIcons).
 void ScheduleRender() {
     if (g_dispatcher) {
         g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low, [] {
             if (!g_unloading && g_injected) {
                 RenderTiles();
+                // Only after tiles were built, else nothing was asked for.
+                if (g_tileColumns) PruneGlassUris();
+                PruneSiteIcons();
             }
         });
     }
@@ -9722,8 +10075,11 @@ bool g_dragActive = false;
 bool g_renderPending = false;
 // Set when the All apps list must render again once the drag ends.
 bool g_listPending = false;
-// When the drag began, or for a touch or pen drag its latest drag event
-// (TrackDragHover), as one may scroll slowly; OnFlipTick times it out.
+// Set when a redraw waits for a group name's edit to end (HoldRenderForName).
+bool g_nameRenderPending = false;
+// When the drag last showed it was alive: its start, its latest drag event
+// over the tile area (TrackDragHover), an edge scroll step, or a tick with
+// the mouse button still held; OnFlipTick times it out.
 ULONGLONG g_dragStartTick = 0;
 // Whether the drag began from touch or a pen, which alone scrolls the tile
 // area near its edges (TrackEdgeScroll), so the mouse's drag is unchanged.
@@ -9984,8 +10340,9 @@ void OnEdgeScrollTick() {
 
 // DRAG HOVER TRACKER
 // Tracks which spare area a drag's pointer is near, from any drag event over
-// the tile area: starts the 1s dwell that opens it, and closes open areas the
-// pointer has left; a touch or pen drag also scrolls near the edges.
+// the tile area: starts the 1s dwell that opens it, closes open areas the
+// pointer has left, and keeps OnFlipTick from timing the drag out; a touch
+// or pen drag also scrolls near the edges.
 //
 // An open area stays open while the pointer is anywhere below it in the same
 // column, since closing it would pull what the pointer is over up and away.
@@ -9993,8 +10350,9 @@ void TrackDragHover(DragEventArgs const& e) {
     if (!g_dragActive) {
         return;
     }
+    // A drag XAML lost raises no drag events, so OnFlipTick still ends it.
+    g_dragStartTick = GetTickCount64();
     if (g_dragTouch) {
-        g_dragStartTick = GetTickCount64();
         TrackEdgeScroll(e);
     }
     bool tiles = g_drag.kind == DragState::App || g_drag.kind == DragState::TileItem;
@@ -10085,8 +10443,8 @@ void Commit() {
 // DRAG FINISHER
 // Finishes a drag, dropped, cancelled or timed out: clears its state and the
 // drop preview, stops the edge scroll, undims the dragged tile, closes the
-// new group zones and spare rows, and runs any redraw or ForgetApp it held
-// back.
+// new group zones and spare rows, and queues any redraw, list redraw or
+// ForgetApp it held back for once the current event finishes.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
     g_drag = {};
@@ -10114,12 +10472,26 @@ void FinishDrag(wchar_t const* how) {
     }
     auto forget = std::move(g_pendingForget);
     g_pendingForget.clear();
-    for (auto const& id : forget) {
-        ForgetApp(id);
-    }
-    if (g_listPending) {
-        g_listPending = false;
-        RenderAppList();
+    bool list = std::exchange(g_listPending, false);
+    // Queued, as a touch drag finishes inside its source's own DropCompleted
+    // (EnableDrag), and an app row's list must not be rebuilt under it.
+    if ((list || !forget.empty()) && g_dispatcher) {
+        g_dispatcher.RunAsync(
+            wui::Core::CoreDispatcherPriority::Low,
+            [forget = std::move(forget), list] {
+                if (g_unloading || !g_injected) {
+                    return;
+                }
+                // ForgetApp queues itself again when a new drag has begun.
+                for (auto const& id : forget) {
+                    ForgetApp(id);
+                }
+                if (list && g_dragActive) {
+                    g_listPending = true;
+                } else if (list) {
+                    RenderAppList();
+                }
+            });
     }
     if (g_renderPending) {
         g_renderPending = false;
@@ -10183,7 +10555,7 @@ void StartDrag(UIElement const& el, xi::PointerRoutedEventArgs const& e,
     try {
         auto op = el.StartDragAsync(e.GetCurrentPoint(nullptr));
         op.Completed([](auto&&, auto&&) {
-            if (auto d = g_dispatcher) {
+            if (auto d = StartDispatcher()) {
                 d.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
                            [] { FinishDrag(L"completed"); });
             }
@@ -11375,7 +11747,7 @@ void UninstallPackage(std::wstring const& id) {
             Log(L"[uninstall] %s: %s 0x%08X", id.c_str(),
                 ok ? L"removed" : L"failed",
                 (unsigned)static_cast<int32_t>(op.ErrorCode()));
-            if (auto d = g_dispatcher; d && !g_unloading) {
+            if (auto d = StartDispatcher(); d && !g_unloading) {
                 d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [id, ok] {
                     if (g_unloading || !g_injected) {
                         return;
@@ -12702,18 +13074,41 @@ std::vector<LiveToast const*> RecentToasts(std::wstring const& id) {
 }
 
 
+// The widest picture, as width over height, that a filled tile face draws
+// unstretched (FaceDecodeWidth): past 21:9, Steam's 460x215 and 16:9.
+constexpr double kFillAspect = 2.5;
+
+
+// FACE DECODE WIDTH PICKER
+// Picks the width, in XAML pixels, UriImage decodes a picture at for a tile
+// of `size`: the face's width, which fits any picture drawn whole, or with
+// `fill` the width at which a picture up to kFillAspect wide still covers
+// the face's height.
+int FaceDecodeWidth(int size, bool fill) {
+    double w = kSpanCols[size] * g_grid.cell - g_grid.gap;
+    double h = kSpanRows[size] * g_grid.cell - g_grid.gap;
+    return (int)std::ceil(fill ? std::max(w, h * kFillAspect) : w);
+}
+
+
 // URI IMAGE MAKER
 // Makes an Image for a web or file URL (IsLoadableImageUri, a file on a
-// network path only with `network`), or nullptr for anything else, such as
-// a package image that ResolveAppImages found no file for.
+// network path only with `network`), decoded `decodeWidth` XAML pixels wide
+// (FaceDecodeWidth) and not at the picture's own size, or nullptr for
+// anything else, such as a package image that ResolveAppImages found no
+// file for.
 xc::Image UriImage(std::wstring const& src, xm::Stretch stretch,
-                   bool network = false) {
+                   int decodeWidth, bool network = false) {
     if (!IsLoadableImageUri(src, network)) {
         return nullptr;
     }
     try {
+        xm::Imaging::BitmapImage bitmap;
+        bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+        bitmap.DecodePixelWidth(std::max(1, decodeWidth));
+        bitmap.UriSource(wf::Uri(src));
         xc::Image img;
-        img.Source(xm::Imaging::BitmapImage(wf::Uri(src)));
+        img.Source(bitmap);
         img.Stretch(stretch);
         return img;
     } catch (...) {
@@ -12766,7 +13161,9 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
                                                   : TextAlignment::Left);
             panel.Children().Append(t);
         } else if (n.kind == LiveNode::Image) {
-            if (auto img = UriImage(n.src, xm::Stretch::Uniform)) {
+            // The widest face's width, as this is told no tile's size.
+            if (auto img = UriImage(n.src, xm::Stretch::Uniform,
+                                    FaceDecodeWidth(3, false))) {
                 img.MaxHeight(64);
                 using HA = HorizontalAlignment;
                 img.HorizontalAlignment(n.align == L"center"    ? HA::Center
@@ -12982,7 +13379,8 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
                    TileChrome& chrome, bool name, bool logo,
                    std::wstring const& logoSrc = {}, bool logoCircle = false) {
     xc::Grid face;
-    if (auto img = UriImage(background, xm::Stretch::UniformToFill)) {
+    if (auto img = UriImage(background, xm::Stretch::UniformToFill,
+                            FaceDecodeWidth(chrome.size, true))) {
         face.Children().Append(img);
         xc::Grid shade;
         shade.Background(Brush((uint8_t)(std::clamp(overlay, 0, 100) * 255 / 100), 0, 0, 0));
@@ -13112,12 +13510,9 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
         img = xc::Image();
         img.Source(IconBitmap(thumb.image));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb.uri, xm::Stretch::UniformToFill,
-                               true))) {
-        // Decoded near tile size, not at the photo's own.
-        if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
-            bitmap.DecodePixelWidth(512);
-        }
+    } else {
+        img = UriImage(thumb.uri, xm::Stretch::UniformToFill,
+                       FaceDecodeWidth(chrome.size, true), true);
     }
     if (img) {
         face.Children().Append(img);
@@ -13177,12 +13572,9 @@ xc::Grid GalleryFace(std::shared_ptr<JumpThumb const> const& thumb,
         img = xc::Image();
         img.Source(GalleryBitmap(thumb));
         img.Stretch(xm::Stretch::UniformToFill);
-    } else if ((img = UriImage(thumb->uri, xm::Stretch::UniformToFill,
-                               true))) {
-        // Decoded near tile size, not at the photo's own.
-        if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
-            bitmap.DecodePixelWidth(kGalleryPx[std::size(kGalleryPx) - 1]);
-        }
+    } else {
+        img = UriImage(thumb->uri, xm::Stretch::UniformToFill,
+                       FaceDecodeWidth(chrome.size, true), true);
     }
     if (img) {
         face.Children().Append(img);
@@ -13345,7 +13737,7 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
     } else {
         base = hero;
     }
-    auto img = UriImage(logo, xm::Stretch::Uniform, true);
+    auto img = UriImage(logo, xm::Stretch::Uniform, (int)std::ceil(w), true);
     // In glass the logo waits for its decode (DecodeGlassUris redraws), on
     // the icon face, and is left out if it cannot be decoded.
     bool glassLogo = img && GlassIcons();
@@ -13619,7 +14011,8 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     auto live = FindLive(tile.id);
     if ((sources & kSourceTile) && live) {
         for (auto const& b : live->tiles[tile.size]) {
-            if (auto peek = UriImage(b.peek, xm::Stretch::UniformToFill)) {
+            if (auto peek = UriImage(b.peek, xm::Stretch::UniformToFill,
+                                     FaceDecodeWidth(tile.size, true))) {
                 xc::Grid face;
                 face.Children().Append(peek);
                 faces.push_back(face);
@@ -14010,9 +14403,21 @@ ULONGLONG FlipDelay() {
 // Ticks once a second and flips every live tile whose turn has come.
 void OnFlipTick() {
     ULONGLONG now = GetTickCount64();
+    // A mouse held still raises no drag events, and may be off the tile area,
+    // which alone reports them (TrackDragHover), so its held button counts.
+    if (g_dragActive && !g_dragTouch &&
+        GetAsyncKeyState(GetSystemMetrics(SM_SWAPBUTTON) ? VK_RBUTTON
+                                                         : VK_LBUTTON) < 0) {
+        g_dragStartTick = now;
+    }
     // A drag XAML never reports finished must not block redraws for good.
     if (g_dragActive && now - g_dragStartTick > 15000) {
         FinishDrag(L"timed out");
+    }
+    // Tried again here, as an edit can end with no LostFocus, such as by
+    // Start hiding; RenderTiles holds it again while the edit goes on.
+    if (g_nameRenderPending && !g_dragActive) {
+        RenderTiles();
     }
     for (auto const& flip : g_flips) {
         if (now < flip->next || !flip->host.get()) {
@@ -14206,9 +14611,12 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
 constexpr size_t kSitePageCap = 2 << 20;
 // The most icon links one read downloads before it settles for the globe.
 constexpr size_t kSiteIconTries = 8;
-// How long a read waits before it goes again, after its page gave no answer
-// or while it is still under way.
+// How long a read waits before it goes again, after its page or an icon gave
+// no answer or while it is still under way.
 constexpr ULONGLONG kSiteRetryMs = 10 * 60000;
+// The most reads one URL gets for its icon alone, after a read that named
+// the site but whose icon links gave no answer.
+constexpr int kSiteIconRetries = 3;
 
 // An icon link in a page's head or manifest, with the side its `sizes`
 // names, 0 for none.
@@ -14229,18 +14637,22 @@ struct SiteHead {
 };
 
 // A finished website read (ReadWebsite): its name, its icon as a file URI
-// and its feed, or `retry` when the page gave no answer.
+// and its feed, or `retry` when the page gave no answer, and `iconRetry`
+// when no icon saved and an icon link gave none.
 struct SiteFound {
     std::wstring name;
     std::wstring icon;
     std::wstring feed;
     bool retry = false;
+    bool iconRetry = false;
 };
 
-// Website reads done and waiting for ApplyWebsites, and when each URL may be
-// read again; UI thread only.
+// Website reads done and waiting for ApplyWebsites, when each URL may be
+// read again, and the reads each URL still has for its icon alone
+// (kSiteIconRetries); UI thread only.
 std::map<std::wstring, SiteFound> g_sitesFound;
 std::map<std::wstring, ULONGLONG> g_sitesRetry;
+std::map<std::wstring, int> g_sitesIconLeft;
 
 
 // SITE HOST EXTRACTOR
@@ -14254,6 +14666,38 @@ std::wstring SiteHost(std::wstring const& url) {
         host.resize(colon);
     }
     return host.starts_with(L"www.") ? host.substr(4) : host;
+}
+
+
+// The most characters of a site's name kept (CapSiteName): a Wide tile's
+// label shows about 30, and its tooltip the rest.
+constexpr size_t kSiteNameMax = 80;
+
+
+// SITE NAME CAPPER
+// Caps a site's name, as its page gives it, to kSiteNameMax characters on
+// one line: control characters and bidi marks dropped, since they could
+// reorder or hide a label's text, and each run of spaces made one.
+std::wstring CapSiteName(std::wstring const& name) {
+    std::wstring out;
+    for (wchar_t c : name) {
+        // Bidi marks, embeddings, overrides and isolates, and the BOM.
+        bool mark = c == 0x061C || c == 0x200E || c == 0x200F ||
+                    (c >= 0x202A && c <= 0x202E) ||
+                    (c >= 0x2066 && c <= 0x2069) || c == 0xFEFF;
+        bool space = iswspace(c) || c == 0xA0 || c == 0x2028 || c == 0x2029;
+        bool control = c < 0x20 || (c >= 0x7F && c <= 0x9F);
+        if (space) {
+            if (!out.empty() && out.back() != L' ') out += L' ';
+        } else if (!mark && !control) {
+            out += c;
+        }
+        if (out.size() >= kSiteNameMax) break;
+    }
+    // Never half of a surrogate pair, which would draw as a box.
+    if (!out.empty() && IS_HIGH_SURROGATE(out.back())) out.pop_back();
+    while (!out.empty() && out.back() == L' ') out.pop_back();
+    return out;
 }
 
 
@@ -14456,12 +14900,14 @@ SiteHead ReadSiteHead(std::wstring const& html, std::wstring const& pageUrl) {
 
 
 // PAGE TEXT DECODER
-// Decodes a page's bytes as UTF-8, or as Windows-1252 when they are not
-// UTF-8, after dropping a character HttpGet's cap cut in two.
+// Decodes a page's bytes as UTF-8, without a last character HttpGet's cap
+// cut in two, or whole as Windows-1252 when they are not UTF-8.
 std::wstring DecodePage(std::string bytes) {
     if (bytes.starts_with("\xEF\xBB\xBF")) {
         bytes.erase(0, 3);
     }
+    // The bytes UTF-8 is tried on: all but a cut last character.
+    size_t whole = bytes.size();
     size_t k = bytes.size();
     while (k > 0 && bytes.size() - k < 3 &&
            ((unsigned char)bytes[k - 1] & 0xC0) == 0x80) {
@@ -14473,16 +14919,18 @@ std::wstring DecodePage(std::string bytes) {
                       : lead >= 0xE0 ? 3
                       : lead >= 0xC0 ? 2
                                      : 1;
-        if (bytes.size() - (k - 1) < need) bytes.resize(k - 1);
+        if (bytes.size() - (k - 1) < need) whole = k - 1;
     }
     for (UINT cp : {(UINT)CP_UTF8, 1252u}) {
         DWORD flags = cp == CP_UTF8 ? MB_ERR_INVALID_CHARS : 0;
-        int len = MultiByteToWideChar(cp, flags, bytes.data(),
-                                      (int)bytes.size(), nullptr, 0);
+        // In Windows-1252 such a last byte is a letter of its own.
+        int size = (int)(cp == CP_UTF8 ? whole : bytes.size());
+        int len = MultiByteToWideChar(cp, flags, bytes.data(), size, nullptr,
+                                      0);
         if (len > 0) {
             std::wstring text(len, L'\0');
-            MultiByteToWideChar(cp, flags, bytes.data(), (int)bytes.size(),
-                                text.data(), len);
+            MultiByteToWideChar(cp, flags, bytes.data(), size, text.data(),
+                                len);
             return text;
         }
     }
@@ -14573,11 +15021,128 @@ std::string IcoToPng(std::string const& bytes) {
 }
 
 
+// How old a site icon file no tile uses must be before PruneSiteFiles
+// deletes it, as a website read may have saved it for a tile not yet set.
+constexpr ULONGLONG kSiteIconMinAgeMs = 10 * 60 * 1000;
+// How long PruneSiteIcons waits between two prunes.
+constexpr ULONGLONG kSitePruneMs = 60 * 60 * 1000;
+// When PruneSiteIcons last pruned, 0 before the first; UI thread only.
+ULONGLONG g_sitesPrunedAt = 0;
+// Held while SaveSiteIcon makes or adopts a file and while PruneSiteFiles
+// deletes one, so an icon is never deleted just as a read adopts it.
+std::mutex g_siteIconMutex;
+
+
+// SITE ICON NAME EXTRACTOR
+// Extracts the lowercased file name from a site icon's file URI or path,
+// which PruneSiteFiles matches the sites folder's files against.
+std::wstring SiteIconName(std::wstring const& uri) {
+    size_t slash = uri.find_last_of(L"/\\");
+    return Lower(slash == std::wstring::npos ? uri : uri.substr(slash + 1));
+}
+
+
+// SITE FILE PRUNER
+// Prunes folder `dir` of the files whose names `keep` lacks (SiteIconName)
+// and that were made and written over `minAgeMs` ago, returning how many it
+// deleted; folders, links and a `dir` that is itself a link are left alone.
+int PruneSiteFiles(std::wstring const& dir, std::set<std::wstring> const& keep,
+                   ULONGLONG minAgeMs) {
+    DWORD attrs = GetFileAttributesW(dir.c_str());
+    if (attrs == INVALID_FILE_ATTRIBUTES ||
+        (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
+        return 0;
+    }
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    // Whether a file's times are both over minAgeMs before now.
+    auto old = [minAgeMs](FILETIME const& made, FILETIME const& written) {
+        FILETIME now;
+        GetSystemTimeAsFileTime(&now);
+        auto ticks = [](FILETIME const& t) {
+            return ((ULONGLONG)t.dwHighDateTime << 32) | t.dwLowDateTime;
+        };
+        ULONGLONG newest = std::max(ticks(made), ticks(written));
+        return ticks(now) > newest &&
+               ticks(now) - newest > minAgeMs * 10000;
+    };
+    int deleted = 0;
+    do {
+        constexpr DWORD kSkip =
+            FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
+        if (g_unloading) {
+            break;
+        }
+        if ((fd.dwFileAttributes & kSkip) ||
+            keep.contains(Lower(fd.cFileName)) ||
+            !old(fd.ftCreationTime, fd.ftLastWriteTime)) {
+            continue;
+        }
+        std::wstring path = dir + L"\\" + fd.cFileName;
+        std::lock_guard lock(g_siteIconMutex);
+        // Read again under the lock, as SaveSiteIcon may have adopted it.
+        WIN32_FILE_ATTRIBUTE_DATA info;
+        if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) &&
+            !(info.dwFileAttributes & kSkip) &&
+            old(info.ftCreationTime, info.ftLastWriteTime) &&
+            DeleteFileW(path.c_str())) {
+            deleted++;
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    return deleted;
+}
+
+
+// SITE ICON PRUNER
+// Prunes the sites folder, off the UI thread and at most once every
+// kSitePruneMs, of the icon files that no tile and no website read waiting
+// in g_sitesFound uses (PruneSiteFiles); waits while the layout is not
+// loaded or a dialog shows, whose Cancel can bring back a tile's old icon.
+void PruneSiteIcons() {
+    ULONGLONG now = GetTickCount64();
+    if (!g_layoutLoaded || g_dialogSpec || g_unloading ||
+        (g_sitesPrunedAt && now - g_sitesPrunedAt < kSitePruneMs)) {
+        return;
+    }
+    // Never 0, which means not pruned yet.
+    g_sitesPrunedAt = std::max<ULONGLONG>(now, 1);
+    auto keep = std::make_shared<std::set<std::wstring>>();
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            // A custom icon too, which the user may have picked from there.
+            keep->insert(SiteIconName(t.siteIcon));
+            keep->insert(SiteIconName(t.image));
+        }
+    }
+    for (auto const& [url, site] : g_sitesFound) {
+        keep->insert(SiteIconName(site.icon));
+    }
+    RunInBackground(
+        [keep] {
+            std::wstring layout = LayoutPath();
+            // Empty would make the folder "\sites" on the current drive.
+            if (layout.empty()) return;
+            int deleted = PruneSiteFiles(
+                layout.substr(0, layout.rfind(L'\\')) + L"\\sites", *keep,
+                kSiteIconMinAgeMs);
+            if (deleted) {
+                Log(L"[site] %d unused icon files deleted", deleted);
+            }
+        },
+        [] {});
+}
+
+
 // SITE ICON SAVER
 // Saves a downloaded site icon in the sites folder beside layout.json under
 // a name hashed from its bytes, an .ico as a PNG of its largest frame
 // (IcoToPng), returning its file URI, or "" when it is no image a tile can
-// draw (DecodeIcon), such as an SVG or an error page.
+// draw (DecodeIcon), such as an SVG or an error page; PruneSiteIcons deletes
+// the file once no tile uses it.
 std::wstring SaveSiteIcon(std::string const& bytes) {
     auto is = [&](std::string_view magic, size_t at = 0) {
         return bytes.size() >= at + magic.size() &&
@@ -14604,6 +15169,9 @@ std::wstring SaveSiteIcon(std::string const& bytes) {
     }
     std::string const& data = png.empty() ? bytes : png;
     std::wstring layout = LayoutPath();
+    if (layout.empty()) {
+        return {};
+    }
     std::wstring dir = layout.substr(0, layout.rfind(L'\\')) + L"\\sites";
     CreateDirectoryW(dir.c_str(), nullptr);
     std::wstring name;
@@ -14612,19 +15180,36 @@ std::wstring SaveSiteIcon(std::string const& bytes) {
         name += L"0123456789abcdef"[hash & 15];
     }
     std::wstring path = dir + L"\\" + name + ext;
-    // CREATE_NEW leaves alone the same icon saved for another tile.
-    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
-                           0, nullptr);
-    bool created = h != INVALID_HANDLE_VALUE;
-    if (created) {
-        DWORD written = 0;
-        bool ok = WriteFile(h, data.data(), (DWORD)data.size(), &written,
-                            nullptr) &&
-                  written == data.size();
-        CloseHandle(h);
-        if (!ok) {
-            DeleteFileW(path.c_str());
-            return {};
+    bool created = false;
+    {
+        std::lock_guard lock(g_siteIconMutex);
+        // CREATE_NEW leaves alone the same icon saved for another tile.
+        HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, 0, nullptr,
+                               CREATE_NEW, 0, nullptr);
+        created = h != INVALID_HANDLE_VALUE;
+        if (created) {
+            DWORD written = 0;
+            bool ok = WriteFile(h, data.data(), (DWORD)data.size(), &written,
+                                nullptr) &&
+                      written == data.size();
+            CloseHandle(h);
+            if (!ok) {
+                DeleteFileW(path.c_str());
+                return {};
+            }
+        } else {
+            // Stamped now, so PruneSiteFiles leaves an old file no tile
+            // used alone until this read's tile has it.
+            h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES,
+                            FILE_SHARE_READ | FILE_SHARE_WRITE |
+                                FILE_SHARE_DELETE,
+                            nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                FILETIME now;
+                GetSystemTimeAsFileTime(&now);
+                SetFileTime(h, nullptr, nullptr, &now);
+                CloseHandle(h);
+            }
         }
     }
     std::wstring uri = FileUri(path);
@@ -14656,8 +15241,9 @@ std::wstring SaveSiteIcon(std::string const& bytes) {
 
 // WEBSITE APPLIER
 // Applies the reads in g_sitesFound to every website tile of their URL not
-// read yet, adding the feed its page links, and saves them; waits while a
-// dialog shows, since Customize tile's Cancel would undo them.
+// read yet, adding the feed its page links, and an icon found since to one
+// read without it, and saves them; waits while a dialog shows, since
+// Customize tile's Cancel would undo them.
 void ApplyWebsites() {
     if (g_sitesFound.empty() || g_dialogSpec) {
         return;
@@ -14666,8 +15252,16 @@ void ApplyWebsites() {
     for (auto& g : g_layout.groups) {
         for (auto& t : g.tiles) {
             auto it = g_sitesFound.find(SiteUrl(t.id));
-            if (it == g_sitesFound.end() || !t.siteName.empty()) continue;
+            if (it == g_sitesFound.end()) continue;
             SiteFound const& site = it->second;
+            if (!t.siteName.empty()) {
+                // A read again for the icon alone leaves the name and feeds.
+                if (t.siteIcon.empty() && !site.icon.empty()) {
+                    t.siteIcon = site.icon;
+                    changed = true;
+                }
+                continue;
+            }
             t.siteName = site.name;
             t.siteIcon = site.icon;
             bool has = std::any_of(t.feeds.begin(), t.feeds.end(),
@@ -14690,7 +15284,8 @@ void ApplyWebsites() {
 // thread, trying apple-touch-icons, then the manifest's, rel=icon and
 // /favicon.ico until one saves (SaveSiteIcon), then hands them to
 // ApplyWebsites, or, when the page gave no answer, lets RequestWebsites try
-// again after kSiteRetryMs.
+// again after kSiteRetryMs, as it does up to kSiteIconRetries times for the
+// icon alone when an icon link gave none.
 void ReadWebsite(std::wstring const& url) {
     auto found = std::make_shared<SiteFound>();
     RunInBackground(
@@ -14713,10 +15308,16 @@ void ReadWebsite(std::wstring const& url) {
             if (status >= 200 && status < 300) {
                 head = ReadSiteHead(DecodePage(body), page);
             }
-            found->name = !head.siteName.empty() ? head.siteName
-                          : !head.appName.empty() ? head.appName
-                          : !head.title.empty()   ? head.title
-                                                  : host;
+            // The first the page names that is not blank once capped.
+            found->name = host;
+            for (auto const* text :
+                 {&head.siteName, &head.appName, &head.title}) {
+                std::wstring name = CapSiteName(*text);
+                if (!name.empty()) {
+                    found->name = name;
+                    break;
+                }
+            }
             found->feed = head.feed;
             std::set<std::wstring> tried;
             // Tries links in turn until one saves or the tries run out.
@@ -14731,6 +15332,9 @@ void ReadWebsite(std::wstring const& url) {
                     std::string bytes = HttpGet(link.url, &got);
                     if (got >= 200 && got < 300) {
                         found->icon = SaveSiteIcon(bytes);
+                    } else if (got == 0 || got == 408 || got == 429 ||
+                               got >= 500) {
+                        found->iconRetry = true;
                     }
                 }
             };
@@ -14752,6 +15356,14 @@ void ReadWebsite(std::wstring const& url) {
                 return;
             }
             g_sitesRetry.erase(url);
+            if (found->icon.empty() && found->iconRetry) {
+                // Counted from the first such read, so a site whose icon
+                // never answers is not read forever.
+                g_sitesIconLeft.try_emplace(url, kSiteIconRetries);
+                g_sitesRetry[url] = GetTickCount64() + kSiteRetryMs;
+            } else {
+                g_sitesIconLeft.erase(url);
+            }
             g_sitesFound[url] = *found;
             ApplyWebsites();
         });
@@ -14759,21 +15371,28 @@ void ReadWebsite(std::wstring const& url) {
 
 
 // WEBSITE REQUESTER
-// Requests a read (ReadWebsite) of each website tile's page not read yet,
-// one at a time per URL, after applying the reads already done.
+// Requests a read (ReadWebsite) of each website tile's page not read yet, or
+// read without an icon that may yet answer (g_sitesIconLeft), one at a time
+// per URL, after applying the reads already done.
 void RequestWebsites() {
     ApplyWebsites();
     ULONGLONG now = GetTickCount64();
     for (auto const& g : g_layout.groups) {
         for (auto const& t : g.tiles) {
             std::wstring url = SiteUrl(t.id);
-            if (url.empty() || !t.siteName.empty() ||
+            auto left = g_sitesIconLeft.find(url);
+            bool iconOnly = !t.siteName.empty() && t.siteIcon.empty() &&
+                            left != g_sitesIconLeft.end() && left->second > 0;
+            if (url.empty() || (!t.siteName.empty() && !iconOnly) ||
                 g_sitesFound.contains(url)) {
                 continue;
             }
             if (auto it = g_sitesRetry.find(url);
                 it != g_sitesRetry.end() && now < it->second) {
                 continue;
+            }
+            if (iconOnly) {
+                left->second--;
             }
             // Also holds off a second read of it while this one runs.
             g_sitesRetry[url] = now + kSiteRetryMs;
@@ -16020,6 +16639,68 @@ void ParkFocus() {
 }
 
 
+// The group name box that has keyboard focus and its group's key, and the
+// layout as RenderTiles last drew it (LayoutToJson); see HoldRenderForName.
+winrt::weak_ref<xc::TextBox> g_nameBox;
+uint64_t g_nameKey = 0;
+std::string g_layoutRendered;
+
+
+// GROUP NAME SETTER
+// Sets the name of the group with `key` and saves the layout when the name
+// changed; does nothing once that group is gone.
+void SetGroupName(uint64_t key, std::wstring const& name) {
+    for (auto& g : g_layout.groups) {
+        if (g.key != key || g.name == name) {
+            continue;
+        }
+        // The name box already shows it, so tiles drawn from the layout as it
+        // was are still current, and a later edit can hold redraws too.
+        bool drawn = g_layoutRendered == LayoutToJson(g_layout, g_grid.cells);
+        g.name = name;
+        if (drawn) {
+            g_layoutRendered = LayoutToJson(g_layout, g_grid.cells);
+        }
+        SaveLayout();
+    }
+}
+
+
+// NAME EDIT TESTER
+// Tests whether a group name is being edited: Start shows, and the box its
+// GotFocus recorded still has keyboard focus.
+bool EditingGroupName() {
+    auto box = g_nameBox.get();
+    if (!box || !IsStartShown()) {
+        return false;
+    }
+    auto focused = xi::FocusManager::GetFocusedElement();
+    return focused && focused.try_as<xc::TextBox>() == box;
+}
+
+
+// NAME EDIT RENDER HOLDER
+// Holds RenderTiles back, returning true, while a group name is being edited
+// and the layout is as last drawn, so live data cannot destroy the box under
+// the typing; the box's LostFocus or OnFlipTick redraws once the edit ends.
+bool HoldRenderForName() {
+    // Only a redraw that moves no tile is held, as tile handlers index the
+    // layout and the user's own changes must show at once.
+    if (EditingGroupName() &&
+        g_layoutRendered == LayoutToJson(g_layout, g_grid.cells)) {
+        g_nameRenderPending = true;
+        return true;
+    }
+    g_nameRenderPending = false;
+    // Kept before the redraw replaces the box, whose LostFocus comes after it.
+    if (auto box = g_nameBox.get()) {
+        g_nameBox = nullptr;
+        SetGroupName(g_nameKey, std::wstring(box.Text()));
+    }
+    return false;
+}
+
+
 // GROUP BUILDER
 // Builds a group: a drag grip, an editable name, its canvas of tiles, each at
 // its own cell, and the gap strip below; registers the canvas in
@@ -16072,12 +16753,21 @@ UIElement BuildGroup(int gi) {
             ParkFocus();
         }
     });
-    name.LostFocus([gi](wf::IInspectable const& s, auto&&) {
+    name.GotFocus([key = group.key](wf::IInspectable const& s, auto&&) {
+        g_nameBox = winrt::make_weak(s.as<xc::TextBox>());
+        g_nameKey = key;
+    });
+    // By key, as the group at its index may be another by the time a box
+    // that a redraw replaced loses focus.
+    name.LostFocus([key = group.key](wf::IInspectable const& s, auto&&) {
         auto box = s.as<xc::TextBox>();
         box.IsTabStop(false);
-        if (gi < (int)g_layout.groups.size()) {
-            g_layout.groups[gi].name = box.Text();
-            SaveLayout();
+        if (g_nameBox.get() == box) {
+            g_nameBox = nullptr;
+        }
+        SetGroupName(key, std::wstring(box.Text()));
+        if (g_nameRenderPending) {
+            RedrawTiles();
         }
     });
     // The tile area menu replaces the box's text menu, shown here as the box
@@ -16509,14 +17199,16 @@ int CountShownColumns() {
 // Renders every group into the group columns that fit (CountShownColumns),
 // then fits Start to them (FitStart), after syncing the tile grid to the
 // settings (SyncGrid), saving the layout when that reflowed it, and reading
-// the pages of website tiles not read yet (RequestWebsites).
+// the pages of website tiles not read yet (RequestWebsites); a redraw that
+// moves no tile waits while a group name is edited (HoldRenderForName).
 void RenderTiles() {
-    if (!g_tileColumns) {
+    if (!g_tileColumns || HoldRenderForName()) {
         return;
     }
     if (SyncGrid() && g_layoutLoaded) {
         SaveLayout();
     }
+    g_layoutRendered = LayoutToJson(g_layout, g_grid.cells);
     PadTileArea();
     g_tileColumns.Children().Clear();
     DetachTileCallbacks();
@@ -18658,11 +19350,38 @@ std::wstring UsablePicture() {
 }
 
 
+// How long each new try of a failed picture waits, in seconds, the picture
+// those tries are for, how many it has had, and their timer (FailPicture).
+constexpr int kPictureRetrySec[] = {30, 120, 600};
+std::wstring g_pictureRetried;
+size_t g_pictureRetries = 0;
+DispatcherTimer g_pictureRetryTimer{nullptr};
+
+
+// PICTURE RETRIER
+// Retries the background picture that failed, when it is still the one
+// chosen, by forgetting its failure and re-theming.
+void RetryPicture() {
+    g_pictureRetryTimer.Stop();
+    if (g_unloading || !g_injected || g_pictureFailed.empty() ||
+        g_pictureFailed != g_layout.picture) {
+        return;
+    }
+    Log(L"[backdrop] trying the picture again, try %d of %d",
+        (int)g_pictureRetries, (int)std::size(kPictureRetrySec));
+    g_pictureFailed.clear();
+    ApplyTheme(false);
+}
+
+
 // PICTURE FAILURE MARKER
 // Marks `picture` failed for the reason `why`, so Start shows acrylic in its
-// place, unless it is no longer the background picture.
+// place, unless it is no longer the background picture; with `again`, for a
+// failure that may pass, such as no network yet at sign-in, RetryPicture
+// tries it after each wait in kPictureRetrySec, then leaves it failed.
 // The re-theme waits for the dispatcher, as this can run inside ApplyTheme.
-void FailPicture(std::wstring const& picture, std::wstring const& why) {
+void FailPicture(std::wstring const& picture, std::wstring const& why,
+                 bool again = false) {
     if (picture != g_layout.picture || picture == g_pictureFailed) {
         return;
     }
@@ -18674,6 +19393,22 @@ void FailPicture(std::wstring const& picture, std::wstring const& why) {
             if (!g_unloading && g_injected) ApplyTheme();
         });
     }
+    // Another picture, or this one after it has loaded, gets every try.
+    if (picture != g_pictureRetried) {
+        g_pictureRetried = picture;
+        g_pictureRetries = 0;
+    }
+    if (!again || g_pictureRetries >= std::size(kPictureRetrySec)) {
+        return;
+    }
+    if (!g_pictureRetryTimer) {
+        g_pictureRetryTimer = DispatcherTimer();
+        g_pictureRetryTimer.Tick([](auto&&, auto&&) { RetryPicture(); });
+    }
+    g_pictureRetryTimer.Stop();
+    g_pictureRetryTimer.Interval(
+        std::chrono::seconds(kPictureRetrySec[g_pictureRetries++]));
+    g_pictureRetryTimer.Start();
 }
 
 
@@ -18720,6 +19455,12 @@ wss::IRandomAccessStream ReadPictureStream(std::wstring const& path,
 }
 
 
+// How far past PictureSide a web background picture may decode, its shape
+// being unknown until loaded: on a 16:9 monitor a picture from 3:4 to 21:9
+// still fills Start unstretched, in at most 105MB at 4K.
+constexpr float kWebPictureFit = 4.0f / 3;
+
+
 // PICTURE SIDE MEASURER
 // Measures the longer side of Start's monitor in DIPs, which PictureCap
 // decodes a background picture's shorter side to cover.
@@ -18763,7 +19504,8 @@ wf::Size PictureCap(wss::IRandomAccessStream const& stream, float side) {
 
 // PICTURE LOAD WATCHER
 // Watches `surface` load `picture`, logging its size, or marking it failed
-// (FailPicture), and returns the surface.
+// (FailPicture), to try again when it is a web picture that did not arrive,
+// and returns the surface.
 xm::LoadedImageSurface WatchPicture(xm::LoadedImageSurface const& surface,
                                     std::wstring const& picture) {
     surface.LoadCompleted(
@@ -18778,13 +19520,18 @@ xm::LoadedImageSurface WatchPicture(xm::LoadedImageSurface const& surface,
                 auto px = sender.DecodedPhysicalSize();
                 Log(L"[backdrop] picture loaded at %.0fx%.0fpx", px.Width,
                     px.Height);
+                g_pictureRetried.clear();
                 return;
             }
-            FailPicture(picture, status == Status::InvalidFormat
-                                     ? L"does not decode"
-                                 : status == Status::NetworkError
-                                     ? L"cannot be downloaded"
-                                     : L"does not load");
+            FailPicture(picture,
+                        status == Status::InvalidFormat
+                            ? L"does not decode"
+                        : status == Status::NetworkError
+                            ? L"cannot be downloaded"
+                            : L"does not load",
+                        // One that arrived but does not decode never will.
+                        IsWebPicture(picture) &&
+                            status != Status::InvalidFormat);
         });
     return surface;
 }
@@ -18793,7 +19540,7 @@ xm::LoadedImageSurface WatchPicture(xm::LoadedImageSurface const& surface,
 // PICTURE BRUSH MAKER
 // Makes the backdrop sprite's brush for `picture`, filling the sprite cropped
 // and centered as it resizes, and starts loading the picture into it, a web
-// picture capped at twice PictureSide, as its shape is unknown until loaded.
+// picture capped at kWebPictureFit times PictureSide.
 // A file is read on a thread of its own, as a share that cannot be reached
 // would block the UI thread.
 wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
@@ -18809,7 +19556,8 @@ wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
         try {
             brush.Surface(WatchPicture(
                 xm::LoadedImageSurface::StartLoadFromUri(
-                    wf::Uri(picture), {side * 2, side * 2}),
+                    wf::Uri(picture),
+                    {side * kWebPictureFit, side * kWebPictureFit}),
                 picture));
         } catch (winrt::hresult_error const& e) {
             FailPicture(picture, L"does not load (" +
@@ -19037,8 +19785,10 @@ bool ShowFallbackPicture() {
         bitmap.ImageFailed(
             [picture](auto&&, ExceptionRoutedEventArgs const& e) {
                 if (!g_unloading) {
-                    FailPicture(picture, L"does not load: " +
-                                             std::wstring(e.ErrorMessage()));
+                    FailPicture(picture,
+                                L"does not load: " +
+                                    std::wstring(e.ErrorMessage()),
+                                IsWebPicture(picture));
                 }
             });
         bitmap.UriSource(
@@ -19067,9 +19817,9 @@ bool ShowFallbackPicture() {
 // THEME APPLIER
 // Applies the theme, background and frame corners to the root: XAML theme,
 // backdrop and its tint, or XAML acrylic or a picture when the composition
-// backdrop failed; redraws an open dialog and remakes Reveal's lights to
-// match.
-void ApplyTheme() {
+// backdrop failed; redraws an open dialog, unless `dialog` is false, and
+// remakes Reveal's lights to match.
+void ApplyTheme(bool dialog) {
     g_dark = IsDarkMode();
     if (!g_root) {
         return;
@@ -19119,7 +19869,9 @@ void ApplyTheme() {
     }
     RoundFrame();
     RestyleReveal();
-    RedrawDialog();
+    if (dialog) {
+        RedrawDialog();
+    }
 }
 
 
@@ -19218,7 +19970,10 @@ bool ChooseBackgroundPicture(std::wstring const& text) {
     if (switched) {
         ApplyAppearance();
     } else {
-        ApplyTheme();
+        // The dialog is left as it is, since its picture box commits as OK
+        // or Cancel is pressed, and a new card under the pointer loses the
+        // click.
+        ApplyTheme(false);
     }
     return true;
 }
@@ -19239,7 +19994,7 @@ std::wstring BackgroundPicture() {
 // With Light or Dark chosen, IsDarkMode ignores the mode, so only the accent,
 // which Metro tiles read when drawn, changes anything.
 void OnColorValuesChanged() {
-    if (auto d = g_dispatcher) {
+    if (auto d = StartDispatcher()) {
         d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
             if (!g_unloading && g_injected) {
                 // App rows are drag sources, so they are left alone; ApplyTheme
@@ -19288,8 +20043,11 @@ void ShowCustomizeStart() {
     int columnsSetting = g_layout.columnsSetting;
     std::wstring picture = g_layout.picture;
     auto pictureSeen = g_layout.pictureSeen;
+    // Set once OK or Cancel ends the dialog, as the picture box can still
+    // commit after that, as it loses focus.
+    auto done = std::make_shared<bool>(false);
     auto page = std::make_shared<SettingsPage>();
-    page->fill = [](xc::StackPanel const& rows) {
+    page->fill = [done](xc::StackPanel const& rows) {
         // Makes kChoices[`ci`]'s dropdown, which previews each pick.
         auto choice = [](int ci) {
             std::vector<std::wstring> names;
@@ -19313,12 +20071,12 @@ void ShowCustomizeStart() {
                       L"Transparency effects is off. Picture shows the "
                       L"background picture.",
                       choice(kBackgroundChoice),
-                      [](xc::StackPanel const& kids) {
+                      [done](xc::StackPanel const& kids) {
             auto box = SettingsTextBox(
                 BackgroundPicture(), L"Picture path or http(s) URL",
-                [](std::wstring const& text) {
+                [done](std::wstring const& text) {
                     // Unchanged text, as on losing focus, does not reload it.
-                    if (PictureSource(text) == g_layout.picture) {
+                    if (*done || PictureSource(text) == g_layout.picture) {
                         return std::wstring();
                     }
                     return ChooseBackgroundPicture(text)
@@ -19353,10 +20111,13 @@ void ShowCustomizeStart() {
                 RedrawTiles();
             })));
     };
-    page->ok = [] {
+    page->ok = [done] {
+        *done = true;
         if (g_layoutLoaded) SaveLayout();
     };
-    page->cancel = [before, columns, columnsSetting, picture, pictureSeen] {
+    page->cancel = [done, before, columns, columnsSetting, picture,
+                    pictureSeen] {
+        *done = true;
         bool appearance = false;
         // As for the choices, unless the backgroundPicture setting has won.
         if (g_layout.pictureSeen == pictureSeen &&
@@ -19410,36 +20171,44 @@ struct TileEdit {
 
 
 // EDITED TILE FINDER
-// Finds the tile `e` edits at its place or else by its id, updating both,
-// and with `hidden` also among missing tiles (ReconcileMissingTiles); null
-// once it is unpinned.
+// Finds the tile `e` edits at its place, or else, once the layout has
+// shifted under the dialog, by its id when only one tile has it, updating
+// both, and with `hidden` also among missing tiles (ReconcileMissingTiles);
+// null once it is unpinned or cannot be told from another with its id.
 Tile* FindEditedTile(TileEdit& e, bool hidden = false) {
     e.hidden = false;
     if (Tile* t = TileAt(e.gi, e.ti, e.id)) {
         return t;
     }
-    for (int gi = 0; gi < (int)g_layout.groups.size(); gi++) {
-        auto& tiles = g_layout.groups[gi].tiles;
-        for (int ti = 0; ti < (int)tiles.size(); ti++) {
-            if (tiles[ti].id == e.id) {
-                e.gi = gi;
-                e.ti = ti;
-                return &tiles[ti];
+    auto& groups = g_layout.groups;
+    int count = 0, foundGi = 0, foundTi = 0;
+    bool foundHidden = false;
+    for (bool inMissing : {false, true}) {
+        // Missing tiles are searched only when no shown tile has the id.
+        if (inMissing && (!hidden || count > 0)) {
+            break;
+        }
+        for (int gi = 0; gi < (int)groups.size(); gi++) {
+            auto& list = inMissing ? groups[gi].missing : groups[gi].tiles;
+            for (int ti = 0; ti < (int)list.size(); ti++) {
+                if (list[ti].id == e.id && ++count == 1) {
+                    foundGi = gi;
+                    foundTi = ti;
+                    foundHidden = inMissing;
+                }
             }
         }
     }
-    for (int gi = 0; hidden && gi < (int)g_layout.groups.size(); gi++) {
-        auto& missing = g_layout.groups[gi].missing;
-        for (int ti = 0; ti < (int)missing.size(); ti++) {
-            if (missing[ti].id == e.id) {
-                e.gi = gi;
-                e.ti = ti;
-                e.hidden = true;
-                return &missing[ti];
-            }
-        }
+    // Ids are not unique, and Cancel restoring the wrong tile is worse than
+    // restoring none.
+    if (count != 1) {
+        return nullptr;
     }
-    return nullptr;
+    e.gi = foundGi;
+    e.ti = foundTi;
+    e.hidden = foundHidden;
+    return foundHidden ? &groups[foundGi].missing[foundTi]
+                       : &groups[foundGi].tiles[foundTi];
 }
 
 
@@ -21968,6 +22737,7 @@ int g_injectFailures = 0;
 constexpr int kInjectTries = 3;
 // Defined below Inject.
 void Remove();
+void DropInjection(bool keepDialog);
 
 
 // HIDDEN CHILD RESTORER
@@ -22009,8 +22779,9 @@ void AbandonInjection(xc::Panel const& frame) {
 
 // THE INJECTOR
 // Injects the mod's UI into Start once FrameRoot exists, hiding Start's own
-// children, or removes what it built if building throws (AbandonInjection);
-// safe to call repeatedly.
+// children, after dropping an injection whose root Start has since dropped
+// (DropInjection), or removes what it built if building throws
+// (AbandonInjection); safe to call repeatedly.
 void Inject() {
     xc::Panel frame{nullptr};
     // Set from before Windows' children are hidden until the UI is complete.
@@ -22027,19 +22798,37 @@ void Inject() {
         if (!frame) {
             return;
         }
-        for (auto const& child : frame.Children()) {
-            auto fe = child.try_as<FrameworkElement>();
-            if (fe && fe.Name() == kRootName) {
-                return;
-            }
+        uint32_t at = 0;
+        // By identity, as a root an older copy of this DLL left has the name.
+        if (g_root && frame.Children().IndexOf(g_root, at)) {
+            return;
         }
         if (g_injectFailures >= kInjectTries) {
             return;
         }
 
         building = true;
-        g_dispatcher = Window::Current().Dispatcher();
-        // Left on the tree of a Start that rebuilt its UI.
+        if (g_injected || g_root) {
+            Log(L"[inject] Start dropped the mod's root; dropping the rest of "
+                L"that injection");
+            // Kept, as a dialog outlives Start rebuilding its UI.
+            if (g_dialogSpec && g_dialogBox) {
+                g_dialogSpec->text = g_dialogBox.Text();
+            }
+            DropInjection(true);
+        }
+        // Backwards, so a removal leaves the indices still to visit alone.
+        for (uint32_t i = frame.Children().Size(); i-- > 0;) {
+            auto fe = frame.Children().GetAt(i).try_as<FrameworkElement>();
+            if (fe && fe.Name() == kRootName) {
+                // A DLL still holding it keeps its handlers, now out of the tree.
+                frame.Children().RemoveAt(i);
+                Log(L"[inject] removed a root this copy of the mod did not "
+                    L"build");
+            }
+        }
+        SetStartDispatcher(Window::Current().Dispatcher());
+        // Empty by now, unless a removal that threw left some behind.
         RestoreOverrides();
         ForgetCompanion();
         // Restored, not dropped, so g_hidden never records the mod's collapse.
@@ -22090,10 +22879,7 @@ void Inject() {
         }
         g_root.ColumnDefinitions().Append(xc::ColumnDefinition());
         // Before ApplyTheme, which would redraw a card left in a UI that
-        // Start dropped when it rebuilt, but after saving what was typed in it.
-        if (g_dialogSpec && g_dialogBox) {
-            g_dialogSpec->text = g_dialogBox.Text();
-        }
+        // Start dropped when it rebuilt.
         ForgetDialogCard();
         g_dialog = BuildDialogHost();
         xc::Grid::SetColumnSpan(g_dialog, 3);
@@ -22139,6 +22925,8 @@ void Inject() {
         ApplyPlacement();
         RequestButtonRead();
 
+        // Every timer, token and hook from here on is null or zero by now
+        // (DropInjection), so none is overwritten while still running.
         g_flipTimer = DispatcherTimer();
         g_flipTimer.Interval(std::chrono::seconds(1));
         g_flipTimer.Tick([](auto&&, auto&&) { OnFlipTick(); });
@@ -22161,6 +22949,10 @@ void Inject() {
         WatchOpenings();
         g_activatedToken = Window::Current().Activated(
             [](auto&&, wui::Core::WindowActivatedEventArgs const& e) {
+                // Still subscribed if the mod unloaded without Remove running.
+                if (g_unloading) {
+                    return;
+                }
                 static ULONGLONG deactivatedAt = 0;
                 auto state = e.WindowActivationState();
                 ULONGLONG now = GetTickCount64();
@@ -22237,6 +23029,15 @@ void Inject() {
 // placement overrode, when the mod unloads or an injection failed
 // (AbandonInjection).
 void Remove() {
+    DropInjection(false);
+}
+
+
+// INJECTION DROPPER
+// Drops everything Inject built or subscribed to, wherever its root is by
+// now, and restores Start's own children and the properties placement
+// overrode, closing an open dialog unless `keepDialog`.
+void DropInjection(bool keepDialog) {
     Log(L"[remove] on thread %u, UI %s", GetCurrentThreadId(),
         g_injected ? L"injected" : L"not injected");
     try {
@@ -22282,17 +23083,27 @@ void Remove() {
         g_closeTimer = nullptr;
     }
     // Closed, so a file picker still open drops its answer.
-    if (g_dialogSpec) {
+    if (g_dialogSpec && !keepDialog) {
         g_dialogSpec->closed = true;
         g_dialogSpec = nullptr;
     }
     ForgetDialogCard();
     g_settingsTimer = nullptr;
     g_dialog = nullptr;
+    // One try each, so a revoke that throws leaves no other handler attached.
     try {
         if (g_uiSettings) g_uiSettings.ColorValuesChanged(g_colorToken);
+    } catch (...) {
+    }
+    try {
         if (g_uiSettings) g_uiSettings.AdvancedEffectsEnabledChanged(g_effectsToken);
+    } catch (...) {
+    }
+    try {
         if (g_activatedToken) Window::Current().Activated(g_activatedToken);
+    } catch (...) {
+    }
+    try {
         if (g_windowSizeToken) Window::Current().SizeChanged(g_windowSizeToken);
     } catch (...) {
     }
@@ -22354,7 +23165,7 @@ void Remove() {
     // only once, and other threads still read the dispatcher.
     if (g_unloading) {
         g_icons.clear();
-        g_dispatcher = nullptr;
+        SetStartDispatcher(nullptr);
         g_injectFailures = 0;
     }
     g_injected = false;
@@ -22369,27 +23180,41 @@ void Remove() {
 // Gets onto Start's XAML thread, the pattern used by Start Menu Groups.
 
 
+// CORE WINDOW CHECKER
+// Checks whether `hwnd` is a CoreWindow of process `pid`.
+bool IsCoreWindowOf(HWND hwnd, DWORD pid) {
+    DWORD owner = 0;
+    WCHAR cls[64];
+    GetWindowThreadProcessId(hwnd, &owner);
+    return owner == pid && GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
+           wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0;
+}
+
+
 // START WINDOW FINDER
-// Finds this process's CoreWindow, which hosts Start's XAML.
+// Finds this process's CoreWindow, which hosts Start's XAML, enumerating the
+// desktop's windows only when the one found last is gone; any thread.
 HWND FindStartWindow() {
+    static std::atomic<HWND> last{nullptr};
     struct Find {
         DWORD pid;
         HWND found;
     } f{GetCurrentProcessId(), nullptr};
+    // Checked whole, as Windows hands a destroyed window's handle out again.
+    if (HWND wnd = last; wnd && IsCoreWindowOf(wnd, f.pid)) {
+        return wnd;
+    }
     EnumWindows(
         [](HWND hwnd, LPARAM lp) -> BOOL {
             auto* f = (Find*)lp;
-            DWORD pid = 0;
-            WCHAR cls[64];
-            GetWindowThreadProcessId(hwnd, &pid);
-            if (pid == f->pid && GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
-                wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
+            if (IsCoreWindowOf(hwnd, f->pid)) {
                 f->found = hwnd;
                 return FALSE;
             }
             return TRUE;
         },
         (LPARAM)&f);
+    last = f.found;
     return f.found;
 }
 
@@ -22626,12 +23451,26 @@ constexpr wchar_t kStartTopLeftProp[] = L"MetrologyStart.TopLeft";
 constexpr wchar_t kStartBottomRightProp[] = L"MetrologyStart.BottomRight";
 constexpr LONG kCornerBias = 0x10000000;
 constexpr wchar_t kCoreWindowClass[] = L"Windows.UI.Core.CoreWindow";
+// The least width and height in pixels of a rect ReadStartRect accepts.
+constexpr LONG kStartMinPx = 100;
 
-// SearchHost only: whether this DLL loaded there, Search's CoreWindow, the
-// rect Windows last asked for it, and the thread that attaches to it.
+// Start only, UI thread only: the window PublishStartRect last published on,
+// the rect it published there and the rect it last nudged Search for.
+HWND g_startRectWnd = nullptr;
+RECT g_startRectPublished{}, g_startRectMoved{};
+// Set by ForgetStartRect, on any thread, for PublishStartRect to start anew.
+std::atomic<bool> g_startRectForgotten{false};
+
+// SearchHost only: whether this DLL loaded there, the window an AttachSearch
+// or DetachSearch call is for, and the thread that attaches to Search.
 bool g_searchSide = false;
 std::atomic<HWND> g_searchWnd{nullptr};
-std::optional<RECT> g_searchWindows;
+// Every window subclassed, each with the rect Windows last asked for it;
+// under g_searchMutex, as the search thread and the windows' threads use it.
+std::mutex g_searchMutex;
+std::map<HWND, std::optional<RECT>> g_searchWindows;
+// The window WatchSearch is nudging, whose move is not Windows' own request.
+std::atomic<HWND> g_searchNudged{nullptr};
 HANDLE g_searchWake = nullptr;
 // How far below Search's visible panel its window reaches in DIPs: its
 // shadow's 12 plus a 12 DIP TaskbarMargin, measured on build 26300.
@@ -22651,11 +23490,16 @@ HANDLE PackCorner(LONG x, LONG y) {
 
 
 // CORNER UNPACKER
-// Unpacks a point that PackCorner packed.
+// Unpacks a point that PackCorner packed, holding each coordinate within
+// kCornerBias of 0, so that no value another process set overflows a sum.
 POINT UnpackCorner(HANDLE h) {
     uint64_t v = (uint64_t)(ULONG_PTR)h;
-    return {(LONG)(int32_t)(uint32_t)v - kCornerBias,
-            (LONG)(int32_t)(uint32_t)(v >> 32) - kCornerBias};
+    // Subtracts in 64 bits, where no packed value can overflow.
+    auto coordinate = [](uint32_t packed) {
+        int64_t c = (int64_t)packed - kCornerBias;
+        return (LONG)std::clamp<int64_t>(c, -kCornerBias, kCornerBias);
+    };
+    return {coordinate((uint32_t)v), coordinate((uint32_t)(v >> 32))};
 }
 
 
@@ -22725,10 +23569,16 @@ wf::Rect StartLayoutBounds() {
 // call on the UI thread.
 void PublishStartRect() {
     if (!g_injected || !g_root || g_unloading) return;
-    static HWND start = nullptr;
+    HWND start = g_startRectWnd;
     if (!start || !IsWindow(start)) start = FindStartWindow();
     RECT window;
     if (!start || !GetWindowRect(start, &window)) return;
+    // A new window carries no rect yet, nor does one whose rect was forgotten.
+    if (g_startRectForgotten.exchange(false) || start != g_startRectWnd) {
+        g_startRectWnd = start;
+        g_startRectPublished = {};
+        g_startRectMoved = {};
+    }
     UINT dpi = GetDpiForWindow(start);
     double px = (dpi ? dpi : 96) / 96.0;
     wf::Rect b = StartLayoutBounds();
@@ -22738,15 +23588,16 @@ void PublishStartRect() {
     };
     RECT r{at(window.left, b.X), at(window.top, b.Y),
            at(window.left, b.X + b.Width), at(window.top, b.Y + b.Height)};
-    static RECT published{}, moved{};
-    if (!EqualRect(&r, &published)) {
-        published = r;
+    if (!EqualRect(&r, &g_startRectPublished)) {
+        g_startRectPublished = r;
         SetPropW(start, kStartTopLeftProp, PackCorner(r.left, r.top));
         SetPropW(start, kStartBottomRightProp, PackCorner(r.right, r.bottom));
     }
     // A slide or a resize lays out every frame, and Search need not follow.
-    if (g_slideToken || g_resize.active || EqualRect(&r, &moved)) return;
-    moved = r;
+    if (g_slideToken || g_resize.active || EqualRect(&r, &g_startRectMoved)) {
+        return;
+    }
+    g_startRectMoved = r;
     HWND search = FindSearchWindow();
     Log(L"[search] Start at %s, Search window %p", FormatRect(r).c_str(), search);
     // No move of its own, as FitSearch in SearchHost picks the place, and
@@ -22761,8 +23612,9 @@ void PublishStartRect() {
 
 // START RECT FORGETTER
 // Forgets the rect PublishStartRect published on `start`, so Search goes
-// back to Windows' placement.
+// back to Windows' placement and the next PublishStartRect publishes again.
 void ForgetStartRect(HWND start) {
+    g_startRectForgotten = true;
     if (!start) return;
     RemovePropW(start, kStartTopLeftProp);
     RemovePropW(start, kStartBottomRightProp);
@@ -22770,16 +23622,29 @@ void ForgetStartRect(HWND start) {
 
 
 // START RECT READER
-// Reads the rect Start last published (PublishStartRect), from SearchHost, or
-// nothing while no Start carries one.
-std::optional<RECT> ReadStartRect() {
+// Reads the rect Start last published (PublishStartRect), from SearchHost,
+// clipped to the virtual screen, and the window carrying it into `owner`, or
+// nothing while no CoreWindow carries a plausible one.
+std::optional<RECT> ReadStartRect(HWND* owner = nullptr) {
+    RECT screen{GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0};
+    screen.right = screen.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    screen.bottom = screen.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
     HWND wnd = nullptr;
     while ((wnd = FindWindowExW(nullptr, wnd, kCoreWindowClass, nullptr))) {
         HANDLE topLeft = GetPropW(wnd, kStartTopLeftProp);
         HANDLE bottomRight = GetPropW(wnd, kStartBottomRightProp);
         if (!topLeft || !bottomRight) continue;
         POINT a = UnpackCorner(topLeft), b = UnpackCorner(bottomRight);
-        if (b.x > a.x && b.y > a.y) return RECT{a.x, a.y, b.x, b.y};
+        // Any process can put these on a CoreWindow of its own, so the rect
+        // is trusted only as far as the screen and a size Start could have.
+        RECT r{a.x, a.y, b.x, b.y}, on;
+        if (IntersectRect(&on, &r, &screen) &&
+            on.right - on.left >= kStartMinPx &&
+            on.bottom - on.top >= kStartMinPx) {
+            if (owner) *owner = wnd;
+            return on;
+        }
     }
     return std::nullopt;
 }
@@ -22787,34 +23652,72 @@ std::optional<RECT> ReadStartRect() {
 
 // SEARCH TARGET READER
 // Reads where Search's window of `size` goes: centered across Start, with its
-// visible panel's bottom on Start's, as Search's content keeps its own size.
+// visible panel's bottom on Start's, as Search's content keeps its own size,
+// then moved onto the work area of Start's monitor.
 std::optional<RECT> SearchTarget(HWND hwnd, SIZE size) {
     auto start = ReadStartRect();
     if (!start) return start;
     UINT dpi = GetDpiForWindow(hwnd);
     double px = (dpi ? dpi : 96) / 96.0;
+    LONG inset = (LONG)std::lround(kSearchBottomInset * px);
     LONG x = (start->left + start->right - size.cx) / 2;
-    LONG bottom = start->bottom + (LONG)std::lround(kSearchBottomInset * px);
-    return RECT{x, bottom - size.cy, x + size.cx, bottom};
+    LONG bottom = start->bottom + inset;
+    RECT target{x, bottom - size.cy, x + size.cx, bottom};
+    MONITORINFO mi{sizeof(mi)};
+    if (GetMonitorInfoW(MonitorFromRect(&*start, MONITOR_DEFAULTTONEAREST),
+                        &mi)) {
+        RECT const& work = mi.rcWork;
+        // The window's inset may hang below the work area, as its panel does
+        // not, and the left and top edges win over a Search too large to fit.
+        LONG left = (std::max)(work.left,
+                               (std::min)(target.left, work.right - size.cx));
+        LONG top = (std::max)(
+            work.top, (std::min)(target.top, work.bottom + inset - size.cy));
+        OffsetRect(&target, left - target.left, top - target.top);
+    }
+    return target;
 }
 
 
 
 // SEARCH FITTER
 // Fits a move of Search's window to SearchTarget when both are on one
-// monitor, remembering what Windows asked for so unloading can restore it.
+// monitor, remembering what Windows itself asked for, and not the mod's own
+// nudges, so unloading can restore it.
 void FitSearch(HWND hwnd, WINDOWPOS* wp) {
     RECT now{};
     GetWindowRect(hwnd, &now);
-    LONG x = (wp->flags & SWP_NOMOVE) ? now.left : wp->x;
-    LONG y = (wp->flags & SWP_NOMOVE) ? now.top : wp->y;
-    LONG cx = (wp->flags & SWP_NOSIZE) ? now.right - now.left : wp->cx;
-    LONG cy = (wp->flags & SWP_NOSIZE) ? now.bottom - now.top : wp->cy;
+    bool moves = !(wp->flags & SWP_NOMOVE), sizes = !(wp->flags & SWP_NOSIZE);
+    LONG x = moves ? wp->x : now.left;
+    LONG y = moves ? wp->y : now.top;
+    LONG cx = sizes ? wp->cx : now.right - now.left;
+    LONG cy = sizes ? wp->cy : now.bottom - now.top;
     RECT asked{x, y, x + cx, y + cy};
     auto target = SearchTarget(hwnd, {cx, cy});
-    if (!target || EqualRect(&asked, &*target)) return;
-    if (!g_searchWindows || !EqualRect(&asked, &*g_searchWindows)) {
-        g_searchWindows = asked;
+    bool fits = target && !EqualRect(&asked, &*target);
+    // WatchSearch's nudge and Start's (PublishStartRect), which names no
+    // rect, only repeat where the mod last put Search, as does the target.
+    bool windows =
+        g_searchNudged != hwnd && (moves || sizes) && (!target || fits);
+    bool changed = false;
+    if (windows) {
+        std::lock_guard lock(g_searchMutex);
+        auto it = g_searchWindows.find(hwnd);
+        if (it != g_searchWindows.end()) {
+            RECT want = asked;
+            // A resize alone keeps the place Windows last asked for.
+            if (!moves && it->second) {
+                want = {it->second->left, it->second->top, it->second->left + cx,
+                        it->second->top + cy};
+            }
+            if (!it->second || !EqualRect(&want, &*it->second)) {
+                it->second = want;
+                changed = true;
+            }
+        }
+    }
+    if (!fits) return;
+    if (changed) {
         Log(L"[search] Windows asked for %s, fitting to %s",
             FormatRect(asked).c_str(), FormatRect(target).c_str());
     }
@@ -22834,6 +23737,8 @@ void FitSearch(HWND hwnd, WINDOWPOS* wp) {
 // Fits Search to SearchTarget while it shows, in case Windows uncloaked it
 // without a move.
 void CALLBACK WatchSearch(HWND hwnd, UINT, UINT_PTR, DWORD) {
+    // Still ticking if the detach at unload never reached this window.
+    if (g_unloading) return;
     DWORD cloaked = 0;
     DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, &cloaked, sizeof(cloaked));
     if (cloaked || !IsWindowVisible(hwnd)) return;
@@ -22843,8 +23748,10 @@ void CALLBACK WatchSearch(HWND hwnd, UINT, UINT_PTR, DWORD) {
         SearchTarget(hwnd, {now.right - now.left, now.bottom - now.top});
     // The current rect again, which FitSearch rewrites to the target.
     if (target && !EqualRect(&now, &*target)) {
+        g_searchNudged = hwnd;
         SetWindowPos(hwnd, nullptr, now.left, now.top, now.right - now.left,
                      now.bottom - now.top, SWP_NOZORDER | SWP_NOACTIVATE);
+        g_searchNudged = nullptr;
     }
 }
 
@@ -22858,38 +23765,59 @@ LRESULT CALLBACK SearchSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp,
     } else if (msg == WM_NCDESTROY) {
         KillTimer(hwnd, kSearchTimer);
         RemoveWindowSubclass(hwnd, SearchSubclassProc, 0);
-        g_searchWnd = nullptr;
+        std::lock_guard lock(g_searchMutex);
+        g_searchWindows.erase(hwnd);
     }
     return DefSubclassProc(hwnd, msg, wp, lp);
 }
 
 
 // SEARCH ATTACHER
-// Attaches to Search's window on its own thread: subclasses it and starts
-// WatchSearch.
+// Attaches to the window in g_searchWnd on its own thread: subclasses it,
+// records it in g_searchWindows only once that worked, with where it is as
+// what Windows asked for, and starts WatchSearch.
 void AttachSearch() {
     HWND hwnd = g_searchWnd;
     if (!hwnd || !SetWindowSubclass(hwnd, SearchSubclassProc, 0, 0)) {
-        Log(L"[search] could not subclass %p", hwnd);
         return;
     }
-    SetTimer(hwnd, kSearchTimer, kSearchTimerMs, WatchSearch);
     RECT now{};
-    GetWindowRect(hwnd, &now);
-    Log(L"[search] attached to %p at %s, Start %s", hwnd, FormatRect(now).c_str(),
-        FormatRect(ReadStartRect()).c_str());
+    bool placed = GetWindowRect(hwnd, &now);
+    {
+        std::lock_guard lock(g_searchMutex);
+        g_searchWindows.try_emplace(
+            hwnd, placed ? std::optional<RECT>(now) : std::nullopt);
+    }
+    SetTimer(hwnd, kSearchTimer, kSearchTimerMs, WatchSearch);
+    HWND owner = nullptr;
+    auto start = ReadStartRect(&owner);
+    // Whether this container can name the rect's process, were it checked.
+    Log(L"[search] attached to %p at %s, Start %s, its process %s", hwnd,
+        FormatRect(now).c_str(), FormatRect(start).c_str(),
+        !owner ? L"unknown"
+        : IsWindowOfImage(owner, L"StartMenuExperienceHost.exe")
+            ? L"read as Start's"
+            : L"not readable from here, or not Start's");
 }
 
 
 // SEARCH DETACHER
-// Detaches from Search's window on its own thread, and puts it back where
-// Windows last asked for it.
+// Detaches from the window in g_searchWnd on its own thread, forgets it, and
+// puts it back where Windows last asked for it.
 void DetachSearch() {
     HWND hwnd = g_searchWnd;
     if (!hwnd) return;
     KillTimer(hwnd, kSearchTimer);
     RemoveWindowSubclass(hwnd, SearchSubclassProc, 0);
-    if (auto r = g_searchWindows) {
+    std::optional<RECT> asked;
+    {
+        std::lock_guard lock(g_searchMutex);
+        if (auto it = g_searchWindows.find(hwnd); it != g_searchWindows.end()) {
+            asked = it->second;
+            g_searchWindows.erase(it);
+        }
+    }
+    if (auto r = asked) {
         SetWindowPos(hwnd, nullptr, r->left, r->top, r->right - r->left,
                      r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
     }
@@ -22897,27 +23825,94 @@ void DetachSearch() {
 }
 
 
-// SEARCH THREAD RUNNER
-// Runs SearchHost's one thread until the mod unloads: attaches to each new
-// Search window, checking every 2s, then detaches.
-void RunSearchThread() {
-    while (!g_unloading) {
-        HWND own = nullptr;
-        while ((own = FindWindowExW(nullptr, own, kCoreWindowClass, nullptr))) {
-            DWORD pid = 0;
-            GetWindowThreadProcessId(own, &pid);
-            if (pid == GetCurrentProcessId()) break;
+// OWN SEARCH WINDOW FINDER
+// Finds Search's CoreWindow in this process, SearchHost, counting its
+// CoreWindows into `count`: the one titled "Search", else the only one.
+HWND FindOwnSearchWindow(int& count) {
+    HWND only = nullptr, wnd = nullptr;
+    count = 0;
+    while ((wnd = FindWindowExW(nullptr, wnd, kCoreWindowClass, nullptr))) {
+        DWORD pid = 0;
+        GetWindowThreadProcessId(wnd, &pid);
+        if (pid != GetCurrentProcessId()) continue;
+        count++;
+        only = wnd;
+        wchar_t title[64];
+        // Read from the window itself, so a busy Search thread cannot stall it.
+        if (InternalGetWindowText(wnd, title, ARRAYSIZE(title)) > 0 &&
+            wcscmp(title, L"Search") == 0) {
+            return wnd;
         }
-        if (own && own != g_searchWnd) {
-            g_searchWnd = own;
-            g_searchWindows.reset();
-            RunFromWindowThread(own, AttachSearch);
+    }
+    // Windows translates the title, so a lone CoreWindow is taken as Search.
+    return count == 1 ? only : nullptr;
+}
+
+
+// SEARCH WINDOW CHECKER
+// Checks whether `hwnd` is in g_searchWindows, so subclassed.
+bool IsSearchAttached(HWND hwnd) {
+    std::lock_guard lock(g_searchMutex);
+    return g_searchWindows.contains(hwnd);
+}
+
+
+// SEARCH THREAD RUNNER
+// Runs SearchHost's one thread until the mod unloads: attaches to Search's
+// window (FindOwnSearchWindow) when it is new, checking every 2s, then
+// detaches from every window attached.
+void RunSearchThread() {
+    // The last window that would not subclass, and whether several
+    // CoreWindows with no Search among them were logged, each logged once.
+    HWND failed = nullptr;
+    bool ambiguous = false;
+    while (!g_unloading) {
+        int count = 0;
+        HWND search = FindOwnSearchWindow(count);
+        if (search && !IsSearchAttached(search)) {
+            g_searchWnd = search;
+            // Without g_searchMutex, which AttachSearch takes on that thread.
+            RunFromWindowThread(search, AttachSearch);
+            if (IsSearchAttached(search)) {
+                Log(L"[search] %p taken as Search, of %d CoreWindows here",
+                    search, count);
+            } else if (search != failed) {
+                failed = search;
+                Log(L"[search] could not subclass %p, trying again every 2s",
+                    search);
+            }
+        } else if (!search && count > 1 && !ambiguous) {
+            ambiguous = true;
+            Log(L"[search] %d CoreWindows and none titled Search, so attached "
+                L"to none", count);
         }
         WaitForSingleObject(g_searchWake, 2000);
     }
-    HWND wnd = g_searchWnd;
-    if (wnd && IsWindow(wnd)) {
-        RunFromWindowThread(wnd, DetachSearch);
+    std::vector<HWND> attached;
+    {
+        std::lock_guard lock(g_searchMutex);
+        for (auto const& [wnd, asked] : g_searchWindows) attached.push_back(wnd);
+    }
+    for (HWND wnd : attached) {
+        if (IsWindow(wnd)) {
+            g_searchWnd = wnd;
+            RunFromWindowThread(wnd, DetachSearch);
+        }
+    }
+    bool left;
+    {
+        std::lock_guard lock(g_searchMutex);
+        std::erase_if(g_searchWindows,
+                      [](auto const& e) { return !IsWindow(e.first); });
+        left = !g_searchWindows.empty();
+    }
+    // A subclass left behind would call into this DLL once it is unmapped.
+    if (left) {
+        HMODULE self;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                               GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(&RunSearchThread), &self);
+        Log(L"[search] a window stays subclassed, so the DLL stays loaded");
     }
 }
 
@@ -22939,17 +23934,45 @@ void RunSearchThread() {
 // Start hides.
 void RunWorker() {
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
+    // Failures logged so far, so one that repeats every pass is logged once.
+    std::set<std::wstring> logged;
+    // Runs `step` and reports whether it finished: an exception escaping a
+    // std::thread would end Start, so it is logged, once per kind, as `name`.
+    auto guarded = [&logged](wchar_t const* name, auto&& step) {
+        wchar_t why[160];
+        try {
+            step();
+            return true;
+        } catch (winrt::hresult_error const& e) {
+            _snwprintf_s(why, _TRUNCATE, L"%s failed: %08X", name,
+                         (unsigned)e.code().value);
+        } catch (std::exception const& e) {
+            _snwprintf_s(why, _TRUNCATE, L"%s failed: %.100S", name, e.what());
+        } catch (...) {
+            _snwprintf_s(why, _TRUNCATE, L"%s failed: unknown exception", name);
+        }
+        if (logged.size() < 32 && logged.insert(why).second) {
+            Log(L"[worker] %s", why);
+        }
+        return false;
+    };
     // The ids and names last published, which a refresh compares against.
     std::map<std::wstring, std::wstring> known;
-    for (auto const& app : *apps) known[app.id] = KnownName(app);
-    {
+    bool listed = guarded(L"first app list", [&] {
+        auto apps = std::make_shared<std::vector<AppEntry>>(EnumerateApps());
+        for (auto const& app : *apps) known[app.id] = KnownName(app);
         std::lock_guard lock(g_pendingMutex);
         g_pendingApps = apps;
+    });
+    // A refresh is the second try at a list that could not be read.
+    if (!listed) {
+        known.clear();
+        RequestAppsRefresh(kAskOpen);
     }
-    apps = nullptr;
-    AppWatch watch = WatchApps();
-    StartWatch startWatch = WatchStartSettings();
+    AppWatch watch;
+    guarded(L"app watch", [&] { watch = WatchApps(); });
+    StartWatch startWatch;
+    guarded(L"Start settings watch", [&] { startWatch = WatchStartSettings(); });
     // The wake event, then the folders' change handles, then the Start
     // settings keys' events, which the wait's index tells apart.
     std::vector<HANDLE> waits{g_workerWake};
@@ -22961,7 +23984,8 @@ void RunWorker() {
     bool startDue = true;
     // The account name, first the local one, then once a pass has reached
     // Start's window, the directory's (ReadDisplayName).
-    std::wstring userName = ReadUserName();
+    std::wstring userName;
+    guarded(L"user name", [&] { userName = ReadUserName(); });
     bool displayNameDue = true, reachedStart = false;
     // When each listed app was first installed, read again after the list
     // changes; the sections picked last; and whether to pick them again.
@@ -22979,134 +24003,149 @@ void RunWorker() {
     int asked = 0;
     ULONGLONG askedFirst = 0, askedLast = 0, recheckAt = 0;
     while (!g_unloading) {
-        ULONGLONG now = GetTickCount64();
-        if (int ask = g_appsAsked.exchange(0)) {
-            if (!asked) askedFirst = now;
-            asked |= ask;
-            askedLast = now;
-            // Start opening reads the Start settings too, in case a watch failed.
-            startDue |= (ask & kAskOpen) != 0;
-        }
-        // Launches from the last opening change Most used.
-        if (g_sectionsAsked.exchange(false)) {
-            sectionsAt = now + kSectionsDelayMs;
-        }
-        if (sectionsAt && now >= sectionsAt) {
-            sectionsAt = 0;
-            sectionsDue = true;
-        }
-        if (displayNameDue && reachedStart) {
-            displayNameDue = false;
-            std::wstring display = ReadDisplayName();
-            Log(L"[start] directory display name: %s",
-                display.empty() ? L"none" : display.c_str());
-            if (!display.empty() && display != userName) {
-                userName = std::move(display);
+        bool passed = guarded(L"pass", [&] {
+            ULONGLONG now = GetTickCount64();
+            if (int ask = g_appsAsked.exchange(0)) {
+                if (!asked) askedFirst = now;
+                asked |= ask;
+                askedLast = now;
+                // Start opening reads the Start settings too, in case a watch
+                // failed.
+                startDue |= (ask & kAskOpen) != 0;
+            }
+            // Launches from the last opening change Most used.
+            if (g_sectionsAsked.exchange(false)) {
+                sectionsAt = now + kSectionsDelayMs;
+            }
+            if (sectionsAt && now >= sectionsAt) {
+                sectionsAt = 0;
+                sectionsDue = true;
+            }
+            if (displayNameDue && reachedStart) {
+                displayNameDue = false;
+                std::wstring display = ReadDisplayName();
+                Log(L"[start] directory display name: %s",
+                    display.empty() ? L"none" : display.c_str());
+                if (!display.empty() && display != userName) {
+                    userName = std::move(display);
+                    startDue = true;
+                }
+            }
+            bool startPublished = false;
+            if (startDue) {
+                startDue = false;
+                startPublished = PublishStartSettings(lastStart, userName);
+                sectionsDue |= startPublished;
+            }
+            if (recheckAt && now >= recheckAt) {
+                recheckAt = 0;
+                if (!asked) askedFirst = askedLast = now;
+                asked |= kAskOpen;
+            }
+            // Start opening needs no quiet; a burst of changes does.
+            ULONGLONG quiet = (asked & kAskChange) ? kAppsQuietMs : 0;
+            bool published = false;
+            if (asked && (now - askedLast >= quiet || now - askedFirst >= kAppsMaxWaitMs)) {
+                if (asked & kAskChange) recheckAt = now + kAppsRecheckMs;
+                asked = 0;
+                // An exception escaping a std::thread would end Start.
+                try {
+                    published = RefreshApps(known);
+                    installedDue |= published;
+                } catch (winrt::hresult_error const& e) {
+                    Log(L"[apps] refresh failed: %08X", e.code().value);
+                } catch (...) {
+                    Log(L"[apps] refresh failed: unknown exception");
+                }
+            }
+            // A new app list or Start settings read is injected at once, not at
+            // the next 2s pass.
+            if (published || startPublished || !lastPass || now - lastPass >= 2000) {
+                lastPass = now;
+                // Timed rather than counted, so a changed interval applies at
+                // once.
+                bool pollDue =
+                    !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
+                if (pollDue) {
+                    lastPoll = now;
+                }
+                // Feeds are checked every pass, so their refresh and a new RSS
+                // tile's first fetch never wait for the notification poll.
+                try {
+                    PollLiveData(lastLive, lastSignature, pollDue);
+                } catch (winrt::hresult_error const& e) {
+                    Log(L"[live] poll failed: %08X", e.code().value);
+                } catch (std::exception const& e) {
+                    Log(L"[live] poll failed: %S", e.what());
+                } catch (...) {
+                    Log(L"[live] poll failed: unknown exception");
+                }
+                if (HWND wnd = FindStartWindow()) {
+                    RunFromWindowThread(wnd, Inject);
+                    reachedStart = true;
+                }
+            }
+            // After the pass, so a new list shows before its install times are
+            // read.
+            if ((installedDue || sectionsDue) && lastStart) {
+                try {
+                    if (installedDue) {
+                        installedDue = false;
+                        installed = ReadInstallTimes(known);
+                    }
+                    sectionsDue = false;
+                    // A new pick is injected at once, by a pass at the next
+                    // turn.
+                    if (PublishAppSections(PickAppSections(*lastStart, installed, known),
+                                           lastSections)) {
+                        lastPass = 0;
+                    }
+                } catch (winrt::hresult_error const& e) {
+                    Log(L"[sections] failed: %08X", e.code().value);
+                } catch (...) {
+                    Log(L"[sections] failed: unknown exception");
+                }
+            }
+            ULONGLONG t = GetTickCount64();
+            ULONGLONG timeout = 2000 - std::min<ULONGLONG>(2000, t - lastPass);
+            if (asked) timeout = std::min<ULONGLONG>(timeout, 250);
+            if (recheckAt) timeout = std::min<ULONGLONG>(timeout, recheckAt > t ? recheckAt - t : 0);
+            if (sectionsAt) timeout = std::min<ULONGLONG>(timeout, sectionsAt > t ? sectionsAt - t : 0);
+            if (displayNameDue && reachedStart) timeout = 0;
+            // Pumps messages too, so COM can call into this apartment while it
+            // waits.
+            DWORD r = MsgWaitForMultipleObjects((DWORD)waits.size(), waits.data(), FALSE,
+                                                (DWORD)timeout, QS_ALLINPUT);
+            size_t index = r - WAIT_OBJECT_0;
+            if (index >= firstStart && index < waits.size()) {
+                // Armed again before the read, so no change in between is
+                // missed.
+                ArmStartWatch(startWatch, index - firstStart);
                 startDue = true;
-            }
-        }
-        bool startPublished = false;
-        if (startDue) {
-            startDue = false;
-            startPublished = PublishStartSettings(lastStart, userName);
-            sectionsDue |= startPublished;
-        }
-        if (recheckAt && now >= recheckAt) {
-            recheckAt = 0;
-            if (!asked) askedFirst = askedLast = now;
-            asked |= kAskOpen;
-        }
-        // Start opening needs no quiet; a burst of changes does.
-        ULONGLONG quiet = (asked & kAskChange) ? kAppsQuietMs : 0;
-        bool published = false;
-        if (asked && (now - askedLast >= quiet || now - askedFirst >= kAppsMaxWaitMs)) {
-            if (asked & kAskChange) recheckAt = now + kAppsRecheckMs;
-            asked = 0;
-            // An exception escaping a std::thread would end Start.
-            try {
-                published = RefreshApps(known);
-                installedDue |= published;
-            } catch (winrt::hresult_error const& e) {
-                Log(L"[apps] refresh failed: %08X", e.code().value);
-            } catch (...) {
-                Log(L"[apps] refresh failed: unknown exception");
-            }
-        }
-        // A new app list or Start settings read is injected at once, not at
-        // the next 2s pass.
-        if (published || startPublished || !lastPass || now - lastPass >= 2000) {
-            lastPass = now;
-            // Timed rather than counted, so a changed interval applies at once.
-            bool pollDue =
-                !lastPoll || now - lastPoll >= g_settings.pollSec * 1000ULL;
-            if (pollDue) {
-                lastPoll = now;
-            }
-            // Feeds are checked every pass, so their refresh and a new RSS
-            // tile's first fetch never wait for the notification poll.
-            try {
-                PollLiveData(lastLive, lastSignature, pollDue);
-            } catch (winrt::hresult_error const& e) {
-                Log(L"[live] poll failed: %08X", e.code().value);
-            } catch (std::exception const& e) {
-                Log(L"[live] poll failed: %S", e.what());
-            } catch (...) {
-                Log(L"[live] poll failed: unknown exception");
-            }
-            if (HWND wnd = FindStartWindow()) {
-                RunFromWindowThread(wnd, Inject);
-                reachedStart = true;
-            }
-        }
-        // After the pass, so a new list shows before its install times are read.
-        if ((installedDue || sectionsDue) && lastStart) {
-            try {
-                if (installedDue) {
-                    installedDue = false;
-                    installed = ReadInstallTimes(known);
+            } else if (r > WAIT_OBJECT_0 && index < waits.size()) {
+                FindNextChangeNotification(waits[index]);
+                RequestAppsRefresh(kAskChange);
+            } else if (r == WAIT_OBJECT_0 + waits.size()) {
+                MSG msg;
+                while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                    TranslateMessage(&msg);
+                    DispatchMessageW(&msg);
                 }
-                sectionsDue = false;
-                // A new pick is injected at once, by a pass at the next turn.
-                if (PublishAppSections(PickAppSections(*lastStart, installed, known),
-                                       lastSections)) {
-                    lastPass = 0;
-                }
-            } catch (winrt::hresult_error const& e) {
-                Log(L"[sections] failed: %08X", e.code().value);
-            } catch (...) {
-                Log(L"[sections] failed: unknown exception");
+            } else if (r == WAIT_FAILED) {
+                // Without its handles the wait would return at once, every
+                // pass.
+                Sleep((DWORD)timeout);
             }
-        }
-        ULONGLONG t = GetTickCount64();
-        ULONGLONG timeout = 2000 - std::min<ULONGLONG>(2000, t - lastPass);
-        if (asked) timeout = std::min<ULONGLONG>(timeout, 250);
-        if (recheckAt) timeout = std::min<ULONGLONG>(timeout, recheckAt > t ? recheckAt - t : 0);
-        if (sectionsAt) timeout = std::min<ULONGLONG>(timeout, sectionsAt > t ? sectionsAt - t : 0);
-        if (displayNameDue && reachedStart) timeout = 0;
-        // Pumps messages too, so COM can call into this apartment while it waits.
-        DWORD r = MsgWaitForMultipleObjects((DWORD)waits.size(), waits.data(), FALSE,
-                                            (DWORD)timeout, QS_ALLINPUT);
-        size_t index = r - WAIT_OBJECT_0;
-        if (index >= firstStart && index < waits.size()) {
-            // Armed again before the read, so no change in between is missed.
-            ArmStartWatch(startWatch, index - firstStart);
-            startDue = true;
-        } else if (r > WAIT_OBJECT_0 && index < waits.size()) {
-            FindNextChangeNotification(waits[index]);
-            RequestAppsRefresh(kAskChange);
-        } else if (r == WAIT_OBJECT_0 + waits.size()) {
-            MSG msg;
-            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        } else if (r == WAIT_FAILED) {
-            // Without its handles the wait would return at once, every pass.
-            Sleep((DWORD)timeout);
+        });
+        // The pass may have thrown before its wait, and must not spin.
+        if (!passed && !g_unloading) {
+            WaitForSingleObject(g_workerWake, 2000);
         }
     }
-    UnwatchApps(watch);
-    UnwatchStartSettings(startWatch);
+    guarded(L"unwatching", [&] {
+        UnwatchApps(watch);
+        UnwatchStartSettings(startWatch);
+    });
     CoUninitialize();
 }
 
@@ -23124,8 +24163,9 @@ BOOL Wh_ModInit() {
     Log(L"init %s", WH_MOD_VERSION);
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
-    // SearchHost runs only the search side, and its DLL is not pinned, as
-    // DetachSearch leaves nothing there to call back into it.
+    // SearchHost runs only the search side, and its DLL is not pinned unless
+    // a detach fails (RunSearchThread), as DetachSearch leaves nothing there
+    // to call back into it.
     if (_wcsicmp(PathFindFileNameW(exe), L"SearchHost.exe") == 0) {
         g_searchSide = true;
         g_searchWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);

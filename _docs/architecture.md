@@ -93,7 +93,9 @@ FrameRoot and build the UI if the mod's root is not there. So:
 
 - New data reaches the screen within 2s, or at once from a thread that hops
   onto the UI thread itself.
-- If Start rebuilds its frame, the next pass injects again.
+- If Start rebuilds its frame, the next pass injects again, first dropping
+  the timers, handlers and hooks of the old injection (`DropInjection`), and
+  removing a root of the mod's name that is not its own.
 - During a drag, each applier leaves its redraw to `FinishDrag`.
 
 **The other threads**, started by `Wh_ModInit` and joined by
@@ -488,7 +490,8 @@ another size until the new one arrives.
 `RunInBackground` for each website tile not read yet:
 
 1. Get the page and read its head (`ReadSiteHead`): its names, title,
-   first feed, icon links and manifest.
+   first feed, icon links and manifest. The name kept is cut to a label's
+   length and cleaned of control characters (`CapSiteName`).
 2. Try icons until one saves, at most `kSiteIconTries`: apple-touch-icons,
    the manifest's (`ReadManifestIcons`), `rel="icon"` links, then
    `/favicon.ico`. `SaveSiteIcon` checks that it decodes, turns an ICO
@@ -500,6 +503,8 @@ another size until the new one arrives.
 
 A page with no answer is tried again after `kSiteRetryMs`, and a new Link
 in Customize tile clears `siteName`, so the page is read again.
+`PruneSiteIcons`, run from `ScheduleRender` at most hourly, deletes the
+icon files in `sites` that no tile uses any more.
 
 ### UI side: faces
 
@@ -630,7 +635,8 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
 - **Glass icons.** While `GlassIcons` is on, icons are drawn white with
   their brightness as opacity (`GlazePixels`), glazed off the UI thread:
   app icons by `MakeGlassIcons`, custom icons by `DecodeGlassUris`.
-  `ForgetGlass` drops them when icons change.
+  `ForgetGlass` drops them when icons change, and `PruneGlassUris`, after
+  a scheduled render, the custom ones that render did not ask for.
 - **Reveal.** Each region (`g_tileReveal`, `g_railReveal`, `g_listReveal`,
   `g_jumpReveal`) holds composition lights per item, which `AimReveal`
   moves with the pointer and `DimReveal` darkens when Start hides or a
@@ -658,7 +664,9 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
 - **Windows search.** `g_root`'s `LayoutUpdated` runs `PublishStartRect`,
   which writes Start's rect into properties of its CoreWindow. In
   SearchHost, `AttachSearch` subclasses Search's window, and `FitSearch`
-  moves it to `SearchTarget`.
+  moves it to `SearchTarget`. Any process can set those properties, so
+  `ReadStartRect` clips the rect to the virtual screen and `SearchTarget`
+  keeps Search on the work area of Start's monitor.
 
 
 

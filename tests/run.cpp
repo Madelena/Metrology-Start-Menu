@@ -88,7 +88,10 @@ DWORD TestTimeZone(DYNAMIC_TIME_ZONE_INFORMATION* tz) {
 #include "unit_steam.cpp"
 #include "unit_ics.cpp"
 #include "golden.cpp"
+#include "unit_feeds.cpp"
 #include "unit_layout_io.cpp"
+#include "unit_ui.cpp"
+#include "unit_memory.cpp"
 
 
 
