@@ -18820,6 +18820,12 @@ wss::IRandomAccessStream ReadPictureStream(std::wstring const& path,
 }
 
 
+// How far past PictureSide a web background picture may decode, its shape
+// being unknown until loaded: on a 16:9 monitor a picture from 3:4 to 21:9
+// still fills Start unstretched, in at most 105MB at 4K.
+constexpr float kWebPictureFit = 4.0f / 3;
+
+
 // PICTURE SIDE MEASURER
 // Measures the longer side of Start's monitor in DIPs, which PictureCap
 // decodes a background picture's shorter side to cover.
@@ -18893,7 +18899,7 @@ xm::LoadedImageSurface WatchPicture(xm::LoadedImageSurface const& surface,
 // PICTURE BRUSH MAKER
 // Makes the backdrop sprite's brush for `picture`, filling the sprite cropped
 // and centered as it resizes, and starts loading the picture into it, a web
-// picture capped at twice PictureSide, as its shape is unknown until loaded.
+// picture capped at kWebPictureFit times PictureSide.
 // A file is read on a thread of its own, as a share that cannot be reached
 // would block the UI thread.
 wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
@@ -18909,7 +18915,8 @@ wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
         try {
             brush.Surface(WatchPicture(
                 xm::LoadedImageSurface::StartLoadFromUri(
-                    wf::Uri(picture), {side * 2, side * 2}),
+                    wf::Uri(picture),
+                    {side * kWebPictureFit, side * kWebPictureFit}),
                 picture));
         } catch (winrt::hresult_error const& e) {
             FailPicture(picture, L"does not load (" +
