@@ -4,41 +4,45 @@ How `metrology-start-menu.wh.cpp` is put together: its threads, the UI tree
 it builds, and how layout and live data move through it. It names functions,
 not line numbers, so search the source for them. The reasons behind
 individual decisions are in the comments next to the code, and the Windows
-facts and XAML traps are in `CLAUDE.md`. UI terms follow
+facts and XAML traps are in [CLAUDE.md](../CLAUDE.md). UI terms follow
 [glossary.md](glossary.md).
 
 
 ## At a glance
 
-- **One file, one process.** Windhawk compiles the file into a DLL and loads
-  it only into `StartMenuExperienceHost.exe`. Nothing runs in Explorer, and
-  there is no helper process or shared memory.
-- **Two threads.** A worker thread that the mod owns does the slow work:
-  enumerating apps, reading the notification database, fetching feeds. Start's
-  own UI thread does everything that touches XAML.
-- **One anchor.** The mod finds `Grid#FrameRoot`, collapses Start's children
-  of it, and appends its own root `Grid`. Nothing else in Start's tree is
-  touched, so removing the mod restores Start exactly.
+- **One file, two processes.** Windhawk loads the DLL into
+  `StartMenuExperienceHost.exe` and `SearchHost.exe`. In SearchHost,
+  `Wh_ModInit` only starts `RunSearchThread`, which keeps Windows' search
+  panel beside Start. Everything else runs in Start. The two sides talk
+  through window properties on Start's CoreWindow; there is no helper
+  process.
+- **One UI thread, several workers.** Start's own UI thread does everything
+  that touches XAML. Slow work runs on threads the mod owns.
+- **One anchor.** The mod collapses Start's children of `Grid#FrameRoot`
+  and appends its own root `Grid`. It also overrides some of FrameRoot's
+  own properties to place Start, and leaves Windows' `AnimationRoot` up for
+  the mobile device panel. `Remove` puts all of it back.
 - **Rebuild, don't bind.** There is no data binding or view model. The UI is
   rebuilt from plain C++ structs whenever they change.
 
-The source is laid out in this order, each part under its own banner:
+The source runs in this order, each part under its own banner:
 
-| Section | Holds |
+| Sections | Hold |
 | --- | --- |
-| Constants and state | Sizes, the layout structs, and every global |
-| Logging and persistence | The mod log, `layout.json` load, save and seeding |
-| Apps and actions | AppsFolder enumeration, launching |
-| Live data | Worker side of live tiles: database, feeds, snapshot |
-| XAML helpers | Brushes, icons, hover, tilt, render scheduling, dragging |
-| Left rail | Rail buttons and their menus |
-| All apps list | Search box, app rows, letter headers, jump grid |
-| Live tile faces | UI side of live tiles: faces, badge, flip timer |
-| Tiles | Tiles, groups, group columns, drop handling, feed bar |
-| Theme and motion | Dark mode, backdrop, accent, entrance animation |
-| Injection | Finding FrameRoot, building and removing the UI |
-| Start UI thread access | Getting from the worker onto Start's UI thread |
-| Windhawk entry points | `Wh_ModInit`, `Wh_ModUninit` |
+| Constants and state, Tile placement | Structs, globals, `ArrangeTiles` |
+| Logging and persistence | The log, `layout.json`, settings reconciliation |
+| Apps and actions, Taskbar pins, Package images | Enumerating, launching, shell verbs, taskbar pins |
+| Steam games, App list refresh, Start settings | Worker-side app data |
+| Jump lists, Recently added and most used | Jump Lists, the list's two sections |
+| ICS calendars, Live data, Now playing, Galleries and notes | Worker-side live tile data |
+| XAML helpers, Reveal | Icons, glass, shadows, tilt, drag plumbing, pointer lights |
+| Left rail, App menus, All apps list | The rail, the menus, the list and its slide |
+| Live tile faces, Website tiles, Tiles | Faces and flips, site reads, tiles, groups, drops |
+| Dialog, Settings rows, Customize dialogs | The dialog layer and settings pages |
+| Composition effects, Theme and motion | Backdrop, theme, frame |
+| Open detection, Placement, Resize grips, Mobile device panel, Start button | Where Start sits and when it opens |
+| Injection, Start UI thread access, Settings | Building and removing the UI |
+| Windows search, Windhawk entry points | SearchHost's side, `RunWorker`, `Wh_ModInit` |
 
 
 
@@ -46,124 +50,153 @@ The source is laid out in this order, each part under its own banner:
 
 ```mermaid
 flowchart LR
-  subgraph W["Worker thread (STA)"]
-    EA["EnumerateApps<br/>once at start"]
-    PL["PollLiveData<br/>every 10s"]
-    TK["every 2s:<br/>FindStartWindow,<br/>RunFromWindowThread"]
+  subgraph W["Worker (STA)"]
+    EA["EnumerateApps, RefreshApps"]
+    PL["PollLiveData"]
+    TK["every 2s: Inject"]
   end
+  FT["Files thread"]
+  JT["Jump thread"]
+  MT["Media thread"]
   subgraph U["Start's UI thread"]
-    INJ["Inject"]
-    AA["ApplyPendingApps"]
-    AL["ApplyPendingLive"]
-    R["RenderAppList,<br/>RenderTiles"]
+    AP["ApplyPending..."]
+    R["RenderAppList, RenderTiles"]
   end
-  EA -- "g_pendingApps" --> AA
-  PL -- "g_pendingLive" --> AL
-  TK -- "WH_CALLWNDPROC hook" --> INJ
-  INJ --> AA
-  INJ --> AL
-  AA --> R
-  AL --> R
-  R -- "g_feedUrls" --> PL
+  EA -- "g_pendingApps" --> AP
+  PL -- "g_pendingLive" --> AP
+  MT -- "g_pendingMedia" --> AP
+  JT -- "g_jumpCache" --> AP
+  FT -- "g_pendingFiles" --> AP
+  TK -- "WH_CALLWNDPROC hook" --> AP
+  AP --> R
+  R -- "g_feedUrls, g_tileApps" --> PL
+  R -- "g_fileSources" --> FT
+  R -- "g_thumbIds" --> JT
 ```
 
-**The worker** starts in `Wh_ModInit`. It enumerates apps once, then loops
-every 2s until `g_unloading` is set:
+**The worker** (`RunWorker`) enumerates apps once, then loops until
+`g_unloading`, waking every 2s or on `g_workerWake`, the app watchers or
+the Start settings keys. Each turn it may:
 
-1. On every fifth pass (10s), `PollLiveData` reads notifications and any
-   feeds that are due.
-2. `FindStartWindow` finds Start's `Windows.UI.Core.CoreWindow`.
-3. `RunFromWindowThread` installs a one-shot `WH_CALLWNDPROC` hook on that
-   window's thread and sends it a message, so `Inject` runs on the UI thread
-   while the worker waits.
+1. Re-enumerate apps once a burst of changes is quiet (`RefreshApps`).
+2. Read and publish changed Start settings (`PublishStartSettings`).
+3. On the 2s pass, run `PollLiveData`, then find Start's CoreWindow
+   (`FindStartWindow`) and run `Inject` on its thread through a one-shot
+   `WH_CALLWNDPROC` hook (`RunFromWindowThread`), waiting for it.
+4. Pick the Recently added and Most used apps again (`PickAppSections`).
 
-**`Inject` is the heartbeat.** It is safe to call repeatedly, and every call
-first drains whatever the worker has published (`ApplyPendingApps`,
-`ApplyPendingLive`). Only then does it look for FrameRoot and build the UI if
-the mod's root is not already there. So:
+**`Inject` is the heartbeat.** It is safe to call repeatedly. Every call
+first drains what other threads published: `ApplyPendingStart`,
+`ApplyPendingApps`, `ApplyPendingSections`, `ApplyPendingLive`,
+`ApplyPendingJump`, `ApplyPendingFiles`. Only then does it look for
+FrameRoot and build the UI if the mod's root is not there. So:
 
-- New live data reaches the screen up to 2s after the poll that found it.
-- If Start rebuilds its frame, the next tick injects again.
-- Before Start has a window, published data waits in the pending slots.
+- New data reaches the screen within 2s, or at once from a thread that hops
+  onto the UI thread itself.
+- If Start rebuilds its frame, the next pass injects again.
+- During a drag, each applier leaves its redraw to `FinishDrag`.
 
-**Three values cross threads.** Everything else is touched only on the UI
-thread.
+**The other threads**, started by `Wh_ModInit` and joined by
+`Wh_ModUninit`:
+
+| Thread | Runs | Does | Reaches the UI by |
+| --- | --- | --- | --- |
+| Files (STA) | `RunFilesThread` | Galleries and notes | `RunFromWindowThread(ApplyPendingFiles)` |
+| Jump (STA) | `RunJumpThread` | Jump Lists, Recent files thumbnails, opening entries | `g_jumpCache` |
+| Media (MTA) | `WatchMedia` | Media sessions, every second | `g_pendingMedia` |
+| Taskbar (MTA) | `RunTaskbarThread` | Taskbar pin states, pinning | `g_taskbarStates` |
+| Button (MTA) | `RunButtonThread` | Start buttons, through UI Automation | `RunFromWindowThread(ApplyPlacement)` |
+| One job each | `RunInBackground`, `FetchBigIcons` | Website reads, glass icons, a picture file, big icons | the dispatcher |
+
+**Values that cross threads.** Everything else is UI thread only.
 
 | Value | Direction | Lock | Carries |
 | --- | --- | --- | --- |
 | `g_pendingApps` | worker to UI | `g_pendingMutex` | Apps with raw BGRA icon pixels |
-| `g_pendingLive` | worker to UI | `g_liveMutex` | A `LiveSnapshot`, only when its signature changed |
-| `g_feedUrls` | UI to worker | `g_liveMutex` | Feed URLs of the RSS tiles on screen, set by `RenderTiles` |
+| `g_pendingLive` | worker to UI | `g_liveMutex` | A `LiveSnapshot`, when its signature changed |
+| `g_pendingMedia` | media to UI | `g_liveMutex` | The track each app tile shows |
+| `g_feedUrls`, `g_tileApps` | UI to worker | `g_liveMutex` | Feeds and app tiles on the layout |
+| `g_pendingStart`, `g_pendingSections` | worker to UI | `g_startMutex` | Start settings, the sections' pick |
+| `g_fileSources`, `g_pendingFiles` | UI to files, back | `g_filesMutex` | Sources to read, what was read |
+| `g_jumpQueue`, `g_jumpCache`, `g_thumbIds` | both ways | `g_jumpMutex` | Read requests and Jump Lists |
+| `g_taskbarQueue`, `g_taskbarStates` | both ways | `g_taskbarMutex` | Pin tasks and states |
+| `g_settings` | any | atomics | Windhawk settings (`LoadSettings`) |
 
-The pending slots hold a `shared_ptr` that the UI thread swaps out, so a
-snapshot is applied once and the worker never waits on the UI.
+The pending slots hold a `shared_ptr` that the UI thread swaps out, so no
+thread waits on the UI. Pixels cross as bytes in an `AppEntry` or
+`JumpThumb`, since only the UI thread can make XAML objects. Events raised
+elsewhere hop on through `g_dispatcher`.
 
-Icons cross as pixel bytes rather than bitmaps because XAML objects can only
-be created on the UI thread; `ApplyPendingApps` turns them into
-`WriteableBitmap`s.
-
-Two other events arrive off the UI thread and hop onto it through
-`g_dispatcher`: `UISettings.ColorValuesChanged` (`OnColorValuesChanged`) and
-the completion of `StartDragAsync` (in `EnableDrag`).
-
-**Unloading.** `Wh_ModUninit` sets `g_unloading`, joins the worker, then runs
-`Remove` on the UI thread, which takes out the mod's root, restores the
-recorded visibility of Start's children, stops the flip timer, and drops the
-event handlers.
+**Unloading.** `Wh_ModUninit` sets `g_unloading`, joins every thread, then
+runs `Remove` on the UI thread. `Remove` takes out the root, restores
+Start's children and overridden properties, stops the timers, detaches tile
+callbacks (`DetachTileCallbacks`) and drops the event handlers. The DLL
+stays pinned; see CLAUDE.md, "Unloading".
 
 
 
 ## Injection
 
 `FindFrameRoot` walks Start's visual tree breadth first, from
-`Window::Current().Content()`, looking at no more than 64 elements for one
-named `FrameRoot`. If it is missing, `Inject` returns and Start stays as
-Windows drew it.
+`Window::Current().Content()`, at most 64 elements deep. If FrameRoot is
+missing, `Inject` returns and Start stays as Windows drew it. When it is
+found, `Inject`:
 
-When it is found, `Inject`:
-
-1. Records each FrameRoot child and its visibility in `g_hidden`, then
-   collapses it.
+1. Records each FrameRoot child and its visibility in `g_hidden` and
+   collapses it, except an `AnimationRoot` holding the mobile device panel
+   (`FindCompanion`).
 2. Loads `layout.json`.
-3. Builds `g_root`, named `Win10StartTilesRoot`, and appends it to FrameRoot.
-4. Starts the 1s flip timer, and subscribes to theme changes and to
-   `Window::Activated` for the entrance animation.
+3. Builds `g_root`, named `Win10StartTilesRoot`, appends it, and places
+   Start (`ApplyPlacement`). A dialog that was open is drawn again.
+4. Starts the 1s flip timer, and subscribes to theme changes,
+   `Window::Activated` and `Window::SizeChanged`.
 
-The name `Win10StartTilesRoot` is how later calls know the UI is already in
-place.
+**Opening and closing.** The `Activated` handler asks `DetectOpening`
+whether Start just opened (see CLAUDE.md, "Window::Activated"), and if so
+asks for fresh apps, Jump Lists, taskbar states and files, settles the
+flips (`SettleFlips`) and refits Start. Actions close Start with
+`CloseStart`, which presses the Windows key for the user.
 
 
 
 ## UI tree
 
 ```
-Grid  Win10StartTilesRoot          680px tall, bottom left, width set by RenderTiles
-├─ blur host                       composition host backdrop, spans all columns   BuildBackdrop
-├─ tint layer                      themed colour over the blur, spans all columns BuildBackdrop
-├─ column 0, 48px:  left rail                                                     BuildRail
-├─ column 1, 280px: app column                                                    BuildAppColumn
-│  ├─ search box
-│  ├─ ScrollViewer > StackPanel g_appList    letter headers and app rows          RenderAppList
-│  └─ jump grid g_jumpOverlay, over the list                                      BuildJumpOverlay
-└─ column 2: tile area                                                            BuildTileArea
-   ├─ feed bar, collapsed until "Add RSS feed tile..."                            BuildFeedBar
-   └─ ScrollViewer > horizontal StackPanel g_tileColumns                          RenderTiles
-      └─ group column, one per layout.columns (1 to 4)
-         ├─ group                                                                 BuildGroup
-         │  ├─ group header: name TextBox, drag handle
-         │  └─ VariableSizedWrapGrid, 6 cells of 52px
-         │     └─ tile                                                            BuildTile
-         │        ├─ clipped host with the static face or the live faces          AttachLiveFaces
-         │        └─ badge
-         └─ new group zone                                                        BuildNewGroupZone
+Grid Win10StartTilesRoot                                    Inject
+├─ blur host and tint layer, all columns                   BuildBackdrop
+├─ column 0, 48px: left rail                                BuildRail
+├─ column 1, 0 to 280px: clipped Canvas                     BuildAppColumn
+│  └─ search box, ScrollViewer > g_appList, jump grid       RenderAppList
+├─ column 2: tile area ScrollViewer                         BuildTileArea
+│  └─ horizontal StackPanel g_tileColumns                   RenderTiles
+│     └─ group column, one per column shown
+│        ├─ group: insert bar, header, Canvas, gap strip    BuildGroup
+│        │  └─ tile Grid at its cell                        BuildTile
+│        │     ├─ shadow, Fluent only                       AddElevation
+│        │     ├─ clipped host: static or live faces        AttachLiveFaces
+│        │     └─ badge                                     SetBadge
+│        └─ new group zone                                  BuildNewGroupZone
+├─ frame stroke, Fluent only                                RoundFrame
+├─ resize grips                                             BuildGrips
+└─ dialog layer, all columns                                BuildDialogHost
 ```
 
-If the composition backdrop cannot be created, `g_tintLayer` stays null and
-`ApplyTheme` paints `g_root` with an XAML `AcrylicBrush` instead.
+- **Width** is computed, not measured. `SetListWidth` adds the rail, the
+  list's column, `TileAreaLeft`, each group column shown and
+  `TileAreaRight`; full screen mode uses the work area's width.
+  `FitStart` sets it on every render.
+- **Height** comes from `FitHeight`: the layout's, clamped to the monitor
+  without saving the clamp.
+- **All apps slide.** The list sits in a Canvas, so narrowing its column
+  moves it rather than squashing it. `SlideAllApps` steps `SetListWidth`
+  on `CompositionTarget::Rendering` (`StepSlide`).
+- **Folded columns.** `CountShownColumns` cuts `g_layout.columns` to what
+  fits (`FitColumns`), and `StackColumns` stacks the rest at the end of the
+  last column shown.
 
-The root's width is computed, not measured: rail, list, and 344px for each
-group column (a 312px group plus a 32px gap), plus 24px of padding.
-`RenderTiles` sets it every time, so changing the column count resizes Start.
+If the composition backdrop fails, `g_tintLayer` stays null and
+`ApplyTheme` paints `g_root` with an XAML `AcrylicBrush`, or the background
+picture (`ShowFallbackPicture`).
 
 
 
@@ -171,189 +204,443 @@ group column (a 312px group plus a 32px gap), plus 24px of padding.
 
 Two functions draw everything that changes:
 
-- `RenderTiles` clears `g_tileColumns` and the flip list, rebuilds every group
-  column, group and tile from `g_layout` and `g_live`, and publishes
-  `g_feedUrls`.
-- `RenderAppList` clears `g_appList` and rebuilds it from `g_apps`, filtered
-  by `g_filter`. Letter headers appear only when there is no filter.
-
-What triggers them:
+- `RenderTiles` syncs the grid to the settings (`SyncGrid`), then rebuilds
+  every group column, group and tile from `g_layout` and the live data. It
+  also tells the other threads what to read: `g_feedUrls` and `g_tileApps`,
+  `g_thumbIds`, `PublishFileSources` and `RequestWebsites`. Last, it
+  refreshes an open settings page (`RefreshSettingsPage`).
+- `RenderAppList` rebuilds `g_appList` from `g_apps`, filtered by
+  `g_filter`, with the two sections and letter headers only unfiltered.
 
 | Trigger | Calls |
 | --- | --- |
-| Any layout edit, through `Commit` | `RenderTiles`, later (see below) |
-| A new live snapshot (`ApplyPendingLive`) | `RenderTiles` |
+| A layout edit, through `Commit` | `RenderTiles`, later (see below) |
+| A preview in a Customize dialog | `RedrawTiles` |
+| New live data or tracks (`ApplyPendingLive`) | `RenderTiles`, or only `UpdateBadges` |
+| New galleries, notes or thumbnails (`ApplyPendingFiles`, `ApplyPendingJump`) | `RenderTiles` |
 | Apps enumerated (`ApplyPendingApps`) | `RenderAppList`, `RenderTiles` |
-| Theme or accent change (`OnColorValuesChanged`) | `ApplyTheme`, `RenderAppList`, `RenderTiles` |
+| A new sections pick (`ApplyPendingSections`) | `RenderAppList`, while Start is hidden |
+| New folders or account (`ApplyPendingStart`) | `RebuildRail` |
+| Appearance change (`ApplyAppearance`) | `ApplyTheme`, `RedrawTiles` |
+| Theme or accent change (`OnColorValuesChanged`) | `ApplyTheme`, `RedrawTiles` |
+| A different column count fits (`RefitColumns`) | `RenderTiles` |
 | Typing in the search box | `RenderAppList` |
 
-Because everything is rebuilt, event handlers capture plain indices (group
-`gi`, tile `ti`) into `g_layout` rather than references. An index is valid
-until the next render, and every change that could invalidate one also
-renders.
+Because everything is rebuilt, handlers capture plain indices (group `gi`,
+tile `ti`) into `g_layout`, and `TileAt` checks that an index still holds
+the expected id before a menu acts on it.
 
-**`Commit`** is the one way to change the layout: it saves `layout.json`, then
-calls `ScheduleRender`, which queues `RenderTiles` on the dispatcher at low
-priority so the handler that made the change finishes before its element is
-destroyed. During a drag, `Commit` only sets `g_renderPending`, and
-`FinishDrag` renders when the drag ends. Renaming a group is the one edit that
-saves without rendering.
+**`Commit`** is the one way to change the layout: it saves `layout.json`,
+then `ScheduleRender` queues `RenderTiles` at low priority, so the handler
+that made the change finishes before its element is destroyed.
+`RedrawTiles` is the same without the save. During a drag both only set
+`g_renderPending`. Renaming a group saves without rendering.
 
 
 
 ## Layout model and persistence
 
 ```cpp
-Layout { int columns; vector<Group> groups; }   // columns: 1 to 4
-Group  { wstring name; int column; vector<Tile> tiles; }
-Tile   { wstring id; int size; bool live; }     // size: 0 Small, 1 Medium, 2 Wide, 3 Large
+Layout { columns; allApps; height; theme, tileStyle, background,
+         fullScreen, iconStyle; picture; groups; }   // choices: Choice
+Group  { name; column; tiles; missing; key; }
+Tile   { id; size; live; row; col; label; image; siteName; siteIcon;
+         sources; feeds; notes; galleries; feedLook; ... }
 ```
 
-A tile's id is either:
+A tile's id names what it shows:
 
-- an AppsFolder parsing name, an AUMID for packaged apps, launched as
+- `rss:` and a feed URL, an RSS tile
+- `url:` and a page URL, a website tile (`SiteUrl`)
+- `gallery:` and a folder path, a gallery tile (`GalleryFolder`)
+- `steam://rungameid/` and an appid, a Steam tile (`SteamAppId`), the id
+  of Steam's own Start menu shortcut
+- anything else, an AppsFolder parsing name, launched as
   `shell:AppsFolder\<id>`
-- `rss:` followed by a feed URL, for an RSS tile
 
-Groups are one flat list. Each names its group column, and their order in the
-list is their order within a column.
+`IsAppless` is true for the first three.
 
-`layout.json` mirrors the structs:
+- **Cells.** Each tile keeps its own cell (`row`, `col`). `ArrangeTiles`
+  enforces Windows 10's rules, and its header is the reference.
+  `AppendTile` puts a new tile below the rest; `ReflowTiles` repacks a
+  group when the cells across a group change.
+- **Sources.** `sources` is a set of `kSource` bits, or -1 for the default,
+  which `TileSources` resolves. Added sources live in `feeds` (RSS feeds
+  and `ics:` calendars, each with a `FeedLook`), `notes` and `galleries`.
+- **Groups** are one flat list. Each names its column, and list order is
+  order within a column. `missing` keeps tiles whose app is gone, at their
+  cells, for `kMissingDays` (`ReconcileMissingTiles`). `key` is a
+  session-only id, so the tile area menu can find its group after a
+  redraw (`MenuGroupTiles`).
+
+`layout.json` mirrors the structs, writing optional fields only when they
+differ from their default:
 
 ```json
 {
-  "version": 1,
-  "columns": 2,
+  "version": 1, "columns": 2, "columnsSetting": 2, "cells": 6,
+  "allApps": true, "allAppsWindows": true,
+  "theme": "automatic", "themeSetting": "automatic",
   "groups": [
-    {
-      "name": "Life at a glance",
-      "column": 0,
-      "tiles": [
-        { "id": "MSEdge", "size": 2, "live": true },
-        { "id": "rss:https://example.com/feed.xml", "size": 1, "live": true }
-      ]
-    }
+    { "name": "Life at a glance", "column": 0, "tiles": [
+      { "id": "MSEdge", "size": 2, "live": true, "row": 0, "col": 0 },
+      { "id": "url:https://example.com/", "size": 1, "live": true,
+        "row": 2, "col": 0, "siteName": "Example",
+        "feeds": [ { "url": "ics:https://example.com/a.ics", "on": true } ] }
+    ] }
   ]
 }
 ```
 
-- `SaveLayout` drops empty groups before writing, as Windows 10 did.
-- `LoadLayout` clamps `columns` and `size`, and returns false when the file is
-  missing or does not parse. `version` is written but not yet read.
-- `SeedLayout` runs from `ApplyPendingApps` when there is still no layout once
-  apps are known, because it picks from installed apps: a fixed list of
-  well-known ids, topped up alphabetically to 6 tiles.
+- `SaveLayout` drops empty groups, as Windows 10 did, but keeps one with
+  missing tiles. It arranges each group first, so new tiles get cells.
+- `LoadLayout` syncs the grid first, clamps values, reflows groups saved at
+  another `cells`, and returns false when the file is missing or does not
+  parse. `version` is written but not read.
+- `SeedLayout` runs from `ApplyPendingApps` when there is no layout once
+  apps are known: a fixed list of well-known ids, topped up to 6 tiles.
+
+**Settings that also have a menu.** Each appearance choice is a `Choice`,
+its value in effect and the Windhawk setting last seen, described in
+`kChoices`. The reconcilers apply the rule in CLAUDE.md, "Settings that
+also have a menu": `ReconcileColumns`, `ReconcileAppearance` (theme, tile
+style, background, full screen, icon style, background picture) and
+`ReconcileAllApps` (Windows' `ShowAllAppsSection`). `LoadLayout` runs all
+three, `ApplySettings` the first two, `ApplyPendingStart` the third. A
+Customize Start choice sets `Choice::value` and leaves `seen` alone.
 
 
 
-## Apps and launching
+## Apps, menus and Start settings
 
-`EnumerateApps` runs on the worker. It walks `FOLDERID_AppsFolder` and keeps
-each item's display name, its parsing name as the id, and a 48px icon from
-`IShellItemImageFactory`, converted to premultiplied alpha. The list is sorted
-by name and enumerated once per load, so apps installed later appear only
-after Start or Windhawk restarts.
-
-`Launch` takes either an AppsFolder id or a shell target with a scheme
-(`ms-settings:`, `shell:Personal`), and opens it with `ShellExecuteW`. The rail
-uses `LockWorkStation`, `SetSuspendState` and `shutdown.exe` for its menus.
-`g_names` maps ids to names, and `g_icons` maps ids to bitmaps, for the tiles.
+- **Enumerating.** `EnumerateApps` walks `FOLDERID_AppsFolder` on the
+  worker, keeping each name, parsing name and a `kIconPx` icon, then adds
+  installed Steam games (`AddSteamGames`).
+- **Staying current.** `WatchApps` watches package events, the Start Menu
+  Programs folders and Steam's libraries, and `RefreshApps` re-enumerates,
+  reading icons only for new or updated apps. `ApplyPendingApps` fills
+  `g_names` and `g_icons`, keeps Steam games without a shortcut only in
+  `g_steamGames`, and hides or restores tiles (`ReconcileMissingTiles`).
+- **Icons.** `AppImage` draws from `g_icons`, and `FetchBigIcons` reads a
+  sharper one for a large tile. Images in notifications are resolved on the
+  worker (`ResolveImageUri`), so the UI only loads web and file URIs.
+- **Menus.** The tile menu (`BuildTile`) and app menu (`BuildAppRow`) are
+  refilled on opening. `AddJumpItems` heads them with the Jump List from
+  `GetJumpList`, which waits up to `kJumpWait` for a fresh read;
+  `OpenJumpEntry` launches on the jump thread, which holds the entries'
+  COM objects. `AddAppItems` adds More from the shell's verbs
+  (`ReadAppActions`) and Uninstall. `AddTaskbarItem` reads
+  `GetTaskbarState`, and `RequestTaskbarPin` queues a change (see
+  CLAUDE.md, "Taskbar pinning").
+- **Start settings.** `WatchStartSettings` arms notifications on the
+  registry keys; the worker reads them (`ReadStartSettings`), and
+  `ApplyPendingStart` rebuilds the rail (`RebuildRail`) and reconciles the
+  All apps list. A hamburger click writes back (`WriteAllAppsSetting`).
+- **Recently added and Most used.** `PickAppSections` uses
+  `ReadInstallTimes` and `ReadLaunchCounts`. `ApplyPendingSections`
+  applies a pick only while Start is hidden.
 
 
 
 ## Drag and drop
 
-Dragging uses XAML's own drag and drop, with the mod's state on the side:
+XAML's own drag and drop, with the mod's state on the side:
 
-1. **Start.** `EnableDrag` watches the pointer and calls `StartDragAsync` once
-   it has moved 12px while pressed. It sets `g_dragActive`, which pauses
-   rendering.
-2. **Describe.** The element's `DragStarting` handler fills the global
-   `g_drag`: an app row sets `App` and the app id, a tile sets `TileItem` and
-   its indices, a drag handle sets `GroupItem` and the group index. The
-   `DataPackage` gets placeholder text only, because reading it back is async.
-3. **Accept.** `AcceptDrag` makes a panel accept any drag while `g_drag` is
-   set.
-4. **Drop.** The drop target decides what happens:
+1. **Start.** `EnableDrag` starts a mouse drag after `kDragSlop` (12px), a
+   pen drag after a hold, and leaves a finger to XAML's touch drag.
+   `BeginDrag` sets `g_dragActive`, which pauses rendering, and shows the
+   new group zones.
+2. **Describe.** `DragStarting` fills `g_drag`: `App` and its id for an app
+   row, `TileItem` and its indices and grab offset for a tile, `GroupItem`
+   for a drag handle. The `DataPackage` gets placeholder text only.
+3. **Hover.** `AcceptDrag` accepts and dims the dragged tile. Over a
+   group, `DropCell` turns the pointer into a cell and `PreviewDrop` shows
+   the drop slot and slides the tiles it would push, in place. A group
+   drag shows an insert bar (`MarkGroupInsert`). `TrackDragHover` opens
+   spare rows or a new group zone after a 1s dwell, and edge scrolls for
+   touch.
+4. **Drop.**
 
    | Dropped on | Calls | Result |
    | --- | --- | --- |
-   | a tile | `DropAt(gi, ti)` | Tile or app inserted before it; a group moves in front of its group |
-   | a group header or the empty part of a group | `DropAt(gi, INT_MAX)` | Tile or app appended; a group moves in front |
-   | a new group zone | `DropInNewGroup(column)` | A new group at the end of that column; a group moves there |
+   | a group canvas or gap strip | `DropAt(gi, row, col)` | The tile lands at that cell, pushing tiles down |
+   | a group header | `DropAt(gi, -1, -1)` | The tile lands where a new pin goes; a group moves in front |
+   | a gap strip, with a group | `DropGroupAt(InsertBelow(gi))` | The group moves below |
+   | a new group zone | `DropInNewGroup(column)` | A new group at the column's end; a group moves there |
 
-   Both call `Commit`, which defers the render because the drag is still
-   active.
-5. **Finish.** When `StartDragAsync` completes, `FinishDrag` clears `g_drag`
-   and runs the deferred render. `OnFlipTick` also finishes any drag older
-   than 15s, in case XAML never reports one.
+   Each ends with `Commit`, deferred while the drag is active.
+5. **Finish.** `FinishDrag` clears `g_drag` and the preview, closes the
+   zones, and runs the deferred render. `OnFlipTick` finishes any drag
+   older than 15s, in case XAML never reports one.
 
 
 
 ## Live tiles
 
-### Worker side: collecting
+### Worker side
 
-`PollLiveData` builds a new `LiveSnapshot` every 10s:
+`PollLiveData` builds a `LiveSnapshot` on each worker pass that has
+something due:
 
-- **`apps`**, by app id, from `ReadNotifications`. It opens `wpndatabase.db`
-  read-only through the system `winsqlite3.dll`, selects unexpired `tile`,
-  `badge` and `toast` rows newest first, and parses each payload:
-  - `tile`: `ParseTilePayload` turns each `<binding>` into a `LiveBinding` for
-    its tile size (`TemplateSize` maps adaptive and legacy template names),
-    keeping up to 5 per size. Text, inline images, groups and subgroups
-    become `LiveNode`s; background and peek images are kept separately.
-  - `badge`: the newest value only.
-  - `toast`: `ParseToastPayload` keeps the first two texts and an image, up
-    to 3 per app id.
-- **`feeds`**, by URL, for each URL in `g_feedUrls`. `FetchFeed` downloads
-  with WinHTTP and parses RSS or Atom with `Windows.Data.Xml.Dom`, keeping 5
-  items. A feed is refetched after 15 minutes; otherwise the previous copy is
-  reused.
+- **`apps`**, every `notificationPollSeconds`, from `ReadNotifications`.
+  It reads unexpired `tile`, `badge` and `toast` rows from
+  `wpndatabase.db` through Windows' `winsqlite3.dll`, newest first.
+  `ParseTilePayload` keeps `kTileQueueMax` `LiveBinding`s per tile size
+  (`TemplateSize`), `ParseToastPayload` keeps `kToastsRead` toasts per app
+  id, and `ResolveAppImages` resolves their images.
+- **`webOrigins`** (`WebAppOrigin`) and **`steam`** (`ReadSteamTiles`),
+  with the notifications.
+- **`feeds`**, for each key in `g_feedUrls` older than
+  `feedRefreshMinutes` (`FeedDue`): `FetchFeed`, or `FetchCalendar` for an
+  `ics:` key. A failed refresh keeps the last items or events.
 
-The snapshot is published only when its signature (badge values, queue
-lengths, toast arrival times, feed sizes and first headlines) differs from the
-last one, so an unchanged poll does not redraw anything.
+A snapshot is published only when its signature changes
+(`LiveFingerprint`). `ApplyPendingLive` compares fingerprints without
+badges, and calls only `UpdateBadges` when nothing else changed. It also
+applies `g_pendingMedia`, compared by `MediaFingerprint`.
 
-### UI side: faces and flipping
+### Feeds and calendars
 
-`BuildTile` makes the static face (icon and label) and passes it to
-`AttachLiveFaces`, which asks `BuildLiveFaces` for the live faces. The first
-source that has content wins:
+`RenderTiles` collects every feed key: an RSS tile's own feed, feeds and
+calendars added to a tile, and a Steam tile's news (`SteamNewsUrl`).
 
-1. **RSS tile:** one feed face per item, each with its link.
-2. **Tile notifications for this tile's size:** one face per binding, each
-   preceded by a face of its peek image when it has one.
-3. **A toast** (not on Small tiles): the static face, then a face with the
-   newest toast. `LatestToast` also searches other ids in the same package,
-   since some apps post toasts under per-feature ids.
-4. **Nothing:** the tile keeps its static face.
+- **RSS and Atom.** `FetchFeed` gets the feed with `HttpGet` (WinHTTP),
+  parses it with `Windows.Data.Xml.Dom`, and keeps 5 `FeedItem`s with
+  title, link, image, date (`FeedDate`) and description.
+  `FeedDescription` takes the description or content as plain text
+  (`HtmlToText`: `StripTags`, `DecodeEntities`, whitespace collapsed), cut
+  to `kDescriptionMax`. A `FeedLook` says how a feed's faces look;
+  `WriteFeedLook` saves only what differs from the default.
+- **ICS calendars.** The key is `ics:` and an https URL (`CalendarUrl`),
+  and only its host is logged (`CalendarHost`). `FetchCalendar` calls
+  `IcsEvents` for the occurrences from a day ago to 8 days ahead:
+  `IcsLines` unfolds the text, `IcsParseRule` and `IcsRecur` expand
+  `RRULE`s, `EXDATE`, `RDATE` and `RECURRENCE-ID` adjust them, and
+  `IcsZones` turns wall times into Unix seconds by the calendar's
+  VTIMEZONE blocks, else ICU's zone of that name (`Icu`, Windows'
+  `icu.dll`), else local time. `UpcomingEvents` and `CalTimeText` serve
+  the face. `CalendarKey` stores what the face would show in
+  `Feed::shown`, so it redraws when an event ends or the day turns.
 
-A tile with live tile turned off skips this and shows no badge.
+### Steam tiles
 
-The faces are stacked in a clipped host, and a `FlipState` is registered in
-`g_flips`. `OnFlipTick` runs every second and flips each tile whose time has
-come: `Flip` slides the current face up and out and the next one up into
-place over 700ms, and the tile's next flip is set 6 to 10s later. Tapping a
-feed tile opens the link of the face currently showing.
+- **Games.** `AddSteamGames` reads Steam's libraries with a KeyValues
+  parser (`ParseVdf`) and adds each game but tools as an `AppEntry` with
+  `steam` set.
+- **Art.** `ReadSteamTiles` finds each `kSteamArt` kind in Steam's library
+  cache (`ListSteamCache`), else downloads it from Steam's CDN into
+  `%LOCALAPPDATA%\MetrologyStartMenu\steam\<appid>` (`DownloadSteamArt`).
+  `PruneSteamArt` drops unpinned games' art.
+- **Play stats** come from the account's `localconfig.vdf`. **News** is a
+  feed, cut by age (`SteamNewsMaxAge`).
 
-`MakeBadge` shows a count, capped at 99+, or a glyph for a named badge value.
+`SteamArtFace` builds the static face over the icon face, which shows
+until the art loads.
+
+### Now playing
+
+`WatchMedia` polls the media sessions every second (`PollMedia`).
+`MatchSession` maps each to an app tile by id, package family or exe
+(`TileExe`), and `ReadArt` caches album art in
+`%LOCALAPPDATA%\MetrologyStartMenu\art`.
+
+### Galleries and notes
+
+`PublishFileSources` lists the gallery and notes sources on the layout as
+`FileSource`s and wakes the files thread. `RunFilesThread` reads a source
+when it is new, when its folder changes and the changes pause
+(`kFilesQuietMs`), and when Start opens (`RequestFilesRead`), watching each
+folder with `FindFirstChangeNotificationW`, its subtree for Include
+subfolders.
+
+- `ReadGallery` lists the folder (`ListFolder`), skips an unchanged
+  listing (`SignListing`), orders it, and reads the first `kGalleryMax`
+  pictures as shell thumbnails (`ReadPicture`) at a `kGalleryPx` side that
+  covers the tile (`GalleryPx`), reusing those already read.
+- `ReadNotes` reads a Markdown file, or a folder's `kNotesMax` newest, and
+  `ParseNote` keeps the lines and spans a note face draws.
+
+The thread runs `ApplyPendingFiles` on the UI thread at once.
+`FindGallery` looks a gallery up by `GalleryKey`, falling back to a read at
+another size until the new one arrives.
+
+### Website tiles
+
+`RenderTiles` calls `RequestWebsites`, which starts `ReadWebsite` on
+`RunInBackground` for each website tile not read yet:
+
+1. Get the page and read its head (`ReadSiteHead`): its names, title,
+   first feed, icon links and manifest.
+2. Try icons until one saves, at most `kSiteIconTries`: apple-touch-icons,
+   the manifest's (`ReadManifestIcons`), `rel="icon"` links, then
+   `/favicon.ico`. `SaveSiteIcon` checks that it decodes, turns an ICO
+   into a PNG (`IcoToPng`), and caches it in
+   `%LOCALAPPDATA%\MetrologyStartMenu\sites` under a hash of its bytes.
+3. Back on the UI thread, `ApplyWebsites` writes `siteName` and `siteIcon`
+   into every tile of that URL, adds the page's feed, and commits, waiting
+   while a dialog is open, since Cancel would undo it.
+
+A page with no answer is tried again after `kSiteRetryMs`, and a new Link
+in Customize tile clears `siteName`, so the page is read again.
+
+### UI side: faces
+
+`BuildTile` makes a `TileChrome` and the icon face (`TileIcon`,
+`AddBranding`), or `SteamArtFace`, and hands that static face to
+`AttachLiveFaces`. `BuildLiveFaces` builds the live faces of the sources
+`TileSources` turns on, in this order:
+
+1. Now playing (`NowPlayingFace`).
+2. Tile notifications for this size, each after its peek image.
+3. Toasts (`RecentToasts`, which also looks under the package's other ids
+   and a web app's origin), or on Large one face listing 3.
+4. Recent files (`RecentFileFace`).
+5. The tile's own feed: Steam news, a gallery tile's pictures
+   (`GalleryFace`), or an RSS tile's headlines.
+6. Added feeds, by their `FeedLook`; an untitled item shows its
+   description from the top (`DescriptionBody`).
+7. One face for all the tile's calendars (`CalendarFace`).
+8. Added galleries, then notes (`NoteFace`).
+9. Play stats (`SteamStatsFace`).
+10. The static face, after content that is not the tile's own, or as
+    Show icon between content (`Tile::iconFace`) says.
+
+No faces leaves the tile static. A tap opens the link at the current
+face's index in `FlipState::links`. `SetBadge` puts the badge in the
+corner, clear of the branding rows, and `UpdateBadges` updates every
+tile's in place.
+
+### UI side: flipping
+
+`AttachLiveFaces` stacks the faces in a clipped host and registers a
+`FlipState` in `g_flips`. `OnFlipTick` runs every second and flips each
+tile whose time has come, next after `FlipDelay`. The Live tile animation
+setting is read when tiles render (`g_animationRendered`), since each
+animation builds the faces differently:
+
+- **Slide.** `Flip` runs a Storyboard moving the old face's
+  `TranslateTransform` up and out and the new one into place, in 700ms.
+- **3D flip.** Each face is wrapped in a card with the tile's fill and, in
+  Fluent, its stroke (`ElevationStroke`); the tile keeps a clear fill for
+  hit-testing. The cards sit in a stage whose composition visual carries
+  the perspective. `TurnFaces` rotates the old face's visual to 90 degrees
+  and the new one's from -90, 350ms each, in a scoped batch whose
+  completion hides the old face, and fades a Fluent tile's shadow as the
+  card goes edge-on. `StopTurn` lays every face flat.
+
+`SettleFlips` stops every flip and shows each current face at rest when
+Start opens. `DetachTileCallbacks` stops flips and revokes their handlers
+before each render.
+
+
+
+## Dialogs and settings pages
+
+`BuildDialogHost` builds the dialog layer, which dims Start, takes
+pointers, and cancels on a tap outside the card or on Escape. Dialogs live
+in the mod's tree because popups are clipped at Start's frame (see
+CLAUDE.md, "Popups").
+
+- **`DialogSpec`** describes a dialog and holds no XAML, since a file
+  picker's thread may release it. `ShowDialog` sets `g_dialogSpec`, and
+  `DrawDialog` builds the card. The card's parts are globals, so handlers
+  do not keep it alive in a cycle.
+- **Text dialogs.** `BuildDialogCard` draws a text box, any Browse buttons
+  or pick list, and an error line. `SubmitDialog` hands the text to
+  `DialogSpec::submit`, which returns an error or "" to close. Used by
+  `ShowFeedDialog`, `ShowWebsiteDialog`, `ShowPathDialog` and
+  `ShowSteamPicker`. `BrowseForPath` opens Windows' picker without blocking
+  the UI thread.
+- **Settings pages.** A `SettingsPage` holds `fill`, which builds its rows,
+  an optional `preview`, and `ok` and `cancel`. `BuildSettingsCard` lays
+  out the scrolling rows with the preview beside them, or above them below
+  `kSideBySideWidth`.
+
+The settings controls:
+
+- `SettingsRow` and `RowCard` make a row, the control right or below
+  (`kRowBelow`), a child row indented (`kRowChild`). `SettingsGroup` makes
+  an expander, open by key in `SettingsPage::open`.
+- `SettingsSwitch`, `SettingsCheck`, `SettingsSlider`, `SettingsNumberBox`,
+  `SettingsDropdown` and `SettingsTextBox`. A dropdown's list is drawn by
+  `ShowDropList` into the dialog layer, not as a ComboBox popup.
+- A text box commits on Enter, on losing focus, on a Browse pick, before
+  OK, and with `live` when typing pauses (`FlushSettings`). Its commit
+  returns an error to show.
+- A row's description can be a status function, which
+  `RefreshSettingsPage` words again on every `RenderTiles`.
+  `RefillSettings` rebuilds the rows when an edit adds or removes some.
+
+Every control edits `g_layout` directly, so changes show at once. OK keeps
+them (`SubmitSettings`); Cancel runs the page's `cancel`.
+
+- **Customize Start** (`ShowCustomizeStart`): a choice calls
+  `PreviewAppearance`, which sets its value and runs `ApplyAppearance`; a
+  picture goes through `ChooseBackgroundPicture`. Cancel restores each
+  value whose setting has not changed meanwhile.
+- **Customize tile** (`ShowCustomizeTile`) keeps a `TileEdit`, with a copy
+  of the tile's group from before. `FillTileRows` builds the rows for that
+  tile: Website (Link) on a website tile, Appearance, the sources it
+  offers, a group per added source, and Add source. Each edit goes through
+  `PreviewTileEdit`, which finds the tile again (`FindEditedTile`), applies
+  the edit and redraws. The preview is `BuildTilePreview`, `BuildTile` with
+  `preview` set. Statuses come from `SourceStatus`, `FeedStatus`,
+  `GalleryStatus`, `NotesStatus` and `SteamStatus`. OK drops blank and
+  repeated sources (`DropBlankSources` and kin) and commits; Cancel runs
+  `RestoreEditedTile`.
 
 
 
 ## Theme and motion
 
-- **Theme.** `IsDarkMode` reads the app background colour from `UISettings`.
-  `ApplyTheme` sets `g_root`'s requested theme and the tint colour.
-- **Tiles** always request the dark theme and use the `AccentDark1` colour at
-  90% opacity, so their text stays white in both themes.
-- **Hover highlight** (`AddHover`) swaps a panel's background for a translucent
-  overlay while the pointer is over it.
-- **Tilt** (`AddTilt`) sets the tile's composition visual `TransformMatrix`
-  from where it was pressed, and resets it on release.
-- **Entrance animation** (`PlayEntrance`) raises and fades in each group
-  column, 40ms apart. The `Activated` handler set up in `Inject` plays it only
-  after Start has been out of focus for more than 1s.
+- **Theme.** `IsDarkMode` reads the theme choice, or in Automatic the app
+  mode from `UISettings`. `ApplyTheme` sets the requested theme, the
+  backdrop and tint, the frame corners (`RoundFrame`) and Reveal's colours
+  (`RestyleReveal`), and redraws an open dialog.
+- **Backdrop.** `BuildBackdrop` hosts a composition sprite under a tint
+  layer, and `SwitchBackdrop` gives it the Background choice's brush:
+  acrylic (`BackdropEffectBrush`, blurred and saturated), Mica (the
+  blurred wallpaper brush, else acrylic), flat (none, also while
+  Transparency effects is off), or the picture (`PictureBrush`). The
+  picture file is read off the UI thread (`ReadPictureStream`) and decoded
+  no larger than the monitor needs (`PictureCap`); one that fails
+  (`FailPicture`) shows acrylic.
+- **Tile style.** `TileFill` is `MetroFill`, the darker accent, in Metro,
+  where tiles request the dark theme for white text, and the theme's
+  surface colour in Fluent. Fluent tiles get rounded corners and elevation
+  (`AddElevation`): a nine-grid shadow (`ShadowBitmap`) and a 1px stroke.
+- **Glass icons.** While `GlassIcons` is on, icons are drawn white with
+  their brightness as opacity (`GlazePixels`), glazed off the UI thread:
+  app icons by `MakeGlassIcons`, custom icons by `DecodeGlassUris`.
+  `ForgetGlass` drops them when icons change.
+- **Reveal.** Each region (`g_tileReveal`, `g_railReveal`, `g_listReveal`,
+  `g_jumpReveal`) holds composition lights per item, which `AimReveal`
+  moves with the pointer and `DimReveal` darkens when Start hides or a
+  drag starts.
+- **Tilt** (`AddTilt`) and the touch lift (`LiftElement`) set the tile's
+  composition `TransformMatrix`.
+
+
+
+## Placement and size
+
+- **Placement.** `ChoosePlacement` picks where Start sits in its window
+  from the Start position settings, full screen mode, a resize, and the
+  Start button (`StartButtonRect`). `ApplyPlacement` writes it into
+  FrameRoot's properties with `OverrideProperty`, which saves Windows'
+  value and writes the mod's back when Windows changes it.
+- **Resize grips.** `BuildGrips` adds eight strips; `UpdateGrips` shows
+  those on free edges. `ResizeTo` takes the height freely and the width in
+  whole group columns.
+- **Full screen mode.** The grid zooms (`GridFromSettings`), Start covers
+  the work area (`FullScreenSize`), and the All apps list becomes a view
+  in place of the tiles (`ShowFullView`).
+- **Mobile device panel.** `PlaceCompanion` stands Windows' panel beside
+  Start, and `CompanionRoom` tells `FitColumns` its width.
+- **Windows search.** `g_root`'s `LayoutUpdated` runs `PublishStartRect`,
+  which writes Start's rect into properties of its CoreWindow. In
+  SearchHost, `AttachSearch` subclasses Search's window, and `FitSearch`
+  moves it to `SearchTarget`.
 
 
 
@@ -361,32 +648,31 @@ feed tile opens the link of the face currently showing.
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
-| `kCell` | 52px | One cell; a Small tile is 48px plus 2px margin each side |
-| `kGroupCells` | 6 | Cells across a group |
+| `TileGrid` | 48px tiles, 4px gaps, 6 cells | Grid sizes, all Windhawk settings |
 | `kSpanCols`, `kSpanRows` | 1x1, 2x2, 4x2, 4x4 | Small, Medium, Wide, Large |
-| `kRailWidth` | 48px | Left rail |
-| `kListWidth` | 280px | All apps list |
-| `kStartHeight` | 680px | Height of Start |
-| `kIconPx` | 48px | Icon size requested from the shell |
-| `kTileQueueMax` | 5 | Tile notifications kept per size |
-| `kToastsMax` | 3 | Toasts kept per app id |
-| `kFeedRefreshMs` | 15 minutes | Feed refetch interval |
+| `kRailWidth`, `kListWidth` | 48px, 280px | Left rail, All apps list |
+| `kStartHeight`, `kMinStartHeight` | 680px, 400px | Default and least height |
+| `kMaxColumns`, `kIconPx` | 6, 96px | Most group columns, icon size enumerated |
+| `kTileQueueMax`, `kToastsRead` | 5, 20 | Tile notifications per size, toasts per app |
+| `kGalleryMax`, `kNotesMax` | 30, 5 | Pictures a gallery cycles, notes per folder |
 
-Timings that are not named constants: injection check 2s and live poll 10s
-(`Wh_ModInit`), flip timer 1s and flips every 6 to 10s (`OnFlipTick`), drag
-threshold 12px (`EnableDrag`), drag timeout 15s (`OnFlipTick`).
+Timings that are settings: notification poll (10s), feed refresh (15
+minutes), flips (6s plus up to 4s, `FlipDelay`). Timings in code: worker
+pass 2s (`RunWorker`), flip timer 1s and drag timeout 15s (`OnFlipTick`),
+flip 700ms (`Flip`, `TurnFaces`), media poll 1s (`WatchMedia`).
 
 
 
 ## Build and deploy
 
 `scripts/deploy.ps1` compiles the file with Windhawk's own clang and flags,
-stages the DLL in `C:\ProgramData\MetrologyStartMenu\staging`, and starts the
-`MetrologyStartMenu-Deploy` scheduled task. The task runs an admin-only copy
-of `scripts/install.ps1`, which copies the DLL into Windhawk's mods folder,
-registers it under `HKLM\SOFTWARE\Windhawk\Engine\Mods`, and restarts
-Windhawk. `scripts/setup-dev-deploy.ps1` creates the task once. `CLAUDE.md`
-has the commands and how to verify a deploy.
+stages the DLL in `C:\ProgramData\MetrologyStartMenu\staging`, and starts
+the `MetrologyStartMenu-Deploy` scheduled task. The task runs an admin-only
+copy of `scripts/install.ps1`, which copies the DLL into Windhawk's mods
+folder, registers it under `HKLM\SOFTWARE\Windhawk\Engine\Mods` with both
+processes in `Include`, and restarts Windhawk.
+`scripts/setup-dev-deploy.ps1` creates the task once. CLAUDE.md has the
+commands and how to verify a deploy.
 
 
 
@@ -394,19 +680,21 @@ has the commands and how to verify a deploy.
 
 | To change | Start at |
 | --- | --- |
-| What a tile looks like | `BuildTile` |
-| What a group or its header looks like | `BuildGroup` |
-| A tile's right-click menu | `BuildTile` |
-| The tile area menu | `BuildTileArea` |
+| A tile, or the tile menu | `BuildTile`, `TileIcon`, `AddAppItems` |
+| A group, or the tile area menu | `BuildGroup`, `BuildTileArea` |
 | An app row or the app menu | `BuildAppRow` |
-| Rail buttons, account or power menu | `BuildRail` |
-| What a drop does | `DropAt`, `DropInNewGroup` |
-| Which live faces a tile gets, and their order | `BuildLiveFaces` |
-| How adaptive tile content renders | `RenderLiveNodes`, `StyleText` |
-| Which notifications are read | `ReadNotifications` |
-| Feed parsing | `FetchFeed` |
+| Rail buttons and menus | `BuildRail` |
+| Where tiles may sit | `ArrangeTiles` |
+| What a drop does | `DropAt`, `DropInNewGroup`, `DropGroupAt` |
+| Which live faces a tile gets, and their order | `BuildLiveFaces`, `TileSources` |
+| The flip animations | `Flip`, `TurnFaces`, `AttachLiveFaces` |
+| Notification, feed or calendar reading | `ReadNotifications`, `FetchFeed`, `IcsEvents` |
+| Steam games and art | `AddSteamGames`, `ReadSteamTiles` |
+| Galleries and notes | `ReadGallery`, `ReadNotes` |
+| What a website tile reads | `ReadWebsite` |
+| Customize Start or Customize tile rows | `ShowCustomizeStart`, `FillTileRows` |
 | Fields saved in `layout.json` | `Tile`/`Group`/`Layout`, `SaveLayout`, `LoadLayout` |
-| The first layout | `SeedLayout` |
-| Colours and backdrop | `ApplyTheme`, `BuildBackdrop` |
+| A setting that also has a menu | `kChoices`, `ReconcileAppearance` |
+| Colours, backdrop and frame | `ApplyTheme`, `SwitchBackdrop`, `RoundFrame` |
+| Where Start sits | `ChoosePlacement`, `ApplyPlacement` |
 | Where the mod attaches to Start | `FindFrameRoot`, `Inject` |
-| Poll and injection intervals | the worker loop in `Wh_ModInit` |
