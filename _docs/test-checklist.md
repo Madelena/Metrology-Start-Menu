@@ -93,6 +93,21 @@ below damages the layout, close Start, copy the backup over
 - [ ] Customize Start shows Appearance (Theme, Tile style, Background,
       Icon style, Live tile animation), Layout (Group columns, Tiles per
       group) and More settings (the two Windows settings rows) headings.
+- [ ] Customize Start, Background: pick Wallpaper. Start shows the desktop
+      wallpaper sharp, under the tint, lined up with the desktop around it
+      with no seam at its edges. Resize Start and move it with the Start
+      position settings: it stays lined up. Try Fill, Fit, Stretch, Tile,
+      Center and Span (Settings > Personalization > Background), a solid
+      color, and a second monitor with another wallpaper; change the
+      wallpaper and reopen Start: the new one shows, replacing the old one
+      with no flash of flat color. Open Start on the second monitor: its
+      own wallpaper shows within a moment, without moving or resizing
+      Start. Pick Wallpaper with Transparency effects off: until it shows,
+      Start is flat color, not untinted acrylic.
+- [ ] Customize Start, Background, Shade: with Picture or Wallpaper, turn
+      it off: the background shows untinted, in light and dark. Turn it on:
+      the tint is back. Turn it off and press Cancel: the tint is back. With
+      Acrylic, Mica or Flat color the switch is greyed out.
 - [ ] Open Customize Start again, move the Group columns slider, press OK.
       The column count stays after Start is closed and opened.
 - [ ] Customize Start, Live tile animation: pick the other one; live tiles

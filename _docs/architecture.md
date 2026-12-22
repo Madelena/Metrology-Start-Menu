@@ -256,7 +256,7 @@ that made the change finishes before its element is destroyed.
 
 ```cpp
 Layout { columns; allApps; height; theme, tileStyle, background,
-         fullScreen, iconStyle; picture; unset; groups; }
+         fullScreen, iconStyle; picture; shade; unset; groups; }
 Group  { name; column; tiles; missing; key; }
 Tile   { id; size; live; row; col; label; image; siteName; siteIcon;
          sources; feeds; notes; galleries; feedLook; ... }
@@ -644,10 +644,29 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   layer, and `SwitchBackdrop` gives it the Background choice's brush:
   acrylic (`BackdropEffectBrush`, blurred and saturated), Mica (the
   blurred wallpaper brush, else acrylic), flat (none, also while
-  Transparency effects is off), or the picture (`PictureBrush`). The
-  picture file is read off the UI thread (`ReadPictureStream`) and decoded
-  no larger than the monitor needs (`PictureCap`); one that fails
-  (`FailPicture`) shows acrylic.
+  Transparency effects is off), the picture (`PictureBrush`) or the
+  wallpaper (`ShowWallpaper`). The picture file is read off the UI thread
+  (`ReadPictureStream`) and decoded no larger than the monitor needs
+  (`PictureCap`); one that fails (`FailPicture`) shows acrylic.
+- **Wallpaper.** `RequestWallpaper` asks `IDesktopWallpaper`, off the UI
+  thread and on an STA (`ReadWallpaper`), for the wallpaper of Start's
+  monitor, its position and the background color, and `PaintWallpaper`
+  paints the whole monitor as Windows shows it into a BMP canvas, placed
+  by `CropWallpaper`, the pure crop math the tests pin. `TakeWallpaper`
+  loads it, and once it has loaded `AdoptWallpaper` puts it in
+  `g_wallpaperVisual`, a child sprite of the backdrop sprite over the
+  desktop's color, so the old wallpaper stays up until then.
+  `AlignWallpaper`, from every `PublishStartRect`, offsets it by the
+  monitor's place relative to Start, clips it to Start, and reads again
+  when Start is on another monitor than the one last asked for. A key of
+  the file's path, time, size, position, color and monitor
+  (`g_wallpaperKey`) skips painting when an opening finds nothing changed.
+  Until a first read succeeds, and after one fails (`FailWallpaper`),
+  `SwitchBackdrop` shows acrylic, under acrylic's tint.
+- **Shade.** `PictureTint` gives the tint's opacity over a picture or the
+  wallpaper, 0 while `Layout::shade` is off, saved as `backgroundShade`
+  only when off; `ApplyTheme` uses it for the composition tint and for
+  `ShowFallbackPicture`'s.
 - **Tile style.** `TileFill` is `MetroFill`, the darker accent, in Metro,
   where tiles request the dark theme for white text, and the theme's
   surface colour in Fluent. Fluent tiles get rounded corners and elevation

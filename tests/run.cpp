@@ -119,6 +119,7 @@ static bool g_settingsMoved = [] {
 #include "unit_ui.cpp"
 #include "unit_memory.cpp"
 #include "unit_helpers.cpp"
+#include "unit_wallpaper.cpp"
 
 
 
