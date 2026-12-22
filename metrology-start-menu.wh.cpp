@@ -858,6 +858,7 @@ void WriteAllAppsSetting(bool show);
 void UpdateBadges();
 HWND FindStartWindow();
 void RunFromWindowThread(HWND hwnd, void (*proc)());
+void FinishUnload();
 std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
 bool SyncGrid();
@@ -14430,8 +14431,14 @@ ULONGLONG FlipDelay() {
 
 
 // FLIP TICKER
-// Ticks once a second and flips every live tile whose turn has come.
+// Ticks once a second and flips every live tile whose turn has come, or
+// finishes an unload that Wh_ModUninit could not (FinishUnload).
 void OnFlipTick() {
+    // Still ticking after an unload only when its Remove never reached here.
+    if (g_unloading) {
+        FinishUnload();
+        return;
+    }
     ULONGLONG now = GetTickCount64();
     // A mouse held still raises no drag events, and may be off the tile area,
     // which alone reports them (TrackDragHover), so its held button counts.
@@ -23038,6 +23045,37 @@ void Remove() {
 }
 
 
+// UNLOAD FINISHER
+// Finishes an unload whose Remove never ran (Wh_ModUninit), from OnFlipTick,
+// leaving Start's children and properties to a newer copy that has injected.
+void FinishUnload() {
+    bool newer = false;
+    try {
+        if (g_frameRoot) {
+            for (auto const& child : g_frameRoot.Children()) {
+                auto fe = child.try_as<FrameworkElement>();
+                if (fe && fe != g_root && fe.Name() == kRootName) newer = true;
+            }
+        }
+    } catch (...) {
+    }
+    Log(L"[uninit] removing from the flip timer, %s",
+        newer ? L"a newer copy injected" : L"no newer copy");
+    // The newer copy hid and placed Start's children over this copy's work.
+    if (newer) {
+        g_hidden.clear();
+        for (auto& o : g_overrides) {
+            try {
+                o.el.UnregisterPropertyChangedCallback(o.prop, o.token);
+            } catch (...) {
+            }
+        }
+        g_overrides.clear();
+    }
+    Remove();
+}
+
+
 // INJECTION DROPPER
 // Drops everything Inject built or subscribed to, wherever its root is by
 // now, and restores Start's own children and the properties placement
@@ -23307,6 +23345,8 @@ void RunFromWindowThread(HWND hwnd, void (*proc)()) {
         // The proc stays here in g_runProc: lParam is sent as 0 and ignored.
         SendMessageW(hwnd, msg, (WPARAM)g_runCookie.load(), 0);
         UnhookWindowsHookEx(hook);
+    } else {
+        Log(L"[hook] hooking thread %u failed: %u", tid, GetLastError());
     }
     // Cleared whether or not it ran, so no later message can run a stale proc.
     g_runProc = nullptr;
