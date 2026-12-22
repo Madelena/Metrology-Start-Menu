@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.17.7
+// @version         0.17.8
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -11666,6 +11666,33 @@ void ShowPowerMenu(xc::Button const& button, xc::MenuFlyout const& fallback) {
 }
 
 
+// RAIL INSETTER
+// Insets every button in g_rail for the current tile style (InsetRailButton),
+// and in Fluent pads the rail so its end buttons sit 4px in from its top and
+// bottom; ApplyTheme calls it beside RoundFrame, as the rail is not rebuilt.
+void InsetRail() {
+    // Walks the rail's panels, nested ones such as g_railViews included.
+    auto walk = [](xc::Panel const& panel, auto&& self) -> void {
+        for (auto const& child : panel.Children()) {
+            if (auto b = child.try_as<xc::Button>()) {
+                InsetRailButton(b);
+            } else if (auto inner = child.try_as<xc::Panel>()) {
+                self(inner, self);
+            }
+        }
+    };
+    if (auto frame = g_rail.try_as<xc::Grid>()) {
+        walk(frame, walk);
+        if (g_layout.tileStyle.value == kFluent) {
+            frame.Padding(ThicknessHelper::FromLengths(0, kRailInsetY, 0,
+                                                       kRailInsetY));
+        } else {
+            frame.ClearValue(xc::Grid::PaddingProperty());
+        }
+    }
+}
+
+
 // THE RAIL BUILDER
 // Builds the rail and keeps it in g_rail: the hamburger button on top, or in
 // full screen mode the Pinned tiles and All apps buttons, and docked to the
@@ -11734,27 +11761,8 @@ UIElement BuildRail() {
     });
     add(powerButton);
     g_rail = frame;
+    InsetRail();
     return frame;
-}
-
-
-// RAIL INSETTER
-// Insets every button in g_rail for the current tile style (InsetRailButton);
-// ApplyTheme calls it beside RoundFrame, as the rail is not rebuilt for one.
-void InsetRail() {
-    // Walks the rail's panels, nested ones such as g_railViews included.
-    auto walk = [](xc::Panel const& panel, auto&& self) -> void {
-        for (auto const& child : panel.Children()) {
-            if (auto b = child.try_as<xc::Button>()) {
-                InsetRailButton(b);
-            } else if (auto inner = child.try_as<xc::Panel>()) {
-                self(inner, self);
-            }
-        }
-    };
-    if (auto frame = g_rail.try_as<xc::Panel>()) {
-        walk(frame, walk);
-    }
 }
 
 
