@@ -142,3 +142,29 @@ TEST(ShadeBlurSigma_ScalesWithTheFace) {
     CHECK_EQ(ShadeBlurSigma(2, 2), 0.5f);
     CHECK_EQ(ShadeBlurSigma(1e6, 1e6), 250.0f);
 }
+
+
+// COLOR LAYERER TEST
+// Checks that LayerColors draws as the two colors stacked, as Tile backplate
+// folds itself into the Fluent fill (TileFill).
+TEST(LayerColors_DrawsAsTheTwoStacked) {
+    auto argb = [](wui::Color c) {
+        return (uint32_t)c.A << 24 | (uint32_t)c.R << 16 | (uint32_t)c.G << 8 |
+               c.B;
+    };
+    auto color = wui::ColorHelper::FromArgb;
+    auto red = color(0x80, 0xFF, 0, 0);
+    auto blue = color(0xFF, 0, 0, 0xFF);
+    auto clear = color(0, 0, 0, 0);
+    // Half red over opaque blue: opaque, half of each.
+    CHECK_EQ(argb(LayerColors(red, blue)), 0xFF80007Fu);
+    // Opaque on top hides the bottom; clear on top shows it as it is.
+    CHECK_EQ(argb(LayerColors(blue, red)), argb(blue));
+    CHECK_EQ(argb(LayerColors(clear, red)), argb(red));
+    CHECK_EQ(argb(LayerColors(clear, clear)), 0u);
+    // The Fluent fills over each theme's backplate.
+    CHECK_EQ(argb(LayerColors(color(0x1F, 0xFF, 0xFF, 0xFF), BackplateColor(true))),
+             0xBC444444u);
+    CHECK_EQ(argb(LayerColors(color(0xB3, 0xFF, 0xFF, 0xFF), BackplateColor(false))),
+             0xE8F9F9F9u);
+}

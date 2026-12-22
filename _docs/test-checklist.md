@@ -95,9 +95,9 @@ below damages the layout, close Start, copy the backup over
       Metro it fills the rail's width.
       Press Cancel: everything goes back.
 - [ ] Customize Start shows Appearance (Theme, Tile style, Tile blur,
-      Background, Icon style, Live tile animation), Layout (Group columns,
-      Tiles per group) and More settings (the two Windows settings rows)
-      headings.
+      Tile backplate, Background, Icon style, Live tile animation), Layout
+      (Group columns, Tiles per group) and More settings (the two Windows
+      settings rows) headings.
 - [ ] Customize Start, Background: pick Wallpaper. Start shows the desktop
       wallpaper sharp, under the tint, lined up with the desktop around it
       with no seam at its edges. Resize Start and move it with the Start
@@ -128,6 +128,16 @@ below damages the layout, close Start, copy the backup over
       Picture: they blur again. Repeat the opening and flip checks with a
       full layout in both Slide and 3D flip: no black or fill-only tiles,
       and no slower to the eye than with Tile blur off.
+- [ ] Customize Start, Tile backplate: dimmed and untouchable in Metro.
+      In Fluent, with Background Picture or Wallpaper, turn it on: every
+      tile darkens behind its icon in the dark theme and lightens in the
+      light theme, at once, and the picture shows through less. Turn Tile
+      blur on too: the blur shows under the backplate. Live faces with a
+      picture, such as feed and gallery faces, look as before; faces
+      without one show the backplate. Press, drag and 3D flip a tile: the
+      backplate moves and turns with it. Press Cancel: the tiles are as
+      before. Turn it on and press OK: it stays after Start is closed and
+      opened. Switch to Metro: tiles look as before.
 - [ ] Customize Start, Live tile animation: pick the other one; live tiles
       flip the new way at once. Press Cancel: they flip the old way again.
 - [ ] Customize Start, Tiles per group: pick 4 Medium tiles; the groups

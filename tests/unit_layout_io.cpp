@@ -117,6 +117,7 @@ TEST(LayoutFromJson_WrongTypesThrow) {
              "{\"allApps\":1}",
              "{\"theme\":3}",
              "{\"tileBlur\":1}",
+             "{\"tileBackplate\":1}",
              "{\"groups\":{}}",
              "{\"groups\":[7]}",
              "{\"groups\":[{\"name\":5}]}",
@@ -585,6 +586,26 @@ TEST(LayoutJson_TileBlurKey) {
     CHECK(explicitOff && !explicitOff->tileBlur);
 }
 
+
+
+// TILE BACKPLATE KEY TEST
+// Checks that Tile backplate reads off when absent and round-trips when on,
+// and that LayoutToJson writes it only when on.
+TEST(LayoutJson_TileBackplateKey) {
+    int cells = 0;
+    std::optional<Layout> off = LayoutFromJson(OneGroupJson(""), cells);
+    CHECK(off && !off->tileBackplate);
+    if (off) {
+        CHECK(LayoutToJson(*off, cells).find("tileBackplate") ==
+              std::string::npos);
+        off->tileBackplate = true;
+        std::string out = LayoutToJson(*off, cells);
+        CHECK(out.find("\"tileBackplate\":true") != std::string::npos);
+        std::optional<Layout> on = LayoutFromJson(out, cells);
+        CHECK(on && on->tileBackplate && !on->tileBlur &&
+              LayoutToJson(*on, cells) == out);
+    }
+}
 
 // OLD SETTINGS MIGRATION TEST
 // Checks that LayoutFromJson marks each choice layout.json lacks, older

@@ -479,6 +479,8 @@ struct Layout {
     int tileAnimation = kAnimSlide;
     // Tile blur: Fluent tiles blur what lies behind them (AddTileBlur).
     bool tileBlur = false;
+    // Tile backplate: a theme-colored layer under Fluent tiles' fill (TileFill).
+    bool tileBackplate = false;
     // Tiles per group, in cells across a group: 6 or 8, two per Medium tile.
     int groupCells = 6;
     // The background picture, a full path or http(s) URL (PictureSource).
@@ -1658,6 +1660,10 @@ std::string LayoutToJson(Layout const& layout, int cells) {
     if (layout.tileBlur) {
         root.SetNamedValue(L"tileBlur", wj::JsonValue::CreateBooleanValue(true));
     }
+    if (layout.tileBackplate) {
+        root.SetNamedValue(L"tileBackplate",
+                           wj::JsonValue::CreateBooleanValue(true));
+    }
     // Written even when blank, so MigrateSettings never copies it again.
     root.SetNamedValue(L"backgroundPicture",
                        wj::JsonValue::CreateStringValue(layout.picture));
@@ -1903,6 +1909,7 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
         if (!root.HasKey(spec.key)) layout.unset |= 1 << i;
     }
     layout.tileBlur = root.GetNamedBoolean(L"tileBlur", false);
+    layout.tileBackplate = root.GetNamedBoolean(L"tileBackplate", false);
     layout.picture = root.GetNamedString(L"backgroundPicture", L"");
     layout.shade = root.GetNamedBoolean(L"backgroundShade", true);
     if (!root.HasKey(L"backgroundPicture") &&
@@ -2168,6 +2175,7 @@ void SeedLayout() {
     seeded.iconStyle = g_layout.iconStyle;
     seeded.tileAnimation = g_layout.tileAnimation;
     seeded.tileBlur = g_layout.tileBlur;
+    seeded.tileBackplate = g_layout.tileBackplate;
     seeded.groupCells = g_layout.groupCells;
     seeded.columns = g_layout.columns;
     g_layout = std::move(seeded);
@@ -10212,13 +10220,50 @@ wui::Color MetroFill() {
 }
 
 
+// COLOR LAYERER
+// Layers `top` over `bottom`, both straight-alpha, and returns the one color
+// that draws the same as the two stacked.
+wui::Color LayerColors(wui::Color top, wui::Color bottom) {
+    double ta = top.A / 255.0;
+    double ba = bottom.A / 255.0 * (1 - ta);
+    double a = ta + ba;
+    if (a <= 0) {
+        return wui::ColorHelper::FromArgb(0, 0, 0, 0);
+    }
+    // Each channel weighted by how much of it shows, then unpremultiplied.
+    auto mix = [&](uint8_t t, uint8_t b) {
+        return (uint8_t)std::lround((t * ta + b * ba) / a);
+    };
+    return wui::ColorHelper::FromArgb((uint8_t)std::lround(a * 255),
+                                      mix(top.R, bottom.R), mix(top.G, bottom.G),
+                                      mix(top.B, bottom.B));
+}
+
+
+// BACKPLATE COLOR READER
+// Reads Tile backplate's color: the Acrylic tint's dark or light gray
+// (ApplyTheme), at one fixed opacity.
+wui::Color BackplateColor(bool dark) {
+    return dark ? wui::ColorHelper::FromArgb(0xB3, 0x1F, 0x1F, 0x1F)
+                : wui::ColorHelper::FromArgb(0xB3, 0xE6, 0xE6, 0xE6);
+}
+
+
 // TILE FILL MAKER
 // Makes a tile's fill for the tile style and theme: the accent in Metro, the
-// theme's surface color in Fluent; hover lights it from above (AddReveal).
+// theme's surface color in Fluent, over Tile backplate when it is on; hover
+// lights it from above (AddReveal).
 xm::Brush TileFill() {
     if (g_layout.tileStyle == kFluent) {
         // Translucent, so the backdrop shows through as it does around tiles.
-        return g_dark ? Brush(0x1F, 0xFF, 0xFF, 0xFF) : Brush(0xB3, 0xFF, 0xFF, 0xFF);
+        auto fill = g_dark ? wui::ColorHelper::FromArgb(0x1F, 0xFF, 0xFF, 0xFF)
+                           : wui::ColorHelper::FromArgb(0xB3, 0xFF, 0xFF, 0xFF);
+        // Folded into the fill, which draws as the two layers would, so every
+        // card and AddTileBlur's Border carry it without a layer of its own.
+        if (g_layout.tileBackplate) {
+            fill = LayerColors(fill, BackplateColor(g_dark));
+        }
+        return xm::SolidColorBrush(fill);
     }
     return xm::SolidColorBrush(MetroFill());
 }
@@ -21182,7 +21227,8 @@ void PreviewGroupCells(int cells, int opening, TileCells const& tileCells) {
 // choices, and Cancel puts them back as they were on opening.
 void ShowCustomizeStart() {
     // Each choice's value on opening, then the columns, tiles per group,
-    // the tiles' cells for those, the picture, Shade and Tile blur.
+    // the tiles' cells for those, the picture, Shade, Tile blur and Tile
+    // backplate.
     std::vector<int> before;
     for (auto const& spec : kChoices) {
         before.push_back(g_layout.*spec.field);
@@ -21194,6 +21240,7 @@ void ShowCustomizeStart() {
     std::wstring picture = g_layout.picture;
     bool shade = g_layout.shade;
     bool blur = g_layout.tileBlur;
+    bool plate = g_layout.tileBackplate;
     // Set once OK or Cancel ends the dialog, as the picture box can still
     // commit after that, as it loses focus.
     auto done = std::make_shared<bool>(false);
@@ -21232,6 +21279,20 @@ void ShowCustomizeStart() {
             DisableRow(blurRow);
         }
         rows.Children().Append(blurRow);
+        auto plateRow = RowCard(
+            L"Tile backplate",
+            L"A dark or light layer behind Fluent tiles, by the theme, so they "
+            L"stand apart from a busy background.",
+            SettingsSwitch(g_layout.tileBackplate, [](bool on) {
+                g_layout.tileBackplate = on;
+                Log(L"[theme] tile backplate %s", on ? L"on" : L"off");
+                RedrawTiles();
+            }));
+        // Usable only while Tile style is Fluent, as Metro tiles are opaque.
+        if (g_layout.tileStyle != kFluent) {
+            DisableRow(plateRow);
+        }
+        rows.Children().Append(plateRow);
         SettingsGroup(rows, L"background", L"Background",
                       L"The material behind Start. Mica needs Windows 11, and "
                       L"both it and Acrylic show as flat color while "
@@ -21345,11 +21406,13 @@ void ShowCustomizeStart() {
         if (g_layoutLoaded) SaveLayout();
     };
     page->cancel = [done, before, columns, cells, tileCells, picture, shade,
-                    blur] {
+                    blur, plate] {
         *done = true;
-        bool appearance = g_layout.shade != shade || g_layout.tileBlur != blur;
+        bool appearance = g_layout.shade != shade || g_layout.tileBlur != blur ||
+                          g_layout.tileBackplate != plate;
         g_layout.shade = shade;
         g_layout.tileBlur = blur;
+        g_layout.tileBackplate = plate;
         if (g_layout.picture != picture) {
             g_layout.picture = picture;
             g_pictureFailed.clear();

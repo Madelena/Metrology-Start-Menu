@@ -684,7 +684,9 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   flip card's, onto a rounded Border over a sprite whose brush is a backdrop
   brush through acrylic's effects (`BackdropEffectFactory`, compiled once
   into `g_tileBlurFactory`), one brush per tile so the blur tilts, drags
-  and turns with it.
+  and turns with it. Tile backplate is folded into `TileFill` itself
+  (`LayerColors` over `BackplateColor`), which draws as a layer under the
+  fill would, so it sits over the blur with no element of its own.
 - **Glass icons.** While `GlassIcons` is on, icons are drawn white with
   their brightness as opacity (`GlazePixels`), glazed off the UI thread:
   app icons by `MakeGlassIcons`, custom icons by `DecodeGlassUris`.
