@@ -65,6 +65,10 @@ below damages the layout, close Start, copy the backup over
 - [ ] Right-click an app tile. The tile menu opens inside Start's frame, not
       clipped at its edge. Resize the tile to Small, Medium, Wide and Large
       from it; the neighbors rearrange each time.
+- [ ] On a Store app tile at Start's right edge, open More, then Uninstall.
+      The confirmation opens in full, not clipped. Do not confirm. Repeat
+      with Start at its narrowest: one group column, the All apps list
+      hidden.
 - [ ] From the tile menu, pin the app to the taskbar and unpin it again. The
       taskbar follows both times.
 - [ ] Unpin a tile from Start, then pin the same app back from its app row's
@@ -82,6 +86,9 @@ below damages the layout, close Start, copy the backup over
 
 - [ ] Tile area menu, Customize: Customize Start opens over a dimmed Start.
       Change Theme, Tile style and Background; each shows on Start at once.
+      In Fluent, the rail buttons' hover highlight is a 40px rounded square
+      inset 4px from the rail's sides, and the account picture is whole; in
+      Metro it fills the rail's width.
       Press Cancel: everything goes back.
 - [ ] Open Customize Start again, move the Group columns slider, press OK.
       The column count stays after Start is closed and opened.
@@ -136,9 +143,11 @@ below damages the layout, close Start, copy the backup over
       removed as they fit.
 - [ ] Close and open Start. It keeps the size you left it.
 - [ ] In Windhawk, set the mod's Full screen setting to On. Start covers the
-      screen above the taskbar; the rail's Pinned tiles and All apps buttons
-      switch views; there are no resize grips.
-- [ ] Set Full screen back to Off. Start returns to its window and size.
+      screen above the taskbar; the rail starts with its Pinned tiles and All
+      apps buttons, with no hamburger button, and they switch views; there
+      are no resize grips.
+- [ ] Set Full screen back to Off. Start returns to its window and size, and
+      the hamburger button is back and toggles the All apps list.
 
 
 ## 9. Disable and enable (1 min)

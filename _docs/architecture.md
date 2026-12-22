@@ -132,8 +132,13 @@ elsewhere hop on through `g_dispatcher`.
 **Unloading.** `Wh_ModUninit` sets `g_unloading`, joins every thread, then
 runs `Remove` on the UI thread. `Remove` takes out the root, restores
 Start's children and overridden properties, stops the timers, detaches tile
-callbacks (`DetachTileCallbacks`) and drops the event handlers. The DLL
-stays pinned; see CLAUDE.md, "Unloading".
+callbacks (`DetachTileCallbacks`) and drops the event handlers. When
+`RunFromWindowThread` cannot reach the UI thread, the flip timer's first
+tick after `Wh_ModUninit` returns runs `Remove` instead (`FinishUnload`),
+leaving Start's children hidden and placed if a newer copy of the mod has
+injected by then. Until then the timer does nothing, and `Inject` returns at
+once, so a worker pass begun before the unload cannot rebuild the UI. The DLL stays
+pinned; see CLAUDE.md, "Unloading".
 
 
 
@@ -351,7 +356,7 @@ Customize Start choice sets `Choice::value` and leaves `seen` alone.
   `GetJumpList`, which waits up to `kJumpWait` for a fresh read;
   `OpenJumpEntry` launches on the jump thread, which holds the entries'
   COM objects. `AddAppItems` adds More from the shell's verbs
-  (`ReadAppActions`) and Uninstall. `AddTaskbarItem` reads
+  (`ReadAppActions`), with Uninstall last inside it. `AddTaskbarItem` reads
   `GetTaskbarState`, and `RequestTaskbarPin` queues a change (see
   CLAUDE.md, "Taskbar pinning").
 - **Start settings.** `WatchStartSettings` arms notifications on the
@@ -620,8 +625,9 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
 
 - **Theme.** `IsDarkMode` reads the theme choice, or in Automatic the app
   mode from `UISettings`. `ApplyTheme` sets the requested theme, the
-  backdrop and tint, the frame corners (`RoundFrame`) and Reveal's colours
-  (`RestyleReveal`), and redraws an open dialog.
+  backdrop and tint, the frame corners (`RoundFrame`), the rail buttons'
+  Fluent inset (`InsetRail`) and Reveal's colours (`RestyleReveal`), and
+  redraws an open dialog.
 - **Backdrop.** `BuildBackdrop` hosts a composition sprite under a tint
   layer, and `SwitchBackdrop` gives it the Background choice's brush:
   acrylic (`BackdropEffectBrush`, blurred and saturated), Mica (the

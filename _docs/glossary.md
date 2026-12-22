@@ -39,14 +39,14 @@ The narrow column of buttons on Start's far left.
 
 | Term | Meaning |
 | --- | --- |
-| **Rail button** | One icon button in the rail. |
+| **Rail button** | One icon button in the rail. In the Fluent tile style it is a 40px square with rounded corners, 4px in from the rail's sides, top and bottom, and 4px from its neighbours; in Metro it fills the rail's width, as in Windows 10. |
 | **Account button** | Opens the account menu: Lock, Sign out. It shows the account picture in a circle, with the account name as its tooltip, or a person glyph while Windows' Start settings hide the account name and picture, or when the account has no picture. |
 | **Folder buttons** | The folders chosen under Folders in Windows' Start settings, in Windows' order, between the account button and the power button: any of File Explorer, Settings, Documents, Downloads, Music, Pictures, Videos, Network and Personal folder. None when none are chosen. |
 | **Settings button** | The folder button that opens Windows Settings. |
 | **Power button** | Opens the power menu: Sleep, Shut down, Restart. |
 | **Mobile device button** | Above the Account button, shown only while Windows offers its own mobile device toggle, which the mod hides with the rest of Windows' Start. It shows or hides the mobile device panel through that toggle, so Windows keeps the choice. |
-| **Hamburger button** | Top of the rail. It shows and hides the All apps list, or in full screen mode switches between the tiles and the All apps view. Its tooltip says which a click will do. |
-| **Pinned tiles and All apps buttons** | Under the hamburger button in full screen mode only, as in Windows 10: they show the tiles or the All apps view. |
+| **Hamburger button** | Top of the rail. It shows and hides the All apps list, and its tooltip says which a click will do. Hidden in full screen mode, where the Pinned tiles and All apps buttons take its place. |
+| **Pinned tiles and All apps buttons** | Top of the rail in full screen mode only, as in Windows 10: they show the tiles or the All apps view. |
 
 
 ## All apps list
@@ -107,7 +107,7 @@ Everything to the right of the All apps list, or of the rail while the list is h
 | **Custom name** | A name given to a tile, shown in place of the app's or feed's name on every face and in its tooltip. |
 | **Custom icon** | An image file or http(s) URL that replaces a tile's icon, at the tile's icon size, on the static face and in every branding row. |
 | **Show name** | A per-tile switch in Customize tile, on by default, except on a Steam tile showing its game logo; switching Show game logo resets it to that default. Off hides the tile's name on the static face and in the branding row of every live face, leaving any logo there. A Small tile shows no name either way. |
-| **Icon size** | A per-tile choice in Customize tile (Size, under Icon) for the icon on the static face, app or custom: **Default**; **Large**, halfway between Default and Fit tile, either one lifted clear of the name if they would overlap and shrunk to fit above it on a tile too short for both; or **Fit tile**, scaled to fill the face inside a small margin and above the name while it shows. A custom icon fills that whole area, keeping its shape. |
+| **Icon size** | A per-tile choice in Customize tile (Size, under Icon) for the icon on the static face, app or custom: **Default**; **Large**, halfway between Default and Fit tile's size, either one lifted clear of the name if they would overlap and shrunk to fit above it on a tile too short for both; or **Fit tile**, covering the whole tile edge to edge like a background picture, cropped to keep its shape, with the name and badge drawn straight over it. Fit tile covers with the app's icon, a custom or website icon, or the globe or folder glyph alike. |
 | **Glass icons** | A look for icons, chosen by the Icon style setting or Customize Start, Color by default: each icon white, with its own brightness as its opacity, so the tile's fill shows through its darker parts and a mostly dark icon fades out. It covers the static face's icon, custom icons included, the branding icon, a notification's own logo there included, a Steam tile's game logo, the All apps list's icons, on icon plates in Metro, and the tile preview. Menus, dialogs, game art, album art, thumbnails and notification images keep their colors. Best with the Metro tile style, as a Fluent tile in the light theme is nearly white itself. |
 | **Jump List** | An app's Jump List as its taskbar button shows it, in categories: **Pinned**, the app's own custom categories, **Frequent** and **Recent** (Recent alone for an app that defines none), then **Tasks**. It heads the tile menu and the app menu, each category under its name as a header that takes no clicks, then a separator; at most as many rows as Start's height holds, headers included, 10 at the default height, so the menu fits Start's frame, trimmed from Recent first, then Frequent, custom categories, Pinned and Tasks. Clicking an entry opens it in that app, as the taskbar would. While Windows' "Show recently opened items in Start, Jump Lists, and File Explorer" setting is off, only Tasks show, since every other category holds files or history. Its recent files are also a live tile source. |
 | **Missing tile** | A tile whose app is no longer installed, or briefly gone while it updates. It is hidden but kept in the layout, at its cell, with the date it went missing, and shows again in place when the app returns; after 7 days missing it is removed. Uninstalling an app from a menu hides its tiles the same way. A group left with only missing tiles is hidden too. |
@@ -127,8 +127,8 @@ All are right-click menus, also called context menus. With touch or a pen, a hol
 
 | Term | Opens on | Holds today |
 | --- | --- | --- |
-| **Tile menu** | a tile | The Jump List, then Unpin from Start, Resize, Customize... (Customize tile), Copy link for a website tile, More (Open in Steam for a Steam tile, then for an app tile Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location; left out when empty), Uninstall |
-| **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More (Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location), Uninstall |
+| **Tile menu** | a tile | The Jump List and a separator, then Resize, Customize... (Customize tile), a separator, Unpin from Start, More (Copy link for a website tile, Open in Steam for a Steam tile, then for an app tile Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location, and Uninstall last; left out when empty) |
+| **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More (Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location, and Uninstall last) |
 | **Tile area menu** | empty tile area, a group name, or a group's empty cells | Customize... (Customize Start), Add RSS feed tile, Add website tile, Add gallery tile, and Pin a Steam game while an installed Steam game is not pinned. A tile they add goes to the end of the group the menu was opened in, or of the first group when it was opened outside every group or that group is gone by the time the dialog closes |
 | **Account menu** | Account button (left click) | Lock, Sign out |
 | **Power menu** | Power button (left click) | Sleep, Shut down, Restart |
