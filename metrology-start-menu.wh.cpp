@@ -375,20 +375,33 @@ constexpr wchar_t const* kIconFaceKeys[] = {L"auto", L"always", L"never"};
 constexpr wchar_t const* kIconFaceNames[] = {L"Automatic", L"Always",
                                              L"Never"};
 
-// Values of Tile::shade, how the pictures on its faces are shaded, indexing
-// the names layout.json and the Customize Tile dialog's Shade dropdown use.
-enum TileShade {
-    kShadeAuto,      // each source's own (ShadePicture's callers)
-    kShadeDarken,    // black at kShadeAlpha
-    kShadeAccent,    // the accent at kShadeAlpha (ShadeColor)
-    kShadeGradient,  // clear at the top to kGradientAlpha black at the bottom
-    kShadeBlur,      // blurred, with no color layer (BlurLayer)
-    kShadeNone,
+// The effects a Custom Tile shade combines, in the order Customize tile lists
+// them, indexing their layout.json keys, names and default strengths; they
+// stack Blur, Accent color, Darken, Gradient from the picture up (ShadeLook).
+enum ShadeEffect {
+    kShadeDarken,    // black at the strength's alpha
+    kShadeGradient,  // clear at the top to black at the bottom
+    kShadeAccent,    // the accent at the strength's alpha (ShadeColor)
+    kShadeBlur,      // blurred (BlurLayer)
+    kShadeEffects,
 };
-constexpr wchar_t const* kShadeKeys[] = {L"auto",     L"darken", L"accent",
-                                         L"gradient", L"blur",   L"none"};
-constexpr wchar_t const* kShadeNames[] = {
-    L"Auto", L"Darken", L"Accent color overlay", L"Gradient", L"Blur", L"None"};
+constexpr wchar_t const* kShadeEffectKeys[] = {L"darken", L"gradient",
+                                               L"accent", L"blur"};
+constexpr wchar_t const* kShadeEffectNames[] = {L"Darken", L"Gradient",
+                                                L"Accent color", L"Blur"};
+constexpr std::array<int, kShadeEffects> kShadeStrengths = {45, 50, 45, 50};
+// The Tile shade dropdown's choices, Custom being TileShade::custom.
+constexpr wchar_t const* kShadeModeNames[] = {L"Auto", L"Custom"};
+
+// A tile's Tile shade over every picture on its faces: Auto, each source's
+// own, or Custom, the effects checked in `on` at their strengths, 0 to 100,
+// which are kept while unchecked.
+struct TileShade {
+    bool custom = false;
+    int on = 0;  // a bit 1 << ShadeEffect per checked effect
+    std::array<int, kShadeEffects> strength = kShadeStrengths;
+    bool operator==(TileShade const&) const = default;
+};
 
 // Recent files faces a tile shows by default (Tile::recentCount), and the
 // most it can ask for, which is also how many the jump thread reads.
@@ -421,7 +434,7 @@ struct Tile {
     bool showName = true;
     int iconSize = kIconDefault;  // an IconSize
     int iconFace = kIconFaceAuto;  // an IconFace, for its static face's flips
-    int shade = kShadeAuto;  // a TileShade, over every picture on its faces
+    TileShade shade;  // over every picture on its faces
     bool steamArt = true;   // a Steam tile's game art (Show game art)
     bool steamLogo = true;  // its game logo, else icon and name (Show game logo)
     int recentCount = kRecentDefault;  // Recent files faces, 1 to kRecentMax
@@ -1149,6 +1162,26 @@ FeedLook ReadFeedLook(wj::JsonObject const& j) {
 }
 
 
+// TILE SHADE WRITER
+// Writes a Custom `shade` as its layout.json object: the checked effects'
+// keys under "on", then every effect's strength, checked or not.
+wj::JsonObject WriteTileShade(TileShade const& shade) {
+    wj::JsonObject j;
+    wj::JsonArray on;
+    for (int e = 0; e < kShadeEffects; e++) {
+        if (shade.on >> e & 1) {
+            on.Append(wj::JsonValue::CreateStringValue(kShadeEffectKeys[e]));
+        }
+    }
+    j.SetNamedValue(L"on", on);
+    for (int e = 0; e < kShadeEffects; e++) {
+        j.SetNamedValue(kShadeEffectKeys[e],
+                        wj::JsonValue::CreateNumberValue(shade.strength[e]));
+    }
+    return j;
+}
+
+
 // NEW TILE MAKER
 // Makes a new tile for app or feed `id` at `size`, with its DefaultShowName.
 Tile NewTile(std::wstring const& id, int size = 1) {
@@ -1612,7 +1645,9 @@ wj::JsonObject TileToJson(Tile const& t) {
     flag(L"steamLogo", t.steamLogo, plain.steamLogo);
     name(L"iconSize", kIconSizeKeys, t.iconSize, plain.iconSize);
     name(L"iconFace", kIconFaceKeys, t.iconFace, plain.iconFace);
-    name(L"shade", kShadeKeys, t.shade, plain.shade);
+    if (t.shade.custom) {
+        jt.SetNamedValue(L"shade", WriteTileShade(t.shade));
+    }
     number(L"recentFiles", t.recentCount, plain.recentCount);
     flag(L"recentNames", t.recentNames, plain.recentNames);
     if (t.feedLook != plain.feedLook) {
@@ -1813,6 +1848,35 @@ std::vector<Source> ReadSources(wj::JsonObject const& jt, wchar_t const* key) {
 }
 
 
+// TILE SHADE READER
+// Reads a tile's "shade" value as WriteTileShade writes it, or as a name
+// saved before effects combined: one effect alone at its default strength,
+// "none" for Custom with none checked, and any other name for Auto;
+// winrt::hresult_error thrown for any other type.
+TileShade ReadTileShade(wj::IJsonValue const& value) {
+    TileShade shade;
+    if (value.ValueType() == wj::JsonValueType::String) {
+        std::wstring name(value.GetString());
+        int effect = IndexOf(kShadeEffectKeys, name, -1);
+        shade.custom = effect >= 0 || name == L"none";
+        shade.on = effect >= 0 ? 1 << effect : 0;
+        return shade;
+    }
+    wj::JsonObject j = value.GetObject();
+    shade.custom = true;
+    for (auto const& key : j.GetNamedArray(L"on", wj::JsonArray())) {
+        int effect = IndexOf(kShadeEffectKeys, key.GetString(), -1);
+        if (effect >= 0) shade.on |= 1 << effect;
+    }
+    for (int e = 0; e < kShadeEffects; e++) {
+        shade.strength[e] = (int)std::clamp(
+            j.GetNamedNumber(kShadeEffectKeys[e], shade.strength[e]), 0.0,
+            100.0);
+    }
+    return shade;
+}
+
+
 // The last row and column TileFromJson lets a saved tile sit at: far below
 // any real group, and the last cell of the widest one, 8 across.
 constexpr int kMaxTileRow = 10000;
@@ -1850,11 +1914,13 @@ Tile TileFromJson(wj::JsonObject const& jt) {
                          t.iconSize);
     t.iconFace = IndexOf(kIconFaceKeys, jt.GetNamedString(L"iconFace", L""),
                          t.iconFace);
-    t.shade = IndexOf(kShadeKeys, jt.GetNamedString(L"shade", L""), t.shade);
-    // Recent files' Show overlay, which Shade replaced, saved off before
-    // Shade existed chose no shade.
+    if (jt.HasKey(L"shade")) {
+        t.shade = ReadTileShade(jt.GetNamedValue(L"shade"));
+    }
+    // Recent files' Show overlay, which Tile shade replaced, saved off before
+    // it existed chose no shade.
     bool overlay = jt.GetNamedBoolean(L"recentShade", true);
-    if (!overlay && !jt.HasKey(L"shade")) t.shade = kShadeNone;
+    if (!overlay && !jt.HasKey(L"shade")) t.shade.custom = true;
     t.recentCount = std::clamp(
         (int)jt.GetNamedNumber(L"recentFiles", t.recentCount), 1, kRecentMax);
     t.recentNames = jt.GetNamedBoolean(L"recentNames", t.recentNames);
@@ -12921,7 +12987,7 @@ struct TileChrome : std::enable_shared_from_this<TileChrome> {
     int size = 1;
     bool live = false;
     bool showName = true;  // Tile::showName, which AddBranding obeys
-    int shade = kShadeAuto;  // Tile::shade, which ShadePicture obeys
+    TileShade shade;  // Tile::shade, which ShadePicture obeys
     bool badgeOn = true;  // the Badge source is on
     winrt::weak_ref<xc::Grid> root;
     winrt::weak_ref<FrameworkElement> shown;  // the face on screen (MatchBadge)
@@ -13700,59 +13766,67 @@ void MatchBadge(TileChrome& chrome) {
 }
 
 
-// How dark Darken and Accent color overlay are, 45% as most sources' Auto
-// shade, and how dark Gradient ends, as the gallery face's Auto shade does.
+// How dark most sources' Auto shade is, 45%, and how dark the gallery face's
+// Auto gradient ends, which a Custom Gradient at 50 matches.
 constexpr uint8_t kShadeAlpha = 45 * 255 / 100;
 constexpr uint8_t kGradientAlpha = 0x80;
-// Blur's standard deviation over the shorter side of the face, the closest
-// fit to Steam's library_hero_blur.jpg on a Medium tile.
+// Blur's standard deviation over the shorter side of the face at strength 50,
+// the closest fit to Steam's library_hero_blur.jpg on a Medium tile.
 //
 // TODO: unverified in Start; tune by eye against a game's
 // library_hero_blur.jpg side by side, and check the sprite is not blank.
 constexpr double kBlurPerSide = 0.05;
 
 
-// How one face's picture is shaded: a TileShade other than Auto, the alpha
-// of its color layer, and Gradient's height up from the bottom, 0 for all.
+// How one face's picture is shaded, as layers stacked in this order from the
+// picture up, each 0 for none.
 struct ShadeLook {
-    int kind = kShadeNone;
-    uint8_t alpha = 0;
-    double band = 0;
+    double blur = 0;       // Blur's sigma, as a multiple of ShadeBlurSigma's
+    uint8_t accent = 0;    // the accent's alpha (ShadeColor)
+    uint8_t darken = 0;    // black's alpha
+    uint8_t gradient = 0;  // black's alpha at the bottom, clear at the top
+    double band = 0;       // the gradient's height from the bottom, 0 for all
     bool operator==(ShadeLook const&) const = default;
+
+    bool Empty() const { return blur <= 0 && !accent && !darken && !gradient; }
 };
 
 
 // SHADE RESOLVER
-// Resolves the tile's Shade `choice` into the look a face draws, Auto taking
-// `autoLook`, the source's own, and a layer with no alpha giving None.
-ShadeLook ResolveShade(int choice, ShadeLook const& autoLook) {
-    switch (choice) {
-        case kShadeAuto:
-            if (autoLook.kind != kShadeBlur && autoLook.alpha == 0) return {};
-            return autoLook;
-        case kShadeDarken:
-        case kShadeAccent:
-            return {choice, kShadeAlpha};
-        case kShadeGradient:
-            return {kShadeGradient, kGradientAlpha};
-        case kShadeBlur:
-            return {kShadeBlur};
-        default:
-            return {};
+// Resolves the tile's Tile shade into the layers a face draws: `autoLook`,
+// the source's own, while Auto, else the checked effects at their strengths,
+// an empty look always coming back as ShadeLook{}.
+ShadeLook ResolveShade(TileShade const& shade, ShadeLook const& autoLook) {
+    ShadeLook look = autoLook;
+    if (shade.custom) {
+        // An effect's strength while checked, else 0.
+        auto at = [&](int e) {
+            return shade.on >> e & 1 ? std::clamp(shade.strength[e], 0, 100)
+                                     : 0;
+        };
+        look = {};
+        look.blur = at(kShadeBlur) / 50.0;
+        look.accent = (uint8_t)(at(kShadeAccent) * 255 / 100);
+        look.darken = (uint8_t)(at(kShadeDarken) * 255 / 100);
+        // Scaled from kGradientAlpha, so 50 is the gallery face's exactly.
+        look.gradient =
+            (uint8_t)std::min(255, at(kShadeGradient) * kGradientAlpha / 50);
     }
+    return look.Empty() ? ShadeLook{} : look;
 }
 
 
 // SHADE BLUR SIGMA SIZER
 // Sizes Blur's standard deviation in DIPs for a face `w` by `h`, kBlurPerSide
-// of its shorter side, within what Direct2D's blur takes.
-float ShadeBlurSigma(double w, double h) {
-    return (float)std::clamp(std::min(w, h) * kBlurPerSide, 0.5, 250.0);
+// of its shorter side times `scale`, within what Direct2D's blur takes.
+float ShadeBlurSigma(double w, double h, double scale = 1) {
+    return (float)std::clamp(std::min(w, h) * kBlurPerSide * scale, 0.5,
+                             250.0);
 }
 
 
 // SHADE COLOR PICKER
-// Picks Accent color overlay's color at `alpha`: the accent Metro tiles are
+// Picks Accent color's color at `alpha`: the accent Metro tiles are
 // filled with, in either tile style.
 wui::Color ShadeColor(uint8_t alpha) {
     wui::Color color = MetroFill();
@@ -13763,8 +13837,10 @@ wui::Color ShadeColor(uint8_t alpha) {
 
 // BLUR LAYER MAKER
 // Makes Blur's layer for `picture`, a sprite of the picture as drawn on a face
-// `w` by `h`, through a Gaussian blur (BlurBrush), to lay over it.
-xc::Grid BlurLayer(FrameworkElement const& picture, double w, double h) {
+// `w` by `h`, through a Gaussian blur (BlurBrush) of ShadeBlurSigma times
+// `scale`, to lay over it.
+xc::Grid BlurLayer(FrameworkElement const& picture, double w, double h,
+                   double scale) {
     xc::Grid layer;
     layer.IsHitTestVisible(false);
     auto compositor =
@@ -13777,57 +13853,68 @@ xc::Grid BlurLayer(FrameworkElement const& picture, double w, double h) {
     auto sprite = compositor.CreateSpriteVisual();
     sprite.Size({(float)w, (float)h});
     sprite.Brush(BlurBrush(compositor, compositor.CreateSurfaceBrush(surface),
-                           ShadeBlurSigma(w, h)));
+                           ShadeBlurSigma(w, h, scale)));
     Hosting::ElementCompositionPreview::SetElementChildVisual(layer, sprite);
     return layer;
 }
 
 
 // PICTURE SHADER
-// Shades `picture`, just added to `face`, as the tile's Shade says, or as
-// `autoLook`, the source's own, while it is Auto (ResolveShade), and sets the
-// face's text to contrast with it (dark only over Fluent's light Accent),
-// once `opened` opens or at once when it is null; a `staticFace` keeps its
-// theme while unshaded, as Fit tile's and Auto's peek faces do.
+// Shades `picture`, just added to `face`, as the tile's Tile shade says, or as
+// `autoLook`, the source's own, while it is Auto (ResolveShade), and turns the
+// face's text white once `opened` opens, or at once when it is null; a
+// `staticFace` keeps its theme while unshaded, as Fit tile's and Auto's peek
+// faces do.
 void ShadePicture(xc::Grid const& face, FrameworkElement const& picture,
                   xm::Imaging::BitmapImage const& opened, TileChrome& chrome,
                   ShadeLook const& autoLook, bool staticFace = false) {
     ShadeLook look = ResolveShade(chrome.shade, autoLook);
     double w = kSpanCols[chrome.size] * g_grid.cell - g_grid.gap;
     double h = kSpanRows[chrome.size] * g_grid.cell - g_grid.gap;
+    // One grid holds every layer, so they show together once loaded.
     xc::Grid layer{nullptr};
-    if (look.kind == kShadeBlur) {
+    if (!look.Empty()) {
+        layer = xc::Grid();
+        layer.IsHitTestVisible(false);
+    }
+    if (look.blur > 0) {
         try {
-            layer = BlurLayer(picture, w, h);
+            layer.Children().Append(BlurLayer(picture, w, h, look.blur));
         } catch (winrt::hresult_error const& e) {
             Log(L"[live] picture blur failed: %08X", e.code().value);
         }
-    } else if (look.kind != kShadeNone) {
-        layer = xc::Grid();
-        layer.IsHitTestVisible(false);
-        if (look.kind == kShadeGradient) {
-            xm::LinearGradientBrush fade;
-            fade.StartPoint({0, 0});
-            fade.EndPoint({0, 1});
-            for (auto [offset, alpha] :
-                 {std::pair{0.0, 0}, std::pair{1.0, (int)look.alpha}}) {
-                xm::GradientStop stop;
-                stop.Offset(offset);
-                stop.Color(wui::ColorHelper::FromArgb((uint8_t)alpha, 0, 0, 0));
-                fade.GradientStops().Append(stop);
-            }
-            layer.Background(fade);
-            if (look.band > 0) {
-                layer.Height(look.band);
-                layer.VerticalAlignment(VerticalAlignment::Bottom);
-            }
-        } else if (look.kind == kShadeAccent) {
-            layer.Background(xm::SolidColorBrush(ShadeColor(look.alpha)));
-        } else {
-            layer.Background(Brush(look.alpha, 0, 0, 0));
+    }
+    // Lays a layer filled with `fill` over those under it.
+    auto add = [&](xm::Brush const& fill) {
+        xc::Grid over;
+        over.Background(fill);
+        layer.Children().Append(over);
+        return over;
+    };
+    if (look.accent) {
+        add(xm::SolidColorBrush(ShadeColor(look.accent)));
+    }
+    if (look.darken) {
+        add(Brush(look.darken, 0, 0, 0));
+    }
+    if (look.gradient) {
+        xm::LinearGradientBrush fade;
+        fade.StartPoint({0, 0});
+        fade.EndPoint({0, 1});
+        for (auto [offset, alpha] :
+             {std::pair{0.0, 0}, std::pair{1.0, (int)look.gradient}}) {
+            xm::GradientStop stop;
+            stop.Offset(offset);
+            stop.Color(wui::ColorHelper::FromArgb((uint8_t)alpha, 0, 0, 0));
+            fade.GradientStops().Append(stop);
+        }
+        auto band = add(fade);
+        if (look.band > 0) {
+            band.Height(look.band);
+            band.VerticalAlignment(VerticalAlignment::Bottom);
         }
     }
-    bool themed = !staticFace || look.kind != kShadeNone;
+    bool themed = !staticFace || !look.Empty();
     if (layer) {
         face.Children().Append(layer);
     }
@@ -13873,7 +13960,7 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
         auto alpha = (uint8_t)(std::clamp(overlay, 0, 100) * 255 / 100);
         ShadePicture(face, img,
                      img.Source().try_as<xm::Imaging::BitmapImage>(), chrome,
-                     {kShadeDarken, alpha});
+                     {.darken = alpha});
     }
     AddBranding(face, chrome, name, logo, logoSrc, logoCircle);
     return face;
@@ -13975,9 +14062,11 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
     face.RequestedTheme(ElementTheme::Dark);
     if (img) {
         face.Children().Append(img);
-        int kind = g_layout.tileStyle == kMetro ? kShadeAccent : kShadeDarken;
+        ShadeLook own = g_layout.tileStyle == kMetro
+                            ? ShadeLook{.accent = kShadeAlpha}
+                            : ShadeLook{.darken = kShadeAlpha};
         ShadePicture(face, img, img.Source().try_as<xm::Imaging::BitmapImage>(),
-                     chrome, {kind, kShadeAlpha});
+                     chrome, own);
     }
     AddBranding(face, chrome, true, true);
     if (!tile.recentNames) {
@@ -14032,7 +14121,8 @@ xc::Grid GalleryFace(std::shared_ptr<JumpThumb const> const& thumb,
         face.Children().Append(img);
         ShadeLook band;
         if (chrome.size != 0 && chrome.showName) {
-            band = {kShadeGradient, kGradientAlpha, kBrandRoom + 16};
+            band = ShadeLook{.gradient = kGradientAlpha,
+                             .band = kBrandRoom + 16};
         }
         ShadePicture(face, img, img.Source().try_as<xm::Imaging::BitmapImage>(),
                      chrome, band);
@@ -16801,7 +16891,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     FrameworkElement icon{nullptr};
     IconPicture picture;
     if (tile.iconSize == kIconFit) {
-        // Edge to edge, under the name and badge, shaded as Shade says.
+        // Edge to edge, under the name and badge, shaded as Tile shade says.
         double side = std::max(w, h);
         icon = TileIcon(*chrome, side, side, w, h, &picture);
     } else {
@@ -16824,7 +16914,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     icon.HorizontalAlignment(HorizontalAlignment::Center);
     icon.VerticalAlignment(VerticalAlignment::Center);
     iconFace.Children().Append(icon);
-    // Unshaded under Auto, so only a Shade chosen for the tile adds one, and
+    // Unshaded under Auto, so only a Custom Tile shade adds one, and
     // only over a picture, waiting for a custom icon to load.
     if (tile.iconSize == kIconFit && (picture.shown || picture.opened)) {
         ShadePicture(iconFace, icon, picture.opened, *chrome, {}, true);
@@ -19193,14 +19283,17 @@ xc::Button SettingsDropdown(std::vector<std::wstring> const& names,
 
 // SLIDER MAKER
 // Makes a settings slider from `min` to `max` in whole steps at `value`,
-// its value shown left of it, that hands each change to `set`.
+// its value shown left of it followed by `unit`, that hands each change to
+// `set`; the panel holds the value's TextBlock, then the Slider.
 xc::StackPanel SettingsSlider(int min, int max, int value,
-                              std::function<void(int)> set) {
+                              std::function<void(int)> set,
+                              std::wstring const& unit = {}) {
     xc::StackPanel panel;
     panel.Orientation(xc::Orientation::Horizontal);
     xc::TextBlock shown;
-    shown.Text(std::to_wstring(value));
-    shown.MinWidth(20);
+    shown.Text(std::to_wstring(value) + unit);
+    // Room for "100%", so the slider does not shift as the value grows.
+    shown.MinWidth(unit.empty() ? 20 : 36);
     shown.TextAlignment(TextAlignment::Right);
     shown.VerticalAlignment(VerticalAlignment::Center);
     shown.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
@@ -19216,12 +19309,12 @@ xc::StackPanel SettingsSlider(int min, int max, int value,
     slider.Value(value);
     slider.VerticalAlignment(VerticalAlignment::Center);
     namespace xp = xc::Primitives;
-    slider.ValueChanged([set, weak = winrt::make_weak(shown)](
+    slider.ValueChanged([set, unit, weak = winrt::make_weak(shown)](
                             auto&&,
                             xp::RangeBaseValueChangedEventArgs const& e) {
         int now = (int)std::lround(e.NewValue());
         if (now == (int)std::lround(e.OldValue())) return;
-        if (auto text = weak.get()) text.Text(std::to_wstring(now));
+        if (auto text = weak.get()) text.Text(std::to_wstring(now) + unit);
         set(now);
     });
     panel.Children().Append(slider);
@@ -21758,13 +21851,68 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         SettingsDropdown(NameList(kSizeNames), tile.size, [edit](int v) {
             edit([v](Tile& t) { t.size = v; });
         })));
-    rows.Children().Append(RowCard(
-        L"Shade",
-        L"How the pictures on the tile's faces are shaded under their text. Auto "
-        L"shades each source its own way.",
-        SettingsDropdown(NameList(kShadeNames), tile.shade, [edit](int v) {
-            edit([v](Tile& t) { t.shade = v; });
-        })));
+    auto shadeMode = SettingsDropdown(
+        NameList(kShadeModeNames), tile.shade.custom ? 1 : 0, [edit](int v) {
+            bool custom = v == 1;
+            // Opened, so the rows Custom enables show after the refill.
+            if (auto spec = g_dialogSpec; custom && spec && spec->page) {
+                spec->page->open.insert(L"shade");
+            }
+            edit([custom](Tile& t) {
+                if (t.shade.custom == custom) return;
+                t.shade = TileShade{};
+                t.shade.custom = custom;
+                t.shade.on = custom ? 1 << kShadeDarken : 0;
+            }, true);
+        });
+    SettingsGroup(rows, L"shade", L"Tile shade",
+                  L"How the pictures on the tile's faces are shaded under "
+                  L"their text. Auto shades each source its own way, and "
+                  L"Custom with the effects below.",
+                  shadeMode, [&](xc::StackPanel const& kids) {
+        constexpr wchar_t const* notes[] = {
+            L"Black over the picture.",
+            L"Clear at the top, darkening toward the bottom.",
+            L"The accent color over the picture.",
+            L"The picture blurred.",
+        };
+        // Enables or dims a slider and the value shown beside it.
+        auto enable = [](xc::StackPanel const& slider, bool on) {
+            slider.Children().GetAt(0).as<UIElement>().Opacity(on ? 1 : 0.4);
+            slider.Children().GetAt(1).as<xc::Slider>().IsEnabled(on);
+        };
+        for (int fx = 0; fx < kShadeEffects; fx++) {
+            bool on = tile.shade.on >> fx & 1;
+            auto slider = SettingsSlider(
+                0, 100, tile.shade.strength[fx], [edit, fx](int v) {
+                    edit([fx, v](Tile& t) { t.shade.strength[fx] = v; });
+                }, L"%");
+            // Dimmed by DisableRow alone while Auto, not twice over.
+            enable(slider, on || !tile.shade.custom);
+            // Neither refills the rows, which would end a slider's drag.
+            auto check = SettingsCheck(on, [edit, enable, fx,
+                                            weak = winrt::make_weak(slider)](
+                                               bool now) {
+                edit([fx, now](Tile& t) {
+                    t.shade.on = now ? t.shade.on | 1 << fx
+                                     : t.shade.on & ~(1 << fx);
+                });
+                if (auto s = weak.get()) enable(s, now);
+            });
+            check.Margin(ThicknessHelper::FromLengths(0, 0, 8, 0));
+            xc::StackPanel control;
+            control.Orientation(xc::Orientation::Horizontal);
+            control.Children().Append(check);
+            control.Children().Append(slider);
+            auto row =
+                RowCard(kShadeEffectNames[fx], notes[fx], control, kRowChild);
+            // Usable only while Custom, which refills the rows.
+            if (!tile.shade.custom) {
+                DisableRow(row);
+            }
+            kids.Children().Append(row);
+        }
+    });
 
     rows.Children().Append(SettingsHeading(L"Live tile content sources"));
     rows.Children().Append(RowCard(
@@ -21844,7 +21992,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                           change) {
         kids.Children().Append(RowCard(
             L"Show picture as background",
-            L"The item's picture behind its headline, shaded as Shade says.",
+            L"The item's picture behind its headline, shaded as Tile shade "
+            L"says.",
             SettingsCheck(look.picture, [change](bool on) {
                 change([on](FeedLook& l) { l.picture = on; });
             }),

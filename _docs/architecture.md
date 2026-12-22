@@ -543,11 +543,14 @@ icon files in `sites` that no tile uses any more.
 Every face with a picture, and a Fit tile static face showing one (not the
 globe or folder glyph; `TileIcon` reports it as an `IconPicture`), shades
 it through `ShadePicture`, handing it the source's own look for Auto;
-`ResolveShade` turns that and the tile's `shade` (`TileChrome::shade`) into the look drawn.
-Blur (`BlurLayer`) lays a sprite over the picture that captures it as drawn
-(`CompositionVisualSurface`) through `BlurBrush`, so its strength follows
-the face's size (`ShadeBlurSigma`) whatever the picture's source or decoded
-size. A Steam tile's art face keeps its own look.
+`ResolveShade` turns that and the tile's `TileShade` (`TileChrome::shade`),
+Auto or Custom's checked effects at their strengths, into a `ShadeLook`, the
+layers drawn in one grid over the picture: Blur, Accent color, Darken,
+Gradient. Blur (`BlurLayer`) lays a sprite over the picture that captures
+it as drawn (`CompositionVisualSurface`) through `BlurBrush`, so its
+strength follows the face's size (`ShadeBlurSigma`, scaled by the strength
+over 50) whatever the picture's source or decoded size. A Steam tile's art
+face keeps its own look.
 
 No faces leaves the tile static. A tap opens the link at the current
 face's index in `FlipState::links`. `SetBadge` puts the badge in the

@@ -192,7 +192,9 @@ TEST(LayoutFromJson_EveryTileKeyTypeChecked) {
              "\"image\":1", "\"siteName\":1", "\"siteIcon\":1",
              "\"sources\":\"8\"", "\"nowPlaying\":0", "\"showName\":0",
              "\"steamArt\":0", "\"steamLogo\":0", "\"iconSize\":1",
-             "\"iconFace\":1", "\"shade\":1", "\"recentFiles\":\"5\"",
+             "\"iconFace\":1", "\"shade\":1", "\"shade\":[]",
+             "\"shade\":{\"on\":\"darken\"}", "\"shade\":{\"on\":[1]}",
+             "\"shade\":{\"blur\":\"50\"}", "\"recentFiles\":\"5\"",
              "\"recentShade\":0",
              "\"recentNames\":0", "\"feedLook\":1",
              "\"feedLook\":{\"showPicture\":0}",
@@ -285,7 +287,7 @@ TEST(LayoutJson_EveryTileKeyAbsent) {
     CHECK_EQ(t.steamArt, true);
     CHECK_EQ(t.steamLogo, true);
     CHECK_EQ(t.recentCount, kRecentDefault);
-    CHECK_EQ(t.shade, (int)kShadeAuto);
+    CHECK(t.shade == TileShade{});
     CHECK_EQ(t.recentNames, false);
     CHECK(t.feedLook == FeedLook{});
     CHECK_EQ(t.missingSince, (int64_t)0);
@@ -366,8 +368,8 @@ TEST(LayoutJson_EveryTileKeyPresent) {
     CHECK_EQ(t.iconSize, (int)kIconFit);
     CHECK_EQ(t.iconFace, (int)kIconFaceNever);
     CHECK_EQ(t.recentCount, 10);
-    // Show overlay saved off reads as Shade None.
-    CHECK_EQ(t.shade, (int)kShadeNone);
+    // Show overlay saved off reads as Custom with nothing checked.
+    CHECK(t.shade == (TileShade{.custom = true}));
     CHECK_EQ(t.recentNames, true);
     CHECK(t.feedLook == (FeedLook{false, true, 4}));
     CHECK_EQ(t.feeds.size(), 3u);
@@ -406,8 +408,8 @@ TEST(LayoutJson_EveryTileKeyPresent) {
     CHECK_EQ(g.tiles[1].sources, kSourceMedia);
     CHECK_EQ(g.tiles[2].iconSize, (int)kIconDefault);
     CHECK_EQ(g.tiles[2].iconFace, (int)kIconFaceAuto);
-    CHECK_EQ(g.tiles[2].shade, (int)kShadeAuto);
-    CHECK_EQ(g.tiles[1].shade, (int)kShadeAuto);
+    CHECK(g.tiles[2].shade == TileShade{});
+    CHECK(g.tiles[1].shade == TileShade{});
     CHECK_EQ(g.tiles[2].galleryOrder, (int)kOrderName);
     CHECK_EQ(g.tiles[2].recentCount, kRecentMax);
     CHECK_EQ(g.tiles[2].feedLook.headlineLines, kHeadlineLinesMax);
@@ -426,7 +428,8 @@ TEST(LayoutJson_EveryTileKeyPresent) {
         R"("label":"L","image":"file:///C:/i.png","siteName":"S",)"
         R"("siteIcon":"file:///C:/s.png","sources":111,"nowPlaying":false,)"
         R"("showName":false,"steamArt":false,"steamLogo":false,)"
-        R"("iconSize":"fit","iconFace":"never","shade":"none",)"
+        R"("iconSize":"fit","iconFace":"never",)"
+        R"("shade":{"on":[],"darken":45,"gradient":50,"accent":45,"blur":50},)"
         R"("recentFiles":10,"recentNames":true,)"
         R"("feedLook":{"showPicture":false,"showDescription":true,)"
         R"("headlineLines":4},)"
@@ -466,10 +469,13 @@ TEST(LayoutJson_EveryTileKeyPresent) {
 }
 
 
-// SHADE KEY TEST
-// Checks that every Shade round-trips under its key, Auto left out, and that
-// Show overlay saved off reads as None only when no shade key is saved.
-TEST(LayoutJson_ShadeKeyAndShowOverlayMigration) {
+// TILE SHADE KEY TEST
+// Checks that a Custom Tile shade round-trips whole, every strength saved
+// checked or not, Auto left out; that each name saved before effects
+// combined reads as that effect alone at its default, "none" as nothing
+// checked and any other as Auto; and that Show overlay saved off reads as
+// nothing checked only when no shade key is saved.
+TEST(LayoutJson_TileShadeKeyAndMigrations) {
     // Reads a layout of one tile whose keys after its id are `keys`.
     auto read = [](std::string const& keys) {
         int cells = 0;
@@ -479,30 +485,74 @@ TEST(LayoutJson_ShadeKeyAndShowOverlayMigration) {
               layout->groups[0].tiles.size() == 1);
         return layout ? layout->groups[0].tiles[0] : Tile();
     };
-    for (int shade = kShadeAuto; shade <= kShadeNone; shade++) {
+    // Writes a tile with `shade` and reads it back.
+    auto trip = [](TileShade const& shade, std::string* json = nullptr) {
         Tile t;
         t.id = L"a";
         t.shade = shade;
-        std::string json = winrt::to_string(TileToJson(t).Stringify());
-        bool written = json.find("\"shade\":") != std::string::npos;
-        CHECK_EQ(written, shade != kShadeAuto);
-        CHECK_EQ(TileFromJson(wj::JsonObject::Parse(winrt::to_hstring(json)))
-                     .shade,
-                 shade);
+        std::string text = winrt::to_string(TileToJson(t).Stringify());
+        if (json) *json = text;
+        return TileFromJson(wj::JsonObject::Parse(winrt::to_hstring(text)))
+            .shade;
+    };
+    // Makes a Custom shade with `on` checked at the default strengths.
+    auto custom = [](int on) {
+        return TileShade{.custom = true, .on = on};
+    };
+
+    std::string json;
+    CHECK(trip(TileShade{}, &json) == TileShade{});
+    CHECK(json.find("\"shade\"") == std::string::npos);
+    // Auto drops strengths, which are never saved while it holds.
+    TileShade tuned{.strength = {1, 2, 3, 4}};
+    CHECK(trip(tuned, &json) == TileShade{});
+    for (int on = 0; on < 1 << kShadeEffects; on++) {
+        TileShade shade = custom(on);
+        shade.strength = {on, 100 - on, 7, 99};
+        CHECK(trip(shade) == shade);
     }
-    CHECK_EQ(read(",\"shade\":\"blur\"").shade, (int)kShadeBlur);
-    CHECK_EQ(read(",\"shade\":\"Blur\"").shade, (int)kShadeAuto);
-    CHECK_EQ(read(",\"recentShade\":true").shade, (int)kShadeAuto);
-    CHECK_EQ(read(",\"recentShade\":false").shade, (int)kShadeNone);
+    TileShade two = custom(1 << kShadeDarken | 1 << kShadeBlur);
+    two.strength = {30, 0, 100, 75};
+    CHECK(trip(two, &json) == two);
+    CHECK(json.find(R"("shade":{"on":["darken","blur"],"darken":30,)"
+                    R"("gradient":0,"accent":100,"blur":75})") !=
+          std::string::npos);
+
+    // Names saved before effects combined.
+    CHECK(read(",\"shade\":\"darken\"").shade == custom(1 << kShadeDarken));
+    CHECK(read(",\"shade\":\"accent\"").shade == custom(1 << kShadeAccent));
+    CHECK(read(",\"shade\":\"gradient\"").shade ==
+          custom(1 << kShadeGradient));
+    CHECK(read(",\"shade\":\"blur\"").shade == custom(1 << kShadeBlur));
+    CHECK(read(",\"shade\":\"none\"").shade == custom(0));
+    CHECK(read(",\"shade\":\"auto\"").shade == TileShade{});
+    CHECK(read(",\"shade\":\"Blur\"").shade == TileShade{});
+    CHECK(read("").shade == TileShade{});
+    // A migrated name saves in the new shape.
+    trip(read(",\"shade\":\"gradient\"").shade, &json);
+    CHECK(json.find(R"("shade":{"on":["gradient"],"darken":45,)"
+                    R"("gradient":50,"accent":45,"blur":50})") !=
+          std::string::npos);
+
+    // An object's missing strengths take their defaults, others are clamped,
+    // and unknown effects are ignored.
+    TileShade partial = custom(1 << kShadeAccent);
+    partial.strength = {0, 50, 100, 50};
+    CHECK(read(R"(,"shade":{"on":["accent","sparkle"],"darken":-5,)"
+               R"("accent":250})").shade == partial);
+    CHECK(read(",\"shade\":{}").shade == custom(0));
+
+    // Recent files' old Show overlay.
+    CHECK(read(",\"recentShade\":true").shade == TileShade{});
+    CHECK(read(",\"recentShade\":false").shade == custom(0));
     // A shade saved since wins over the old checkbox, Auto included.
-    CHECK_EQ(read(",\"recentShade\":false,\"shade\":\"darken\"").shade,
-             (int)kShadeDarken);
-    CHECK_EQ(read(",\"recentShade\":false,\"shade\":\"auto\"").shade,
-             (int)kShadeAuto);
-    // The migrated None is saved as a shade, and the old key is not.
-    Tile migrated = read(",\"recentShade\":false");
-    std::string json = winrt::to_string(TileToJson(migrated).Stringify());
-    CHECK(json.find("\"shade\":\"none\"") != std::string::npos);
+    CHECK(read(",\"recentShade\":false,\"shade\":\"darken\"").shade ==
+          custom(1 << kShadeDarken));
+    CHECK(read(",\"recentShade\":false,\"shade\":\"auto\"").shade ==
+          TileShade{});
+    // The migrated nothing is saved as a shade, and the old key is not.
+    trip(read(",\"recentShade\":false").shade, &json);
+    CHECK(json.find("\"shade\":{\"on\":[]") != std::string::npos);
     CHECK(json.find("recentShade") == std::string::npos);
 }
 

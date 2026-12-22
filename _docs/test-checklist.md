@@ -173,17 +173,23 @@ below damages the layout, close Start, copy the backup over
       opens.
 - [ ] Play music or a video in any app with a tile. Its tile shows the track
       (Now playing) and goes back when playback stops.
-- [ ] Customize the RSS tile and step its Shade through every choice: the
-      preview's headline faces darken, take the tile's fill color, fade
-      dark toward the bottom, blur with no darkening, and show the picture
-      bare. Press Cancel: the tile is back on Auto, looking as before.
+- [ ] Customize the RSS tile and open Tile shade: its four rows are dimmed
+      while it says Auto. Pick Custom: the rows enable, Darken checked at
+      45%, and the preview's headline faces darken. Check and uncheck each
+      of Darken, Gradient, Accent color and Blur, and drag each slider: the
+      preview follows at once, each effect alone and stacked, the drag
+      stays smooth, and an unchecked effect's slider dims. Recheck one: its
+      strength is as it was. Press Cancel: the tile is back on Auto,
+      looking as before.
+- [ ] Custom with everything unchecked shows the picture bare. Press OK,
+      reopen Customize tile: Custom, with the same checks and strengths.
 - [ ] On Gradient, check headlines at the top of a face (RSS, toasts,
       Recent files' names) are still readable over the clear top.
-- [ ] On Blur, compare a Medium Steam tile's play stats face with the game's
-      `library_hero_blur.jpg`: the face is blurred, not blank or black, and
-      about as strong.
+- [ ] On Blur at 50%, compare a Medium Steam tile's play stats face with the
+      game's `library_hero_blur.jpg`: the face is blurred, not blank or
+      black, and about as strong; 100% is stronger, 0% not blurred.
 - [ ] Set an RSS tile's Size to Fit tile with no custom icon and pick
-      Darken: the globe is not shaded. Give it a custom icon from a URL:
+      Custom: the globe is not shaded. Give it a custom icon from a URL:
       the shade shows only once the icon has loaded.
 - [ ] Unpin the tiles you added.
 

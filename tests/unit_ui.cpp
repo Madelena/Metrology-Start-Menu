@@ -1,8 +1,8 @@
 // =============================================================================
 // UI STATE TESTS
 // =============================================================================
-// Pins what Customize tile, the Shade it sets and website tiles do without
-// XAML; included by run.cpp.
+// Pins what Customize tile, the Tile shade it sets and website tiles do
+// without XAML; included by run.cpp.
 
 
 // The mod's layout, emptied for a test to fill and put back after.
@@ -103,29 +103,57 @@ TEST(DecodePage_DropsOnlyACutUtf8Character) {
 
 
 // SHADE RESOLVER TEST
-// Checks that Auto keeps each source's own shade, a layer with no alpha
-// giving None, and that every other choice looks the same from any source.
-TEST(ResolveShade_AutoKeepsTheSourcesOwn) {
-    ShadeLook feed{kShadeDarken, kShadeAlpha};
-    ShadeLook stats{kShadeDarken, 60 * 255 / 100};
-    ShadeLook band{kShadeGradient, kGradientAlpha, 40};
-    ShadeLook recent{kShadeAccent, kShadeAlpha};
-    CHECK(ResolveShade(kShadeAuto, feed) == feed);
-    CHECK(ResolveShade(kShadeAuto, stats) == stats);
-    CHECK(ResolveShade(kShadeAuto, band) == band);
-    CHECK(ResolveShade(kShadeAuto, recent) == recent);
-    CHECK(ResolveShade(kShadeAuto, ShadeLook{kShadeDarken, 0}) == ShadeLook{});
-    CHECK(ResolveShade(kShadeAuto, ShadeLook{}) == ShadeLook{});
+// Checks that Auto keeps each source's own shade, an empty one coming back
+// as ShadeLook{}, and that Custom looks the same from any source, each
+// checked effect at its strength and an unchecked one at none.
+TEST(ResolveShade_AutoKeepsTheSourcesOwnAndCustomCombines) {
+    ShadeLook feed{.darken = kShadeAlpha};
+    ShadeLook stats{.darken = 60 * 255 / 100};
+    ShadeLook band{.gradient = kGradientAlpha, .band = 40};
+    ShadeLook recent{.accent = kShadeAlpha};
+    TileShade autoShade;
+    CHECK(ResolveShade(autoShade, feed) == feed);
+    CHECK(ResolveShade(autoShade, stats) == stats);
+    CHECK(ResolveShade(autoShade, band) == band);
+    CHECK(ResolveShade(autoShade, recent) == recent);
+    CHECK(ResolveShade(autoShade, ShadeLook{.darken = 0}) == ShadeLook{});
+    CHECK(ResolveShade(autoShade, ShadeLook{.band = 40}) == ShadeLook{});
+    CHECK(ResolveShade(autoShade, ShadeLook{}) == ShadeLook{});
+    // Makes a Custom shade with the effects in `on` checked.
+    auto custom = [](int on) {
+        TileShade shade;
+        shade.custom = true;
+        shade.on = on;
+        return shade;
+    };
+    int all = (1 << kShadeEffects) - 1;
     for (auto const& own : {feed, stats, band, recent, ShadeLook{}}) {
-        CHECK(ResolveShade(kShadeDarken, own) ==
-              (ShadeLook{kShadeDarken, kShadeAlpha}));
-        CHECK(ResolveShade(kShadeAccent, own) ==
-              (ShadeLook{kShadeAccent, kShadeAlpha}));
-        CHECK(ResolveShade(kShadeGradient, own) ==
-              (ShadeLook{kShadeGradient, kGradientAlpha}));
-        CHECK(ResolveShade(kShadeBlur, own) == ShadeLook{kShadeBlur});
-        CHECK(ResolveShade(kShadeNone, own) == ShadeLook{});
+        CHECK(ResolveShade(custom(0), own) == ShadeLook{});
+        CHECK(ResolveShade(custom(1 << kShadeDarken), own) ==
+              (ShadeLook{.darken = kShadeAlpha}));
+        CHECK(ResolveShade(custom(1 << kShadeAccent), own) ==
+              (ShadeLook{.accent = kShadeAlpha}));
+        CHECK(ResolveShade(custom(1 << kShadeGradient), own) ==
+              (ShadeLook{.gradient = kGradientAlpha}));
+        CHECK(ResolveShade(custom(1 << kShadeBlur), own) ==
+              (ShadeLook{.blur = 1}));
+        CHECK(ResolveShade(custom(all), own) ==
+              (ShadeLook{.blur = 1, .accent = kShadeAlpha,
+                         .darken = kShadeAlpha, .gradient = kGradientAlpha}));
     }
+    // Strengths map to alphas and Blur's multiple; 0 is no layer at all.
+    TileShade shade = custom(all);
+    shade.strength = {100, 100, 20, 100};
+    CHECK(ResolveShade(shade, {}) ==
+          (ShadeLook{.blur = 2, .accent = 51, .darken = 255, .gradient = 255}));
+    shade.strength = {0, 25, 0, 0};
+    CHECK(ResolveShade(shade, {}) == (ShadeLook{.gradient = 64}));
+    shade.strength = {0, 0, 0, 0};
+    CHECK(ResolveShade(shade, feed) == ShadeLook{});
+    // An unchecked effect keeps its strength but draws nothing.
+    shade = custom(1 << kShadeDarken);
+    shade.strength = {30, 90, 90, 90};
+    CHECK(ResolveShade(shade, {}) == (ShadeLook{.darken = 30 * 255 / 100}));
     // Today's sources at their own strengths: 45% and the gallery's 0x80.
     CHECK_EQ((int)kShadeAlpha, 114);
     CHECK_EQ((int)kGradientAlpha, 128);
@@ -141,4 +169,7 @@ TEST(ShadeBlurSigma_ScalesWithTheFace) {
     CHECK_EQ(ShadeBlurSigma(150, 310), 7.5f);
     CHECK_EQ(ShadeBlurSigma(2, 2), 0.5f);
     CHECK_EQ(ShadeBlurSigma(1e6, 1e6), 250.0f);
+    // Custom Blur's strength scales it, 50 being the multiple 1.
+    CHECK_EQ(ShadeBlurSigma(100, 100, 2), 10.0f);
+    CHECK_EQ(ShadeBlurSigma(100, 100, 0.5), 2.5f);
 }
