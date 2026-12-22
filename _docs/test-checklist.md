@@ -103,7 +103,7 @@ below damages the layout, close Start, copy the backup over
       OK: groups stay 8 cells after Start is closed and opened.
 - [ ] After updating from 0.18.0 or earlier: live tiles keep the animation
       and groups keep the width the old Windhawk settings had.
-- [ ] Windhawk's Settings tab shows the Live tiles, Tiles and groups, Start
+- [ ] Windhawk's Settings tab shows the Live tiles, Dimensions, Start
       position and Full screen mode sections, and no Live tile animation or
       Tiles per group. Values set before the sections existed, such as a
       fixed Start position, still apply before the page is saved.

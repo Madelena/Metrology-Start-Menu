@@ -70,7 +70,7 @@ Run tests, Tail mod log.
   could not tell missing from off. Windhawk here is
   1.7.3, so 2.0-only annotations such as `$min` go behind `#! ` markers.
 - The settings are in sections, Windhawk's nested settings: `liveTiles`,
-  `tiles`, `position` and `fullScreenMode`, each value stored as
+  `dimensions`, `position` and `fullScreenMode`, each value stored as
   `section.key`, such as `liveTiles.flipSeconds`. Values set before the
   sections existed are stored under the bare key. `LoadSettings` reads the
   bare keys straight from the registry (`StoredSetting`) until any nested

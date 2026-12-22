@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.18.0
+// @version         0.18.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -34,12 +34,13 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   for its name, icon, size and live tile content. Any live tile can also
   show RSS feeds, ICS calendars, Markdown notes and pictures, added there.
 - This mod's Settings tab has four sections: Live tiles (the flip, poll and
-  refresh intervals, recent toasts and Steam news), Tiles and groups (the
-  tile grid's sizes and gaps), Start position and Full screen mode.
+  refresh intervals, recent toasts and Steam news), Dimensions (the tile
+  grid's sizes and gaps, and Start's edge padding), Start position and Full
+  screen mode.
 - Start opens at the Start button by default, as in Windows 10. Start
   position on the Settings tab can leave it where Windows 11 puts its own
   Start, or fix it to a side or corner of the screen, with padding from the
-  edges.
+  edges set under Dimensions.
 - Drag Start's top or side edge to resize it, as in Windows 10. The height
   is free; the width stops at whole group columns.
 - Full screen mode, turned on and off with Full screen in the tile area's
@@ -76,7 +77,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
     #! $min: 1
     #! $max: 365
   $name: Live tiles
-- tiles:
+- dimensions:
   - tileSize: 48
     $name: Small tile size (px)
     $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them. Default is 48.
@@ -97,7 +98,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
     $description: Space below each group in a group column, above the next group's name. Default is 24.
     #! $min: 8
     #! $max: 96
-  $name: Tiles and groups
+  - edgePadding: 0
+    $name: Start edge padding (px)
+    $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
+    #! $min: 0
+    #! $max: 200
+  $name: Dimensions
 - position:
   - startPosition: startButton
     $name: Position
@@ -120,11 +126,6 @@ tile sizes, drag and drop, live tiles and RSS tiles.
       - bottom: Bottom
       - middle: Middle
       - top: Top
-  - edgePadding: 0
-    $name: Edge padding (px)
-    $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
-    #! $min: 0
-    #! $max: 200
   $name: Start position
 - fullScreenMode:
   - fullScreenTileScale: 125
@@ -23704,11 +23705,11 @@ void LoadSettings() {
     g_settings.feedRefreshMin =
         number(L"liveTiles", L"feedRefreshMinutes", 15, 1, 1440);
     g_settings.steamNewsDays = number(L"liveTiles", L"steamNewsDays", 7, 1, 365);
-    g_settings.tileSize = number(L"tiles", L"tileSize", 48, 24, 120);
-    g_settings.tileGap = number(L"tiles", L"tileGap", 4, 1, 24);
-    g_settings.columnGap = number(L"tiles", L"groupColumnGap", 32, 1, 160);
-    g_settings.groupGap = number(L"tiles", L"groupGap", 24, 8, 96);
-    g_settings.edgePadding = number(L"position", L"edgePadding", 0, 0, 200);
+    g_settings.tileSize = number(L"dimensions", L"tileSize", 48, 24, 120);
+    g_settings.tileGap = number(L"dimensions", L"tileGap", 4, 1, 24);
+    g_settings.columnGap = number(L"dimensions", L"groupColumnGap", 32, 1, 160);
+    g_settings.groupGap = number(L"dimensions", L"groupGap", 24, 8, 96);
+    g_settings.edgePadding = number(L"dimensions", L"edgePadding", 0, 0, 200);
     g_settings.fullScreenScale =
         number(L"fullScreenMode", L"fullScreenTileScale", 125, 100, 200);
     g_settings.fullAppColumns =

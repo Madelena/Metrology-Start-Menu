@@ -310,8 +310,8 @@ TEST(LoadSettings_FallsBackToFlatNames) {
     // One nested name is enough: the flat values no longer count.
     ClearTestSettings();
     StoreTestSetting(L"flipSeconds", DWORD(15));
-    StoreTestSetting(L"tiles.tileSize", DWORD(60));
-    g_testIntSettings = {{L"tiles.tileSize", 60}};
+    StoreTestSetting(L"dimensions.tileSize", DWORD(60));
+    g_testIntSettings = {{L"dimensions.tileSize", 60}};
     g_testStringSettings.clear();
     LoadSettings();
     CHECK_EQ(g_settings.flipSec.load(), 6);
