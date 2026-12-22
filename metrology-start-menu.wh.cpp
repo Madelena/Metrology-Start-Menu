@@ -27,31 +27,26 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   hidden there, the All apps list follows its option there both ways, and
   Show recently added apps and Show most used apps add those sections at
   the top of the list, as in Windows 10. Start policies are ignored.
-- Right-click the tile area and choose Customize... for the theme, tile
-  style, background, icon style and group columns, or right-click a tile and
-  choose Customize... for its name, icon, size and live tile content. Any
-  live tile can also show RSS feeds, ICS calendars, Markdown notes and
-  pictures, added there.
-- Group columns, the refresh, poll and flip intervals, the live tile
-  animation (Windows 10's slide or Windows Phone's 3D flip) and recent
-  toasts are also on this mod's Settings tab.
+- Theme, tile style, background, icon style and group columns are set in
+  Start itself: right-click an empty part of the tile area and choose
+  Customize... Right-click a tile and choose Customize... for its name,
+  icon, size and live tile content. Any live tile can also show RSS feeds,
+  ICS calendars, Markdown notes and pictures, added there.
+- The refresh, poll and flip intervals, the live tile animation (Windows
+  10's slide or Windows Phone's 3D flip), recent toasts and the tile grid's
+  sizes and gaps are on this mod's Settings tab.
 - Start opens at the Start button by default, as in Windows 10. The Settings
   tab can leave it where Windows 11 puts its own Start, or fix it to a side
   or corner of the screen, with padding from the edges.
 - Drag Start's top or side edge to resize it, as in Windows 10. The height
   is free; the width stops at whole group columns.
-- Full screen mode, on the Settings tab or in the tile area's right-click
-  menu, covers the screen above the taskbar, as in Windows 10.
+- Full screen mode, turned on and off with Full screen in the tile area's
+  right-click menu, covers the screen above the taskbar, as in Windows 10.
 */
 // ==/WindhawkModReadme==
 
 // ==WindhawkModSettings==
 /*
-- columnCount: 2
-  $name: Group columns
-  $description: Number of group columns in the tile area, 1 to 6. Start shows only as many as fit on the screen it opens on, and groups in the columns left out go to the end of the last one shown. A choice made in Customize Start, from the tile area menu, holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start, which stays in step with the All apps option in Windows' own Start settings. Default is 2.
-  #! $min: 1
-  #! $max: 6
 - feedRefreshMinutes: 15
   $name: RSS refresh interval (minutes)
   $description: How often RSS tiles, and feeds and calendars added to tiles, fetch again. Default is 15.
@@ -109,36 +104,6 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: Space below each group in a group column, above the next group's name. Default is 24.
   #! $min: 8
   #! $max: 96
-- theme: automatic
-  $name: Theme
-  $description: Light or dark. Automatic follows Windows' app mode. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Automatic.
-  $options:
-    - automatic: Automatic
-    - light: Light
-    - dark: Dark
-- tileStyle: metro
-  $name: Tile style
-  $description: Metro fills tiles with the accent color and keeps corners square. Fluent fills them with the theme's surface color and rounds the corners of tiles and the window frame. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Metro.
-  $options:
-    - metro: Metro
-    - fluent: Fluent
-- iconStyle: color
-  $name: Icon style
-  $description: Glass turns the icons on tiles, custom icons and Steam logos included, and in the All apps list white, with each icon's brightness as its opacity, so that the tile's color shows through its darker parts; in Metro, All apps icons sit on accent-colored squares. Best with the Metro tile style. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Color.
-  $options:
-    - color: Color
-    - glass: Glass
-- background: acrylic
-  $name: Background
-  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. Both show as flat color while Windows' Transparency effects is off. Picture shows the Background picture whether or not Transparency effects is on. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Acrylic.
-  $options:
-    - acrylic: Acrylic
-    - mica: Mica
-    - flat: Flat color
-    - picture: Picture
-- backgroundPicture: ""
-  $name: Background picture
-  $description: The picture behind Start when Background is Picture, the full path of an image file or an http(s) URL. It fills Start, cropped and centered, under a tint in the theme's color. A picture that is missing or cannot be read shows Acrylic instead. A picture chosen in Start holds until this value next changes.
 - startPosition: startButton
   $name: Start position
   $description: Where Start opens on the screen whose taskbar opened it. Start button puts Start's left edge at the Start button, wherever the taskbar alignment puts it, as Windows 10 did. Windows default leaves Start where Windows 11 puts its own. Fixed position uses the two settings below. Default is Start button.
@@ -165,12 +130,6 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
   #! $min: 0
   #! $max: 200
-- fullScreen: "off"
-  $name: Full screen
-  $description: Start covers the screen above the taskbar, as Windows 10 did with Use Start full screen. The All apps list then opens from the rail in place of the tiles. Default is Off.
-  $options:
-    - "off": "Off"
-    - "on": "On"
 - fullScreenTileScale: 125
   $name: Full screen tile scale (%)
   $description: How much larger tiles and the gaps between them are in full screen mode. Icons and names keep their size. Default is 125.
@@ -302,7 +261,7 @@ constexpr double kMinStartHeight = 400;
 // The thickness of the resize grips along Start's free edges (THE GRIP
 // BUILDER); corners take twice it.
 constexpr double kGripSize = 6;
-// The most group columns the layout can ask for (columnCount).
+// The most group columns the layout can ask for (Customize Start).
 constexpr int kMaxColumns = 6;
 // The tile area's inset left of its first group column beside the All apps
 // list; TileAreaLeft widens it as the list hides.
@@ -480,18 +439,13 @@ enum TileStyle { kMetro, kFluent };
 enum Backdrop { kAcrylic, kMica, kFlat, kPicture };
 enum FullScreen { kWindowed, kFullScreen };
 enum IconStyle { kColorIcons, kGlassIcons };
-
-// An appearance value in effect, set by a Customize Start choice or by its
-// Windhawk setting, and the setting value last seen, -1 for never; see
-// ReconcileAppearance.
-struct Choice {
-    int value = 0;
-    int seen = -1;
-};
+// Bits of Layout::unset: one per kChoices entry, by index, then these two.
+constexpr int kUnsetColumns = 1 << 5;
+constexpr int kUnsetPicture = 1 << 6;
+constexpr int kUnsetAll = (1 << 7) - 1;
 
 struct Layout {
     int columns = 2;
-    int columnsSetting = 0;  // columnCount last seen; see ReconcileColumns
     bool allApps = true;     // All apps list shown; see ShowAllApps
     // Windows' ShowAllAppsSection last seen, -1 for never; see ReconcileAllApps.
     int allAppsSeen = -1;
@@ -499,34 +453,29 @@ struct Layout {
     // hamburger choice made before the mod followed Windows' option.
     bool allAppsChosen = false;
     double height = 0;       // DIPs dragged to, 0 for kStartHeight; see FitHeight
-    Choice theme;
-    Choice tileStyle;
-    Choice background;
-    Choice fullScreen;
-    Choice iconStyle;
-    // The background picture, a full path or http(s) URL (PictureSource), and
-    // the backgroundPicture setting last seen, none for never; see
-    // ReconcileAppearance.
+    // The appearance choices, each indexing its ChoiceSpec's names.
+    int theme = 0;
+    int tileStyle = 0;
+    int background = 0;
+    int fullScreen = 0;
+    int iconStyle = 0;
+    // The background picture, a full path or http(s) URL (PictureSource).
     std::wstring picture;
-    std::optional<std::wstring> pictureSeen;
+    // Not saved: the kUnset bits of the choices layout.json held no value
+    // for, which MigrateSettings fills once from the old Windhawk settings.
+    int unset = kUnsetAll;
     std::vector<Group> groups;
 };
 
 // Windhawk settings, filled by LoadSettings before anything reads them and
 // read lock-free by the UI thread and the worker.
 struct Settings {
-    std::atomic<int> columns;
     std::atomic<int> feedRefreshMin;
     std::atomic<int> steamNewsDays;
     std::atomic<int> pollSec;
     std::atomic<int> flipSec;
     std::atomic<int> tileAnimation;  // a TileAnimation
     std::atomic<int> toasts;
-    std::atomic<int> theme;
-    std::atomic<int> tileStyle;
-    std::atomic<int> background;
-    std::atomic<int> fullScreen;
-    std::atomic<int> iconStyle;
     std::atomic<int> fullScreenScale; // percent
     std::atomic<int> fullAppColumns;
     std::atomic<int> groupCells;
@@ -538,10 +487,6 @@ struct Settings {
     std::atomic<int> across;      // a FixedAcross
     std::atomic<int> upDown;      // a FixedUpDown
     std::atomic<int> edgePadding; // DIPs
-    // The backgroundPicture setting as PictureSource normalized it, read
-    // through PictureSetting.
-    std::mutex pictureMutex;
-    std::wstring picture;
 };
 
 // Values of the Start position settings (ApplyPlacement).
@@ -551,37 +496,45 @@ enum FixedUpDown { kUpDownBottom, kUpDownMiddle, kUpDownTop };
 // Values of the Live tile animation setting (Flip).
 enum TileAnimation { kAnimSlide, kAnimFlip };
 
-// One appearance choice: its Windhawk setting, also its layout.json key; the
-// names of its values in both, default first; their menu labels; and where
-// it lives in Layout and Settings.
+// One appearance choice: its layout.json key, also the old Windhawk
+// setting's (ReadOldSettings); the names of its values in both, default
+// first; their menu labels; and where it lives in Layout.
 struct ChoiceSpec {
     wchar_t const* key;
     wchar_t const* menu;
     std::array<wchar_t const*, 4> names;
     std::array<wchar_t const*, 4> labels;
-    Choice Layout::*field;
-    std::atomic<int> Settings::*setting;
+    int Layout::*field;
 };
 const ChoiceSpec kChoices[] = {
     {L"theme", L"Theme", {L"automatic", L"light", L"dark"},
-     {L"Automatic", L"Light", L"Dark"}, &Layout::theme, &Settings::theme},
+     {L"Automatic", L"Light", L"Dark"}, &Layout::theme},
     {L"tileStyle", L"Tile style", {L"metro", L"fluent", nullptr},
-     {L"Metro", L"Fluent", nullptr}, &Layout::tileStyle, &Settings::tileStyle},
+     {L"Metro", L"Fluent", nullptr}, &Layout::tileStyle},
     {L"background", L"Background", {L"acrylic", L"mica", L"flat", L"picture"},
-     {L"Acrylic", L"Mica", L"Flat color", L"Picture"}, &Layout::background,
-     &Settings::background},
+     {L"Acrylic", L"Mica", L"Flat color", L"Picture"}, &Layout::background},
     {L"fullScreen", L"Full screen", {L"off", L"on", nullptr},
-     {L"Off", L"On", nullptr}, &Layout::fullScreen, &Settings::fullScreen},
+     {L"Off", L"On", nullptr}, &Layout::fullScreen},
     {L"iconStyle", L"Icon style", {L"color", L"glass", nullptr},
-     {L"Color", L"Glass", nullptr}, &Layout::iconStyle, &Settings::iconStyle},
+     {L"Color", L"Glass", nullptr}, &Layout::iconStyle},
 };
 // The kChoices entry of the Background row, whose Picture value has a
 // Background picture child row (ShowCustomizeStart).
 constexpr int kBackgroundChoice = 2;
-// The kChoices entries for full screen mode, set only by its Windhawk
-// setting, and for icon style.
+// The kChoices entries for full screen mode, which the tile area menu sets
+// (ChooseAppearance) and Customize Start leaves out, and for icon style.
 constexpr int kFullScreenChoice = 3;
 constexpr int kIconStyleChoice = 4;
+static_assert(std::size(kChoices) == 5, "kUnsetColumns follows their bits");
+
+// The Windhawk settings that Customize Start replaced, as ReadOldSettings
+// found them: 0 columns, choice -1 or a blank picture for none.
+struct OldSettings {
+    int columns = 0;
+    std::array<int, std::size(kChoices)> choices;
+    std::wstring picture;
+    OldSettings() { choices.fill(-1); }
+};
 
 // The tile grid's sizes in px, defaulting to Windows 10's: a 48px Small tile
 // on a 52px cell, 6 cells a group.
@@ -644,7 +597,7 @@ bool g_layoutLoaded = false;
 // GLASS ICONS TESTER
 // Tests whether icons show in glass, as the Icon style choice in effect says.
 bool GlassIcons() {
-    return g_layout.iconStyle.value == kGlassIcons;
+    return g_layout.iconStyle == kGlassIcons;
 }
 
 
@@ -877,6 +830,7 @@ void RefreshSettingsPage();
 xc::TextBox FlushSettings();
 void CloseDropList(bool refocus);
 void ShowCustomizeStart();
+void ChooseAppearance(int choice, int value);
 void ShowCustomizeTile(int gi, int ti, std::wstring const& id);
 void DimReveal(bool animate);
 void ApplyPlacement();
@@ -902,6 +856,7 @@ void PruneSiteIcons();
 void ApplyTheme(bool dialog = true);
 void ApplyAppearance();
 bool ChooseBackgroundPicture(std::wstring const& text);
+std::wstring PictureSource(std::wstring const& text);
 
 
 // START DISPATCHER READER
@@ -926,7 +881,7 @@ void SetStartDispatcher(wui::Core::CoreDispatcher dispatcher) {
 // FULL SCREEN CHECKER
 // Checks whether the layout asks for full screen mode.
 bool IsFullScreen() {
-    return g_layout.fullScreen.value == kFullScreen;
+    return g_layout.fullScreen == kFullScreen;
 }
 
 
@@ -1571,8 +1526,6 @@ std::string LayoutToJson(Layout const& layout, int cells) {
     root.SetNamedValue(L"version", wj::JsonValue::CreateNumberValue(1));
     root.SetNamedValue(L"columns",
                        wj::JsonValue::CreateNumberValue(layout.columns));
-    root.SetNamedValue(L"columnsSetting",
-                       wj::JsonValue::CreateNumberValue(layout.columnsSetting));
     root.SetNamedValue(L"allApps",
                        wj::JsonValue::CreateBooleanValue(layout.allApps));
     if (layout.allAppsSeen >= 0) {
@@ -1584,23 +1537,12 @@ std::string LayoutToJson(Layout const& layout, int cells) {
         root.SetNamedValue(L"height", wj::JsonValue::CreateNumberValue(layout.height));
     }
     for (auto const& spec : kChoices) {
-        Choice const& c = layout.*spec.field;
-        root.SetNamedValue(spec.key,
-                           wj::JsonValue::CreateStringValue(spec.names[c.value]));
-        if (c.seen >= 0) {
-            root.SetNamedValue(std::wstring(spec.key) + L"Setting",
-                               wj::JsonValue::CreateStringValue(spec.names[c.seen]));
-        }
-    }
-    if (!layout.picture.empty()) {
-        root.SetNamedValue(L"backgroundPicture",
-                           wj::JsonValue::CreateStringValue(layout.picture));
-    }
-    if (layout.pictureSeen) {
         root.SetNamedValue(
-            L"backgroundPictureSetting",
-            wj::JsonValue::CreateStringValue(*layout.pictureSeen));
+            spec.key, wj::JsonValue::CreateStringValue(spec.names[layout.*spec.field]));
     }
+    // Written even when blank, so MigrateSettings never copies it again.
+    root.SetNamedValue(L"backgroundPicture",
+                       wj::JsonValue::CreateStringValue(layout.picture));
     root.SetNamedValue(L"cells", wj::JsonValue::CreateNumberValue(cells));
     wj::JsonArray jgroups;
     for (auto const& g : groups) {
@@ -1654,62 +1596,6 @@ void SaveLayout() {
 }
 
 
-// COLUMN RECONCILER
-// Reconciles g_layout's column count with the columnCount setting, which wins
-// only when it changed since last seen; returns true when the layout needs
-// saving.
-bool ReconcileColumns() {
-    int setting = g_settings.columns;
-    if (g_layout.columnsSetting == setting) {
-        return false;
-    }
-    // A layout saved before settings existed keeps its menu choice.
-    if (g_layout.columnsSetting != 0) {
-        g_layout.columns = setting;
-    }
-    g_layout.columnsSetting = setting;
-    return true;
-}
-
-
-// PICTURE SETTING READER
-// Reads the backgroundPicture setting as LoadSettings normalized it; safe on
-// any thread.
-std::wstring PictureSetting() {
-    std::lock_guard lock(g_settings.pictureMutex);
-    return g_settings.picture;
-}
-
-
-// APPEARANCE RECONCILER
-// Reconciles g_layout's theme, tile style, background, full screen mode, icon
-// style and background picture with their Windhawk settings, each of which
-// wins only when it changed since last seen; returns true when any value or
-// last-seen setting changed.
-// Unlike ReconcileColumns, a never-seen setting wins, since layouts saved
-// before these settings existed hold no menu choice to keep.
-bool ReconcileAppearance() {
-    bool changed = false;
-    for (auto const& spec : kChoices) {
-        Choice& c = g_layout.*spec.field;
-        int setting = g_settings.*spec.setting;
-        if (c.seen != setting) {
-            c.value = c.seen = setting;
-            changed = true;
-        }
-    }
-    std::wstring picture = PictureSetting();
-    if (g_layout.pictureSeen != picture) {
-        g_layout.picture = picture;
-        g_layout.pictureSeen = picture;
-        // Setting a picture again chooses it again, so a failed one is retried.
-        g_pictureFailed.clear();
-        changed = true;
-    }
-    return changed;
-}
-
-
 // ALL APPS RECONCILER
 // Reconciles g_layout's All apps choice with Windows' ShowAllAppsSection,
 // which wins only when it changed since last seen, or on first sight when the
@@ -1719,8 +1605,8 @@ bool ReconcileAllApps() {
         return false;
     }
     bool windows = g_allAppsWindows;
-    // As in ReconcileColumns, an older layout's choice holds, and Windows is
-    // brought in line with it.
+    // A layout saved before the mod followed this option holds its choice,
+    // and Windows is brought in line with it.
     if (g_layout.allAppsSeen < 0 && g_layout.allAppsChosen) {
         g_layout.allAppsSeen = g_allAppsWindows;
         Log(L"[start] All apps list keeps the layout's choice (%s), Windows "
@@ -1872,7 +1758,6 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
     Layout layout;
     layout.columns = std::clamp(
         (int)root.GetNamedNumber(L"columns", 2), 1, kMaxColumns);
-    layout.columnsSetting = (int)root.GetNamedNumber(L"columnsSetting", 0);
     layout.allApps = root.GetNamedBoolean(L"allApps", true);
     if (root.HasKey(L"allAppsWindows")) {
         layout.allAppsSeen = root.GetNamedBoolean(L"allAppsWindows", true);
@@ -1880,19 +1765,19 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
         layout.allAppsChosen = root.HasKey(L"allApps");
     }
     layout.height = std::clamp(root.GetNamedNumber(L"height", 0), 0.0, 10000.0);
-    // Missing in layouts saved before these choices, so never seen, and
-    // ReconcileAppearance gives them the settings, defaults unless changed.
-    for (auto const& spec : kChoices) {
-        Choice& c = layout.*spec.field;
-        c.value = IndexOf(spec.names, root.GetNamedString(spec.key, L""), 0);
-        c.seen = IndexOf(
-            spec.names,
-            root.GetNamedString(std::wstring(spec.key) + L"Setting", L""), -1);
+    // Older layouts' *Setting keys, the Windhawk values last seen, are
+    // ignored; a choice missing here is marked for MigrateSettings.
+    layout.unset = root.HasKey(L"columns") ? 0 : kUnsetColumns;
+    for (size_t i = 0; i < std::size(kChoices); i++) {
+        auto const& spec = kChoices[i];
+        layout.*spec.field =
+            IndexOf(spec.names, root.GetNamedString(spec.key, L""), 0);
+        if (!root.HasKey(spec.key)) layout.unset |= 1 << i;
     }
     layout.picture = root.GetNamedString(L"backgroundPicture", L"");
-    if (root.HasKey(L"backgroundPictureSetting")) {
-        layout.pictureSeen =
-            std::wstring(root.GetNamedString(L"backgroundPictureSetting", L""));
+    if (!root.HasKey(L"backgroundPicture") &&
+        !root.HasKey(L"backgroundPictureSetting")) {
+        layout.unset |= kUnsetPicture;
     }
     // Layouts saved before the tiles per group setting are 6 cells across.
     cells = (int)root.GetNamedNumber(L"cells", 6);
@@ -1911,6 +1796,83 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
 }
 
 
+// OLD SETTINGS READER
+// Reads the Windhawk settings that Customize Start replaced, values left in
+// Windhawk's own registry storage after their entries left the settings
+// block; each is unset (0, -1 or blank) where Windhawk holds none.
+OldSettings ReadOldSettings() {
+    // Windhawk's storage, not an API: Wh_Get*Setting may not read a value
+    // whose entry is no longer in the settings block.
+    static constexpr wchar_t kKey[] =
+        L"SOFTWARE\\Windhawk\\Engine\\Mods\\" WH_MOD_ID L"\\Settings";
+    OldSettings old;
+    // Reads string value `name`, "" when it is missing or not a string.
+    auto text = [](wchar_t const* name) {
+        DWORD size = 0;
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, kKey, name, RRF_RT_REG_SZ, nullptr,
+                         nullptr, &size) != ERROR_SUCCESS || size == 0) {
+            return std::wstring();
+        }
+        std::wstring value(size / sizeof(wchar_t), L'\0');
+        if (RegGetValueW(HKEY_LOCAL_MACHINE, kKey, name, RRF_RT_REG_SZ, nullptr,
+                         value.data(), &size) != ERROR_SUCCESS) {
+            return std::wstring();
+        }
+        value.resize(wcsnlen(value.c_str(), value.size()));
+        return value;
+    };
+    DWORD columns = 0, size = sizeof(columns);
+    if (RegGetValueW(HKEY_LOCAL_MACHINE, kKey, L"columnCount", RRF_RT_REG_DWORD,
+                     nullptr, &columns, &size) == ERROR_SUCCESS) {
+        old.columns = (int)std::min<DWORD>(columns, kMaxColumns);
+    }
+    for (size_t i = 0; i < std::size(kChoices); i++) {
+        old.choices[i] = IndexOf(kChoices[i].names, text(kChoices[i].key), -1);
+    }
+    old.picture = PictureSource(text(L"backgroundPicture"));
+    return old;
+}
+
+
+// OLD SETTINGS COPIER
+// Copies into `layout` each of `old`'s values that layout.json held no
+// choice for (Layout::unset), then clears those marks; returns true when it
+// copied any.
+bool CopyOldSettings(Layout& layout, OldSettings const& old) {
+    bool copied = false;
+    if ((layout.unset & kUnsetColumns) && old.columns > 0) {
+        layout.columns = old.columns;
+        Log(L"[layout] group columns copied from Windhawk: %d", old.columns);
+        copied = true;
+    }
+    for (size_t i = 0; i < std::size(kChoices); i++) {
+        if ((layout.unset & (1 << i)) && old.choices[i] >= 0) {
+            layout.*kChoices[i].field = old.choices[i];
+            Log(L"[layout] %s copied from Windhawk: %s", kChoices[i].key,
+                kChoices[i].names[old.choices[i]]);
+            copied = true;
+        }
+    }
+    if ((layout.unset & kUnsetPicture) && !old.picture.empty()) {
+        layout.picture = old.picture;
+        Log(L"[layout] background picture copied from Windhawk: %s",
+            old.picture.c_str());
+        copied = true;
+    }
+    layout.unset = 0;
+    return copied;
+}
+
+
+// SETTINGS MIGRATOR
+// Migrates the old Windhawk settings into g_layout where it holds no choice
+// of its own (CopyOldSettings), reading the registry only then; returns true
+// when it copied any, for the caller to save.
+bool MigrateSettings() {
+    return g_layout.unset && CopyOldSettings(g_layout, ReadOldSettings());
+}
+
+
 // What LoadLayout made of layout.json.
 enum class LayoutLoad {
     Loaded,      // g_layout holds it
@@ -1922,8 +1884,8 @@ enum class LayoutLoad {
 // LAYOUT LOADER
 // Loads the layout file (LayoutFromJson) into g_layout, first syncing the
 // tile grid to the settings (SyncGrid, which can reflow the layout kept
-// otherwise), reconciling its column count, appearance and All apps choice,
-// and giving cells to tiles saved without them.
+// otherwise), migrating old Windhawk settings (MigrateSettings), reconciling
+// its All apps choice, and giving cells to tiles saved without them.
 // - Absent: there is no file, or it did not parse, an empty one included,
 //   and was moved aside to layout.json.bad.
 // - Unreadable: it could not be opened, read or moved aside now, so it is
@@ -1989,8 +1951,7 @@ LayoutLoad LoadLayout() {
     }
     g_layout = std::move(*layout);
     g_layoutLoaded = true;
-    bool save = ReconcileColumns();
-    save |= ReconcileAppearance();
+    bool save = MigrateSettings();
     save |= ReconcileAllApps();
     if (unplaced) {
         Log(L"[layout] gave cells to tiles saved without them");
@@ -2030,7 +1991,7 @@ void SeedLayout() {
     for (size_t i = 0; g.tiles.size() < 6 && i < g_apps.size(); i++) {
         g.tiles.push_back(NewTile(g_apps[i].id));
     }
-    // Keeps a hamburger click, a resize and the appearance on screen, which
+    // Keeps a hamburger click, a resize, the appearance and columns, which
     // came from Inject or a menu choice before the first layout existed.
     Layout seeded;
     seeded.allApps = g_layout.allApps;
@@ -2040,11 +2001,10 @@ void SeedLayout() {
     seeded.tileStyle = g_layout.tileStyle;
     seeded.background = g_layout.background;
     seeded.picture = g_layout.picture;
-    seeded.pictureSeen = g_layout.pictureSeen;
     seeded.fullScreen = g_layout.fullScreen;
     seeded.iconStyle = g_layout.iconStyle;
+    seeded.columns = g_layout.columns;
     g_layout = std::move(seeded);
-    g_layout.columns = g_layout.columnsSetting = g_settings.columns;
     g_layout.groups.push_back(std::move(g));
     g_layoutLoaded = true;
     SaveLayout();
@@ -2067,6 +2027,8 @@ bool EnsureLayout() {
     if (g_names.empty()) {
         return false;
     }
+    // Before the first save, so old Windhawk settings are kept.
+    MigrateSettings();
     if (g_layout.groups.empty()) {
         SeedLayout();
     } else {
@@ -10086,7 +10048,7 @@ wui::Color MetroFill() {
 // Makes a tile's fill for the tile style and theme: the accent in Metro, the
 // theme's surface color in Fluent; hover lights it from above (AddReveal).
 xm::Brush TileFill() {
-    if (g_layout.tileStyle.value == kFluent) {
+    if (g_layout.tileStyle == kFluent) {
         // Translucent, so the backdrop shows through as it does around tiles.
         return g_dark ? Brush(0x1F, 0xFF, 0xFF, 0xFF) : Brush(0xB3, 0xFF, 0xFF, 0xFF);
     }
@@ -11013,7 +10975,7 @@ bool MakeRevealLights(RevealRegion& rg, RevealItem& it) {
             rg.level = compositor.CreatePropertySet();
             rg.level.InsertScalar(L"Level", 0);
         }
-        bool fluent = g_layout.tileStyle.value == kFluent;
+        bool fluent = g_layout.tileStyle == kFluent;
         float reach = RevealReach(rg);
         // White on dark, black on light, as Windows 10 lit: a Metro tile is
         // dark in both themes (BuildTile), the backdrop and a Fluent tile
@@ -11399,7 +11361,7 @@ constexpr double kRailInsetY = 2;
 // Insets a rail button to a rounded 40px square inside the 48px rail in the
 // Fluent tile style, or makes it the rail's 48px square in Metro.
 void InsetRailButton(xc::Button const& b) {
-    if (g_layout.tileStyle.value == kFluent) {
+    if (g_layout.tileStyle == kFluent) {
         b.Width(kRailWidth - 2 * kRailInsetX);
         b.Height(kRailWidth - 2 * kRailInsetX);
         b.Margin(ThicknessHelper::FromLengths(kRailInsetX, kRailInsetY,
@@ -11683,7 +11645,7 @@ void InsetRail() {
     };
     if (auto frame = g_rail.try_as<xc::Grid>()) {
         walk(frame, walk);
-        if (g_layout.tileStyle.value == kFluent) {
+        if (g_layout.tileStyle == kFluent) {
             frame.Padding(ThicknessHelper::FromLengths(0, kRailInsetY, 0,
                                                        kRailInsetY));
         } else {
@@ -12245,7 +12207,7 @@ UIElement BuildAppRow(AppEntry const& app) {
     row.ColumnDefinitions().Append(xc::ColumnDefinition());
 
     // Metro only: a Fluent list keeps bare glass icons.
-    bool plated = GlassIcons() && g_layout.tileStyle.value == kMetro;
+    bool plated = GlassIcons() && g_layout.tileStyle == kMetro;
     auto img = AppImage(app.id, plated ? 24 : 28, false, true);
     FrameworkElement icon = img;
     if (plated) {
@@ -13682,7 +13644,7 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
     if (tile.recentShade) {
         // FaceFrame's shade at the 45% a feed headline uses.
         auto color = wui::ColorHelper::FromArgb(0, 0, 0, 0);
-        if (g_layout.tileStyle.value == kMetro) {
+        if (g_layout.tileStyle == kMetro) {
             color = TileFill().as<xm::SolidColorBrush>().Color();
         }
         color.A = 45 * 255 / 100;
@@ -14641,7 +14603,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
                            : std::vector<FrameworkElement>{};
 
     xc::Grid host;
-    if (g_layout.tileStyle.value == kFluent) {
+    if (g_layout.tileStyle == kFluent) {
         // Here, not on the tile, whose shadow reaches past it (AddElevation).
         try {
             RoundCorners(Hosting::ElementCompositionPreview::GetElementVisual(host),
@@ -14674,7 +14636,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
             // keeps a clear fill for hit-testing.
             auto fill = tileRoot.Background();
             tileRoot.Background(Brush(0, 0, 0, 0));
-            bool fluent = g_layout.tileStyle.value == kFluent;
+            bool fluent = g_layout.tileStyle == kFluent;
             for (auto& face : faces) {
                 xc::Grid card;
                 card.Background(fill);
@@ -16482,7 +16444,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     xc::Canvas::SetTop(t, tile.row * g_grid.cell);
     // Moved by PreviewDrop during a drag.
     t.RenderTransform(xm::TranslateTransform());
-    bool fluent = g_layout.tileStyle.value == kFluent;
+    bool fluent = g_layout.tileStyle == kFluent;
     if (fluent) {
         // Rounds the fill; AttachLiveFaces rounds the faces and images on it.
         t.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
@@ -17048,7 +17010,7 @@ UIElement BuildGroup(int gi) {
     xc::Border slot;
     slot.BorderThickness(ThicknessHelper::FromUniformLength(2));
     slot.BorderBrush(g_dark ? Brush(0xB3, 0xFF, 0xFF, 0xFF) : Brush(0x99, 0, 0, 0));
-    if (g_layout.tileStyle.value == kFluent) {
+    if (g_layout.tileStyle == kFluent) {
         slot.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
     }
     slot.IsHitTestVisible(false);
@@ -17454,9 +17416,9 @@ void RefitColumns() {
 
 // TILE AREA BUILDER
 // Builds the scrolling tile area, which tracks the pointer for Reveal and whose
-// right-click menu opens Customize Start and adds feed, website, gallery and
-// Steam game tiles to the group right-clicked, else the first group
-// (MenuGroupTiles).
+// right-click menu opens Customize Start, turns full screen mode on and off,
+// and adds feed, website, gallery and Steam game tiles to the group
+// right-clicked, else the first group (MenuGroupTiles).
 UIElement BuildTileArea() {
     xc::ScrollViewer scroll;
     // Before RenderTiles, whose FitStart shows or hides it (EndSlide).
@@ -17477,6 +17439,14 @@ UIElement BuildTileArea() {
         menu.Items().Append(MenuItem(L"Customize...", [] {
             ShowCustomizeStart();
         }));
+        xc::ToggleMenuFlyoutItem full;
+        full.Text(kChoices[kFullScreenChoice].menu);
+        full.IsChecked(IsFullScreen());
+        full.Click([](auto&&, auto&&) {
+            ChooseAppearance(kFullScreenChoice,
+                             IsFullScreen() ? kWindowed : kFullScreen);
+        });
+        menu.Items().Append(full);
         menu.Items().Append(xc::MenuFlyoutSeparator());
         menu.Items().Append(MenuItem(L"Add RSS feed tile...", [key] {
             ShowFeedDialog(L"Add RSS feed tile", L"", L"Add tile",
@@ -17903,7 +17873,7 @@ xc::Button DialogButton(std::wstring const& label, bool primary,
     button.Content(winrt::box_value(label));
     button.MinWidth(96);
     button.CornerRadius(CornerRadiusHelper::FromUniformRadius(
-        g_layout.tileStyle.value == kFluent ? kTileRadius : 0));
+        g_layout.tileStyle == kFluent ? kTileRadius : 0));
     if (primary) {
         using wui::ViewManagement::UIColorType;
         auto accent = wui::ViewManagement::UISettings().GetColorValue(
@@ -18044,7 +18014,7 @@ xc::StackPanel BuildBrowseRow(DialogSpec const& spec) {
 // Builds the card for `spec`: its title, the text box, any Browse row or
 // pick list, an error line, then the primary button and Cancel.
 xc::Border BuildDialogCard(DialogSpec const& spec) {
-    bool fluent = g_layout.tileStyle.value == kFluent;
+    bool fluent = g_layout.tileStyle == kFluent;
     xc::Border card;
     card.MaxWidth(400);
     card.VerticalAlignment(VerticalAlignment::Center);
@@ -18185,7 +18155,7 @@ void DrawDialog() {
     lifted.Margin(card.Margin());
     card.Margin(ThicknessHelper::FromUniformLength(0));
     lifted.Children().Append(card);
-    auto const& spec = g_layout.tileStyle.value == kFluent ? kDialogShadow
+    auto const& spec = g_layout.tileStyle == kFluent ? kDialogShadow
                                                            : kSquareDialogShadow;
     auto shadow = AddShadow(lifted, spec);
     // Sized to the card, or it would stretch the Grid to the dialog layer.
@@ -18337,7 +18307,7 @@ void RunLater(std::function<void()> fn) {
 // Fluent, square in Metro.
 CornerRadius StyleCorners(double radius = kTileRadius) {
     return CornerRadiusHelper::FromUniformRadius(
-        g_layout.tileStyle.value == kFluent ? radius : 0);
+        g_layout.tileStyle == kFluent ? radius : 0);
 }
 
 
@@ -19383,8 +19353,8 @@ wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
 // Detects whether Start is dark: the theme choice, or in Automatic whether
 // Windows apps use dark mode, from the app background colour.
 bool IsDarkMode() {
-    if (g_layout.theme.value != kAutomatic) {
-        return g_layout.theme.value == kDark;
+    if (g_layout.theme != kAutomatic) {
+        return g_layout.theme == kDark;
     }
     auto bg = wui::ViewManagement::UISettings().GetColorValue(
         wui::ViewManagement::UIColorType::Background);
@@ -19831,7 +19801,7 @@ void BuildBackdrop() {
         g_root.Children().Append(blurHost);
         g_root.Children().Append(tint);
         // Makes the first brush here, as a failing one drops the backdrop.
-        SwitchBackdrop(g_layout.background.value);
+        SwitchBackdrop(g_layout.background);
     } catch (winrt::hresult_error const& e) {
         Log(L"[backdrop] composition backdrop failed, using acrylic: %08X",
             e.code().value);
@@ -19848,7 +19818,7 @@ void BuildBackdrop() {
 void RoundFrame() {
     // Full screen meets the screen's edges, where rounding would show gaps.
     float radius =
-        g_layout.tileStyle.value == kFluent && !IsFullScreen() ? kFrameRadius : 0;
+        g_layout.tileStyle == kFluent && !IsFullScreen() ? kFrameRadius : 0;
     auto corners = CornerRadiusHelper::FromUniformRadius(radius);
     g_root.CornerRadius(corners);
     for (auto const& tint : {g_tintLayer, g_pictureTint}) {
@@ -19945,7 +19915,7 @@ void ApplyTheme(bool dialog) {
     if (!g_root) {
         return;
     }
-    int asked = g_layout.background.value;
+    int asked = g_layout.background;
     int shown = g_tintLayer ? SwitchBackdrop(asked)
                             : asked == kFlat ? kFlat : kAcrylic;
     // Checked after SwitchBackdrop, which drops the composition backdrop when
@@ -20042,11 +20012,11 @@ void ApplyScreenMode() {
 void ApplyAppearance() {
     Log(L"[theme] theme %s, tiles %s, background %s, full screen %s, "
         L"icons %s",
-        kChoices[0].names[g_layout.theme.value],
-        kChoices[1].names[g_layout.tileStyle.value],
-        kChoices[2].names[g_layout.background.value],
-        kChoices[kFullScreenChoice].names[g_layout.fullScreen.value],
-        kChoices[kIconStyleChoice].names[g_layout.iconStyle.value]);
+        kChoices[0].names[g_layout.theme],
+        kChoices[1].names[g_layout.tileStyle],
+        kChoices[2].names[g_layout.background],
+        kChoices[kFullScreenChoice].names[g_layout.fullScreen],
+        kChoices[kIconStyleChoice].names[g_layout.iconStyle]);
     // First, as the frame's corners follow it (RoundFrame).
     ApplyScreenMode();
     ApplyTheme();
@@ -20067,12 +20037,22 @@ void ApplyAppearance() {
 }
 
 
+// APPEARANCE CHOOSER
+// Chooses value `value` of kChoices[`choice`], saves it and applies it at once
+// (ApplyAppearance).
+void ChooseAppearance(int choice, int value) {
+    g_layout.*kChoices[choice].field = value;
+    if (g_layoutLoaded) {
+        SaveLayout();
+    }
+    ApplyAppearance();
+}
+
+
 // BACKGROUND PICTURE CHOOSER
 // Chooses `text`, a picture's path or http(s) URL, as the background picture
 // and shows it, turning Background to Picture, or clears it for blank text;
 // returns false, changing nothing, for text naming no picture (PictureSource).
-// Like Customize Start's choices, it holds until the backgroundPicture
-// setting next changes.
 bool ChooseBackgroundPicture(std::wstring const& text) {
     std::wstring picture = PictureSource(text);
     bool blank = Trim(text).empty();
@@ -20083,9 +20063,9 @@ bool ChooseBackgroundPicture(std::wstring const& text) {
     // Chosen again, even the same picture loads afresh.
     g_pictureFailed.clear();
     g_backdropAsked = -1;
-    bool switched = !blank && g_layout.background.value != kPicture;
+    bool switched = !blank && g_layout.background != kPicture;
     if (switched) {
-        g_layout.background.value = kPicture;
+        g_layout.background = kPicture;
     }
     Log(L"[backdrop] picture chosen: %s", blank ? L"none" : picture.c_str());
     if (g_layoutLoaded) {
@@ -20146,8 +20126,8 @@ void OnColorValuesChanged() {
 // (ApplyAppearance), which also redraws the dialog in a new theme or style.
 void PreviewAppearance(int choice, int value) {
     auto& c = g_layout.*kChoices[choice].field;
-    if (c.value != value) {
-        c.value = value;
+    if (c != value) {
+        c = value;
         ApplyAppearance();
     }
 }
@@ -20155,20 +20135,16 @@ void PreviewAppearance(int choice, int value) {
 
 // CUSTOMIZE START SHOWER
 // Shows the Customize Start dialog: Theme, Tile style, Background, Icon
-// style and Group columns, each previewed at once; OK saves them, each
-// holding until its Windhawk setting next changes (ReconcileAppearance,
-// ReconcileColumns), and Cancel puts back each whose setting has not changed
-// since the dialog opened.
+// style and Group columns, each previewed at once; OK saves them, and Cancel
+// puts them back as they were on opening.
 void ShowCustomizeStart() {
-    // Each choice's value and last-seen setting on opening, then the columns'.
-    std::vector<Choice> before;
+    // Each choice's value on opening, then the columns and picture.
+    std::vector<int> before;
     for (auto const& spec : kChoices) {
         before.push_back(g_layout.*spec.field);
     }
     int columns = g_layout.columns;
-    int columnsSetting = g_layout.columnsSetting;
     std::wstring picture = g_layout.picture;
-    auto pictureSeen = g_layout.pictureSeen;
     // Set once OK or Cancel ends the dialog, as the picture box can still
     // commit after that, as it loses focus.
     auto done = std::make_shared<bool>(false);
@@ -20180,7 +20156,7 @@ void ShowCustomizeStart() {
             for (auto label : kChoices[ci].labels) {
                 if (label) names.push_back(label);
             }
-            return SettingsDropdown(names, (g_layout.*kChoices[ci].field).value,
+            return SettingsDropdown(names, g_layout.*kChoices[ci].field,
                                     [ci](int v) { PreviewAppearance(ci, v); });
         };
         rows.Children().Append(RowCard(
@@ -20217,7 +20193,7 @@ void ShowCustomizeStart() {
                                box, kRowChild | kRowBelow);
             // Usable only while Background is Picture; the dialog redraws on
             // every appearance change, so this follows it.
-            if (g_layout.background.value != kPicture) {
+            if (g_layout.background != kPicture) {
                 row.Opacity(0.4);
                 row.IsHitTestVisible(false);
             }
@@ -20241,13 +20217,10 @@ void ShowCustomizeStart() {
         *done = true;
         if (g_layoutLoaded) SaveLayout();
     };
-    page->cancel = [done, before, columns, columnsSetting, picture,
-                    pictureSeen] {
+    page->cancel = [done, before, columns, picture] {
         *done = true;
         bool appearance = false;
-        // As for the choices, unless the backgroundPicture setting has won.
-        if (g_layout.pictureSeen == pictureSeen &&
-            g_layout.picture != picture) {
+        if (g_layout.picture != picture) {
             g_layout.picture = picture;
             g_pictureFailed.clear();
             g_backdropAsked = -1;
@@ -20255,17 +20228,13 @@ void ShowCustomizeStart() {
         }
         for (int ci = 0; ci < (int)std::size(kChoices); ci++) {
             auto& c = g_layout.*kChoices[ci].field;
-            // A setting changed meanwhile has won (ReconcileAppearance), and
-            // full screen has no row here to have previewed.
-            if (ci == kFullScreenChoice || c.seen != before[ci].seen) continue;
-            appearance |= c.value != before[ci].value;
-            c.value = before[ci].value;
+            // Full screen has no row here to have previewed.
+            if (ci == kFullScreenChoice) continue;
+            appearance |= c != before[ci];
+            c = before[ci];
         }
-        bool regroup = false;
-        if (g_layout.columnsSetting == columnsSetting) {
-            regroup = g_layout.columns != columns;
-            g_layout.columns = columns;
-        }
+        bool regroup = g_layout.columns != columns;
+        g_layout.columns = columns;
         if (appearance) {
             ApplyAppearance();
         } else if (regroup) {
@@ -21542,7 +21511,7 @@ double FrameWidth() {
 // edge padding setting, but at least Windows 11's gap with Fluent tiles.
 double EdgePadding() {
     double pad = g_settings.edgePadding;
-    return g_layout.tileStyle.value == kFluent ? std::max(pad, kScreenMargin) : pad;
+    return g_layout.tileStyle == kFluent ? std::max(pad, kScreenMargin) : pad;
 }
 
 
@@ -22964,9 +22933,9 @@ void Inject() {
         }
         LoadLayout();
         ReconcileMissingTiles();
-        // With no layout yet, the appearance comes from the settings alone.
+        // With no layout yet, the old Windhawk settings still apply.
         if (!g_layoutLoaded) {
-            ReconcileAppearance();
+            MigrateSettings();
         }
         // A new UI opens on full screen's tiles, if full screen is on.
         g_fullShown = IsFullScreen();
@@ -23490,7 +23459,6 @@ void LoadSettings() {
         int v = Wh_GetIntSetting(name);
         return v ? std::clamp(v, lo, hi) : fallback;
     };
-    g_settings.columns = number(L"columnCount", 2, 1, kMaxColumns);
     g_settings.feedRefreshMin = number(L"feedRefreshMinutes", 15, 1, 1440);
     g_settings.steamNewsDays = number(L"steamNewsDays", 7, 1, 365);
     g_settings.pollSec = number(L"notificationPollSeconds", 10, 2, 300);
@@ -23502,10 +23470,6 @@ void LoadSettings() {
     g_settings.groupGap = number(L"groupGap", 24, 8, 96);
     g_settings.fullScreenScale = number(L"fullScreenTileScale", 125, 100, 200);
     g_settings.fullAppColumns = number(L"fullScreenAppColumns", 3, 1, 6);
-    // A missing or unknown value reads as its first, default, name.
-    for (auto const& spec : kChoices) {
-        g_settings.*spec.setting = IndexOf(spec.names, StringSetting(spec.key), 0);
-    }
     // Two cells per Medium tile; a missing value reads "", which is 3.
     g_settings.groupCells = StringSetting(L"mediumTilesAcross") == L"4" ? 8 : 6;
     // Indexes a string setting's value among `names`, the default first, so a
@@ -23525,62 +23489,37 @@ void LoadSettings() {
         option(L"liveTileAnimation", {L"slide", L"flip"});
     // 0 is both the default and what a missing value reads.
     g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
-    std::wstring picture = StringSetting(L"backgroundPicture");
-    std::wstring source = PictureSource(picture);
-    if (source.empty() && !Trim(picture).empty()) {
-        Log(L"[settings] background picture %s names no picture", picture.c_str());
-    }
-    {
-        std::lock_guard lock(g_settings.pictureMutex);
-        g_settings.picture = source;
-    }
-    Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
-        L"%ds by %s, %d toasts, theme %s, tiles %s, background %s, %d "
-        L"cells a group, %dpx tiles %dpx apart, columns %dpx apart, groups "
-        L"%dpx apart",
-        g_settings.columns.load(), g_settings.feedRefreshMin.load(),
-        g_settings.pollSec.load(), g_settings.flipSec.load(),
+    Log(L"[settings] feeds every %dmin, poll every %ds, flip every %ds by %s, "
+        L"%d toasts, %d cells a group, %dpx tiles %dpx apart, columns %dpx "
+        L"apart, groups %dpx apart",
+        g_settings.feedRefreshMin.load(), g_settings.pollSec.load(),
+        g_settings.flipSec.load(),
         g_settings.tileAnimation == kAnimFlip ? L"3D flip" : L"slide",
-        g_settings.toasts.load(),
-        kChoices[0].names[g_settings.theme.load()],
-        kChoices[1].names[g_settings.tileStyle.load()],
-        kChoices[2].names[g_settings.background.load()],
-        g_settings.groupCells.load(), g_settings.tileSize.load(),
-        g_settings.tileGap.load(), g_settings.columnGap.load(),
-        g_settings.groupGap.load());
-    Log(L"[settings] position %d (across %d, up and down %d), edge padding %dpx, "
-        L"full screen %s at %d%%, icon style %s, background picture %s",
+        g_settings.toasts.load(), g_settings.groupCells.load(),
+        g_settings.tileSize.load(), g_settings.tileGap.load(),
+        g_settings.columnGap.load(), g_settings.groupGap.load());
+    Log(L"[settings] position %d (across %d, up and down %d), edge padding "
+        L"%dpx, full screen tiles at %d%%",
         g_settings.position.load(), g_settings.across.load(),
         g_settings.upDown.load(), g_settings.edgePadding.load(),
-        kChoices[kFullScreenChoice].names[g_settings.fullScreen.load()],
-        g_settings.fullScreenScale.load(),
-        kChoices[kIconStyleChoice].names[g_settings.iconStyle.load()],
-        source.empty() ? L"none" : source.c_str());
+        g_settings.fullScreenScale.load());
 }
 
 
 // SETTINGS APPLIER
-// Applies reloaded settings on Start's UI thread: re-themes for a new theme,
-// tile style, background or full screen mode, redraws the tiles for those, a
-// new column count, tile grid, toast count, Steam news age or live tile
-// animation, pulls each live tile's next flip within the new interval, and
-// places Start again (ApplyPlacement).
+// Applies reloaded settings on Start's UI thread: redraws the tiles for a new
+// tile grid, toast count, Steam news age or live tile animation, pulls each
+// live tile's next flip within the new interval, and places Start again
+// (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
         return;
     }
-    bool look = ReconcileAppearance();
-    bool columns = g_layoutLoaded && ReconcileColumns();
-    if ((look || columns) && g_layoutLoaded) {
-        SaveLayout();
-    }
-    if (look) {
-        ApplyAppearance();
-    } else if (columns || g_settings.toasts != g_toastsRendered ||
-               g_settings.steamNewsDays != g_newsDaysRendered ||
-               g_settings.tileAnimation != g_animationRendered ||
-               GridFromSettings() != g_grid) {
+    if (g_settings.toasts != g_toastsRendered ||
+        g_settings.steamNewsDays != g_newsDaysRendered ||
+        g_settings.tileAnimation != g_animationRendered ||
+        GridFromSettings() != g_grid) {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();
     }
