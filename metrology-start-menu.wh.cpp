@@ -466,6 +466,8 @@ struct Layout {
     int groupCells = 6;
     // The background picture, a full path or http(s) URL (PictureSource).
     std::wstring picture;
+    // Shade: whether the tint lies over a Picture or Wallpaper background.
+    bool shade = true;
     // Not saved: the kUnset bits of the choices layout.json held no value
     // for, which MigrateSettings fills once from the old Windhawk settings.
     int unset = kUnsetAll;
@@ -1628,6 +1630,11 @@ std::string LayoutToJson(Layout const& layout, int cells) {
     // Written even when blank, so MigrateSettings never copies it again.
     root.SetNamedValue(L"backgroundPicture",
                        wj::JsonValue::CreateStringValue(layout.picture));
+    // Written only when off, so a layout never changed saves as before.
+    if (!layout.shade) {
+        root.SetNamedValue(L"backgroundShade",
+                           wj::JsonValue::CreateBooleanValue(false));
+    }
     // LayoutFromJson reads it back as Tiles per group too.
     root.SetNamedValue(L"cells", wj::JsonValue::CreateNumberValue(cells));
     wj::JsonArray jgroups;
@@ -1861,6 +1868,7 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
         if (!root.HasKey(spec.key)) layout.unset |= 1 << i;
     }
     layout.picture = root.GetNamedString(L"backgroundPicture", L"");
+    layout.shade = root.GetNamedBoolean(L"backgroundShade", true);
     if (!root.HasKey(L"backgroundPicture") &&
         !root.HasKey(L"backgroundPictureSetting")) {
         layout.unset |= kUnsetPicture;
@@ -19559,6 +19567,17 @@ void LogBackdropContext() {
 // gives text over 4.5:1 contrast.
 constexpr uint8_t kPictureTintDark = 0xA6;
 constexpr uint8_t kPictureTintLight = 0x99;
+
+
+// PICTURE TINT MEASURER
+// Measures the tint's opacity over a Picture or Wallpaper background: none
+// while Shade is off, else kPictureTintDark or kPictureTintLight.
+uint8_t PictureTint() {
+    if (!g_layout.shade) {
+        return 0;
+    }
+    return g_dark ? kPictureTintDark : kPictureTintLight;
+}
 // The most a background picture file may weigh, so a stray huge file cannot
 // fill memory.
 constexpr LONGLONG kPictureMaxBytes = 64LL << 20;
@@ -20581,11 +20600,11 @@ void ApplyTheme(bool dialog) {
         } else if (shown == kAcrylic) {
             tint.A = g_dark ? 0xA6 : 0x99;
         } else if (shown == kPicture || shown == kWallpaper) {
-            tint.A = g_dark ? kPictureTintDark : kPictureTintLight;
+            tint.A = PictureTint();
         }
         g_tintLayer.Background(xm::SolidColorBrush(tint));
     } else if (shown == kPicture) {
-        tint.A = g_dark ? kPictureTintDark : kPictureTintLight;
+        tint.A = PictureTint();
         g_pictureTint.Background(xm::SolidColorBrush(tint));
     } else if (shown == kFlat) {
         g_root.Background(xm::SolidColorBrush(tint));
@@ -20803,7 +20822,7 @@ void PreviewGroupCells(int cells, int opening, TileCells const& tileCells) {
 // choices, and Cancel puts them back as they were on opening.
 void ShowCustomizeStart() {
     // Each choice's value on opening, then the columns, tiles per group,
-    // the tiles' cells for those and the picture.
+    // the tiles' cells for those, the picture and Shade.
     std::vector<int> before;
     for (auto const& spec : kChoices) {
         before.push_back(g_layout.*spec.field);
@@ -20813,6 +20832,7 @@ void ShowCustomizeStart() {
     auto tileCells =
         std::make_shared<TileCells>(RecordTileCells(g_layout.groups));
     std::wstring picture = g_layout.picture;
+    bool shade = g_layout.shade;
     // Set once OK or Cancel ends the dialog, as the picture box can still
     // commit after that, as it loses focus.
     auto done = std::make_shared<bool>(false);
@@ -20868,6 +20888,22 @@ void ShowCustomizeStart() {
                 row.IsHitTestVisible(false);
             }
             kids.Children().Append(row);
+            auto shadeRow = RowCard(
+                L"Shade",
+                L"The theme's tint over the picture or wallpaper, so text "
+                L"stays readable. Off shows it at full strength.",
+                SettingsSwitch(g_layout.shade, [](bool on) {
+                    g_layout.shade = on;
+                    ApplyTheme(false);
+                }),
+                kRowChild);
+            // Acrylic, Mica and Flat color keep their tint whatever it says.
+            if (g_layout.background != kPicture &&
+                g_layout.background != kWallpaper) {
+                shadeRow.Opacity(0.4);
+                shadeRow.IsHitTestVisible(false);
+            }
+            kids.Children().Append(shadeRow);
         });
         rows.Children().Append(RowCard(
             L"Icon style",
@@ -20934,9 +20970,10 @@ void ShowCustomizeStart() {
         *done = true;
         if (g_layoutLoaded) SaveLayout();
     };
-    page->cancel = [done, before, columns, cells, tileCells, picture] {
+    page->cancel = [done, before, columns, cells, tileCells, picture, shade] {
         *done = true;
-        bool appearance = false;
+        bool appearance = g_layout.shade != shade;
+        g_layout.shade = shade;
         if (g_layout.picture != picture) {
             g_layout.picture = picture;
             g_pictureFailed.clear();

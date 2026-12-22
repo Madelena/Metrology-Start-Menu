@@ -256,7 +256,7 @@ that made the change finishes before its element is destroyed.
 
 ```cpp
 Layout { columns; allApps; height; theme, tileStyle, background,
-         fullScreen, iconStyle; picture; unset; groups; }
+         fullScreen, iconStyle; picture; shade; unset; groups; }
 Group  { name; column; tiles; missing; key; }
 Tile   { id; size; live; row; col; label; image; siteName; siteIcon;
          sources; feeds; notes; galleries; feedLook; ... }
@@ -660,6 +660,10 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   color and monitor (`g_wallpaperKey`) skips painting when an opening finds
   nothing changed; a read that fails (`FailWallpaper`) shows acrylic until
   one succeeds.
+- **Shade.** `PictureTint` gives the tint's opacity over a picture or the
+  wallpaper, 0 while `Layout::shade` is off, saved as `backgroundShade`
+  only when off; `ApplyTheme` uses it for the composition tint and for
+  `ShowFallbackPicture`'s.
 - **Tile style.** `TileFill` is `MetroFill`, the darker accent, in Metro,
   where tiles request the dark theme for white text, and the theme's
   surface colour in Fluent. Fluent tiles get rounded corners and elevation

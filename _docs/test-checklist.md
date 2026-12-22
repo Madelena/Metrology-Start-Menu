@@ -100,6 +100,10 @@ below damages the layout, close Start, copy the backup over
       Center and Span (Settings > Personalization > Background), a solid
       color, and a second monitor with another wallpaper; change the
       wallpaper and reopen Start: the new one shows.
+- [ ] Customize Start, Background, Shade: with Picture or Wallpaper, turn
+      it off: the background shows untinted, in light and dark. Turn it on:
+      the tint is back. Turn it off and press Cancel: the tint is back. With
+      Acrylic, Mica or Flat color the switch is greyed out.
 - [ ] Open Customize Start again, move the Group columns slider, press OK.
       The column count stays after Start is closed and opened.
 - [ ] Customize Start, Live tile animation: pick the other one; live tiles
