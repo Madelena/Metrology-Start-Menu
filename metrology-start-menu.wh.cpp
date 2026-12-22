@@ -691,8 +691,12 @@ xc::Grid g_pictureTint{nullptr};
 // g_backdropSprite placed over Start's monitor, and the canvas it shows.
 wc::SpriteVisual g_wallpaperVisual{nullptr};
 xm::LoadedImageSurface g_wallpaperSurface{nullptr};
-// What the canvas was painted from (WallpaperKey), "" for none yet; the
-// monitor it covers in screen px; and the desktop's background color.
+// A newer canvas still loading, which replaces the one shown only once loaded
+// (TakeWallpaper), so the old wallpaper stays up meanwhile.
+xm::LoadedImageSurface g_wallpaperNext{nullptr};
+// The key ReadWallpaper builds from the wallpaper's file, position, color and
+// monitor for the canvas shown, "" for none yet; the monitor it covers in
+// screen px; and the desktop's background color.
 std::wstring g_wallpaperKey;
 RECT g_wallpaperMonitor{};
 COLORREF g_wallpaperColor = 0;
@@ -701,8 +705,11 @@ COLORREF g_wallpaperColor = 0;
 bool g_wallpaperFailed = false;
 bool g_wallpaperReading = false;
 bool g_wallpaperAgain = false;
-// Whether SwitchBackdrop last saw the wallpaper failed, as it shows acrylic.
-bool g_backdropWallpaperFailed = false;
+// The monitor RequestWallpaper last asked to read, in screen px.
+RECT g_wallpaperWanted{};
+// Whether SwitchBackdrop last had a wallpaper to show, as until then it shows
+// acrylic.
+bool g_backdropWallpaperReady = false;
 // Rounded clips of the window frame in Fluent style, on g_root's visual and
 // on g_backdropSprite, resized with g_root; null in Metro style.
 wc::CompositionRoundedRectangleGeometry g_frameClip{nullptr};
@@ -2819,7 +2826,7 @@ bool ResolvePinHelper() {
 
 // STA RUNNER
 // Runs `fn` on a short-lived single-threaded apartment and waits for it, for
-// shell calls that fail on the taskbar and media threads' multithreaded one.
+// shell calls from a multithreaded one: the taskbar, media and wallpaper's.
 void RunOnSta(std::function<void()> const& fn) {
     std::thread sta([&fn] {
         HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -2827,7 +2834,7 @@ void RunOnSta(std::function<void()> const& fn) {
         try {
             fn();
         } catch (...) {
-            Log(L"[taskbar] STA call failed: unknown exception");
+            Log(L"[sta] STA call failed: unknown exception");
         }
         if (SUCCEEDED(init)) {
             CoUninitialize();
@@ -19510,7 +19517,9 @@ void DropBackdrop() {
     g_backdropPicture.clear();
     g_wallpaperVisual = nullptr;
     g_wallpaperSurface = nullptr;
+    g_wallpaperNext = nullptr;
     g_wallpaperKey.clear();
+    g_wallpaperWanted = {};
     // A read in flight for the old UI may never finish (RunInBackground).
     g_wallpaperReading = false;
     g_wallpaperAgain = false;
@@ -19865,16 +19874,14 @@ struct WallpaperCrop {
 // Crops a `w` by `h` px wallpaper as Windows places it on `monitor` by
 // `position`, a DWPOS value, across `screen`, the virtual screen, for Span:
 // returns where the image lies and where Start's rect `start` lies in it.
-// Scaled sizes round to whole pixels and centered ones round their offset
-// down, so the canvas PaintWallpaper paints lines up with the desktop's.
 WallpaperCrop CropWallpaper(int position, double w, double h, RECT monitor,
                             RECT screen, RECT start) {
-    // Converts a RECT to a PixelRect.
     auto pixels = [](RECT r) {
         return PixelRect{(double)r.left, (double)r.top,
                          (double)(r.right - r.left), (double)(r.bottom - r.top)};
     };
-    // Centers an image scaled by `k` on `area`.
+    // Centers an image scaled by `k` on `area`, rounding as the desktop does,
+    // so the canvas PaintWallpaper paints lines up with it.
     auto center = [w, h](PixelRect area, double k) {
         double sw = std::round(w * k), sh = std::round(h * k);
         return PixelRect{area.x + std::floor((area.w - sw) / 2),
@@ -19926,7 +19933,7 @@ constexpr int64_t kWallpaperMaxPixels = 7680LL * 4320;
 
 // What ReadWallpaper found for a monitor.
 struct WallpaperRead {
-    std::wstring key;        // WallpaperKey of the desktop found
+    std::wstring key;        // the desktop found, as g_wallpaperKey holds it
     std::wstring why;        // why it cannot be shown, "" when it can
     bool unchanged = false;  // the key is the one shown, so nothing was painted
     COLORREF color = 0;      // the desktop's background color
@@ -20004,8 +20011,9 @@ void PaintWallpaper(wss::IRandomAccessStream const& file, RECT monitor,
             transform.Bounds({(uint32_t)(left - ox), (uint32_t)(top - oy),
                               (uint32_t)(right - left), (uint32_t)(bottom - top)});
             transform.InterpolationMode(
-                sw < (long)w ? wgi::BitmapInterpolationMode::Fant
-                             : wgi::BitmapInterpolationMode::Cubic);
+                sw < (long)w || sh < (long)h
+                    ? wgi::BitmapInterpolationMode::Fant
+                    : wgi::BitmapInterpolationMode::Cubic);
             auto data = decoder
                             .GetPixelDataAsync(BitmapPixelFormat::Bgra8,
                                                BitmapAlphaMode::Ignore,
@@ -20044,10 +20052,9 @@ void PaintWallpaper(wss::IRandomAccessStream const& file, RECT monitor,
 // background color, into `read`, painting the monitor for Start at `start`
 // (PaintWallpaper) unless its key is `shown`; blocks, so call it off the UI
 // thread.
-// A wallpaper file that is missing or unreadable gives a why, as does any
-// throw, since RunInBackground would drop the read and leave it running.
 void ReadWallpaper(RECT monitor, RECT screen, RECT start,
                    std::wstring const& shown, WallpaperRead& read) {
+    // Any throw gives a why, as RunInBackground would drop the read unfinished.
     try {
         HRESULT hr = S_OK;
         // IDesktopWallpaper is a shell object, so it is asked on an STA.
@@ -20080,6 +20087,11 @@ void ReadWallpaper(RECT monitor, RECT screen, RECT start,
                 CoTaskMemFree(file);
             }
             if (FAILED(hr)) return;
+            // Asked for no monitor, Windows answers "" when monitors differ.
+            if (id.empty() && read.path.empty()) {
+                read.why = L"monitor cannot be found";
+                return;
+            }
             DESKTOP_WALLPAPER_POSITION position = DWPOS_FILL;
             if (SUCCEEDED(desktop->GetPosition(&position))) {
                 read.position = position;
@@ -20139,15 +20151,16 @@ void ReadWallpaper(RECT monitor, RECT screen, RECT start,
 // WALLPAPER FAILURE MARKER
 // Marks the wallpaper unreadable for the reason `why`, so Wallpaper shows
 // acrylic until a read succeeds, as the next opening tries (RequestWallpaper).
-// The re-theme waits for the dispatcher, as this can run inside ApplyTheme.
 void FailWallpaper(std::wstring const& why) {
     g_wallpaperKey.clear();
     g_wallpaperSurface = nullptr;
+    g_wallpaperNext = nullptr;
     if (g_wallpaperFailed) {
         return;
     }
     g_wallpaperFailed = true;
     Log(L"[backdrop] wallpaper %s, showing acrylic", why.c_str());
+    // Waits for the dispatcher, as this can run inside ApplyTheme.
     if (auto d = g_dispatcher) {
         d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
             if (!g_unloading && g_injected) ApplyTheme();
@@ -20167,18 +20180,23 @@ int g_wallpaperVisuals = 0;
 // WALLPAPER ALIGNER
 // Aligns the wallpaper canvas with the desktop around Start, whose rect is
 // `start` in px at `scale` px per DIP, cut to Start; reads the wallpaper
-// again (RequestWallpaper) when Start is on another monitor than the canvas.
+// again (RequestWallpaper) when Start is on another monitor than the one read.
 void AlignWallpaper(RECT start, double scale) {
     g_wallpaperStart = start;
     g_wallpaperScale = scale;
-    if (!g_wallpaperVisual || scale <= 0 || IsRectEmpty(&start)) {
+    if (scale <= 0 || IsRectEmpty(&start)) {
         return;
     }
+    // Checked during a read too, which then runs again after it.
     MONITORINFO mi{sizeof mi};
-    if (!g_wallpaperReading && !g_wallpaperKey.empty() &&
+    if (g_layout.background == kWallpaper && g_backdropSprite &&
+        !g_wallpaperFailed && !IsRectEmpty(&g_wallpaperWanted) &&
         GetMonitorInfoW(MonitorFromRect(&start, MONITOR_DEFAULTTONEAREST), &mi) &&
-        !EqualRect(&mi.rcMonitor, &g_wallpaperMonitor)) {
+        !EqualRect(&mi.rcMonitor, &g_wallpaperWanted)) {
         RequestWallpaper();
+    }
+    if (!g_wallpaperVisual) {
+        return;
     }
     RECT const& m = g_wallpaperMonitor;
     // What it was last aligned for, as Start lays out far more often than it
@@ -20217,19 +20235,14 @@ void AlignWallpaper(RECT start, double scale) {
 
 // WALLPAPER SHOWER
 // Shows the wallpaper last read on the backdrop sprite, the canvas over the
-// desktop's color, which a solid color desktop shows alone; acrylic until a
-// read succeeds.
+// desktop's color, which a solid color desktop shows alone; call only once a
+// read has succeeded.
 void ShowWallpaper() {
     auto compositor = g_backdropSprite.Compositor();
     if (!g_wallpaperVisual) {
         g_wallpaperVisual = compositor.CreateSpriteVisual();
         g_wallpaperVisuals++;
         g_backdropSprite.Children().InsertAtTop(g_wallpaperVisual);
-    }
-    if (g_wallpaperKey.empty()) {
-        g_backdropSprite.Brush(BackdropEffectBrush(compositor));
-        g_wallpaperVisual.Brush(nullptr);
-        return;
     }
     COLORREF c = g_wallpaperColor;
     g_backdropSprite.Brush(compositor.CreateColorBrush(wui::ColorHelper::FromArgb(
@@ -20252,14 +20265,43 @@ void DropWallpaper() {
     }
     g_wallpaperVisual = nullptr;
     g_wallpaperSurface = nullptr;
+    g_wallpaperNext = nullptr;
     g_wallpaperKey.clear();
 }
 
 
+// WALLPAPER ADOPTER
+// Adopts the read with key `key` of `monitor`, whose canvas is `surface`,
+// null for a solid `color` desktop, as the wallpaper shown, and shows it.
+void AdoptWallpaper(std::wstring const& key, RECT monitor, COLORREF color,
+                    xm::LoadedImageSurface const& surface) {
+    if (g_layout.background != kWallpaper || !g_backdropSprite) {
+        return;
+    }
+    // A throw here would end Start, as nothing above catches it.
+    try {
+        g_wallpaperKey = key;
+        g_wallpaperMonitor = monitor;
+        g_wallpaperColor = color;
+        g_wallpaperSurface = surface;
+        g_wallpaperFailed = false;
+        // Acrylic stood in until now, under acrylic's tint, so re-theme.
+        if (g_backdropShown != kWallpaper) {
+            ApplyTheme(false);
+        } else {
+            ShowWallpaper();
+        }
+    } catch (winrt::hresult_error const& e) {
+        FailWallpaper(L"cannot be shown (" + std::to_wstring(e.code().value) +
+                      L")");
+    }
+}
+
+
 // WALLPAPER TAKER
-// Takes a finished read of `monitor` (ReadWallpaper): shows it, marks it
-// failed, or does nothing when it is unchanged; then runs a read asked for
-// meanwhile.
+// Takes a finished read of `monitor` (ReadWallpaper): shows it once its canvas
+// has loaded (AdoptWallpaper), marks it failed, or does nothing when it is
+// unchanged; then runs a read asked for meanwhile.
 void TakeWallpaper(WallpaperRead const& read, RECT monitor) {
     g_wallpaperReading = false;
     bool again = std::exchange(g_wallpaperAgain, false);
@@ -20269,39 +20311,37 @@ void TakeWallpaper(WallpaperRead const& read, RECT monitor) {
     if (!read.why.empty()) {
         FailWallpaper(read.why);
     } else if (!read.unchanged) {
-        // A throw here would end Start, as nothing above catches it.
-        try {
-            g_wallpaperKey = read.key;
-            g_wallpaperMonitor = monitor;
-            g_wallpaperColor = read.color;
-            g_wallpaperSurface = nullptr;
-            if (read.canvas) {
-                g_wallpaperSurface =
+        PixelRect const &i = read.crop.image, &s = read.crop.start;
+        Log(L"[backdrop] wallpaper %s, position %d, color %06lX, image at "
+            L"%.0f,%.0f %.0fx%.0fpx, Start over its px %.0f,%.0f %.0fx%.0f",
+            read.path.empty() ? L"none (solid color)" : read.path.c_str(),
+            read.position, read.color, i.x, i.y, i.w, i.h, s.x, s.y, s.w, s.h);
+        g_wallpaperNext = nullptr;
+        if (!read.canvas) {
+            AdoptWallpaper(read.key, monitor, read.color, nullptr);
+        } else {
+            try {
+                g_wallpaperNext =
                     xm::LoadedImageSurface::StartLoadFromStream(read.canvas);
-                g_wallpaperSurface.LoadCompleted(
-                    [](xm::LoadedImageSurface const& sender,
-                       xm::LoadedImageSourceLoadCompletedEventArgs const& e) {
-                        if (!g_unloading && sender == g_wallpaperSurface &&
-                            e.Status() != xm::LoadedImageSourceLoadStatus::Success) {
+                g_wallpaperNext.LoadCompleted(
+                    [key = read.key, monitor, color = read.color](
+                        xm::LoadedImageSurface const& sender,
+                        xm::LoadedImageSourceLoadCompletedEventArgs const& e) {
+                        // A newer read, or a drop, has replaced this canvas.
+                        if (g_unloading || sender != g_wallpaperNext) {
+                            return;
+                        }
+                        g_wallpaperNext = nullptr;
+                        if (e.Status() == xm::LoadedImageSourceLoadStatus::Success) {
+                            AdoptWallpaper(key, monitor, color, sender);
+                        } else {
                             FailWallpaper(L"canvas does not load");
                         }
                     });
+            } catch (winrt::hresult_error const& e) {
+                FailWallpaper(L"canvas cannot be loaded (" +
+                              std::to_wstring(e.code().value) + L")");
             }
-            PixelRect const &i = read.crop.image, &s = read.crop.start;
-            Log(L"[backdrop] wallpaper %s, position %d, color %06lX, image at "
-                L"%.0f,%.0f %.0fx%.0fpx, Start over its px %.0f,%.0f %.0fx%.0f",
-                read.path.empty() ? L"none (solid color)" : read.path.c_str(),
-                read.position, read.color, i.x, i.y, i.w, i.h, s.x, s.y, s.w,
-                s.h);
-            if (g_wallpaperFailed) {
-                g_wallpaperFailed = false;
-                ApplyTheme(false);
-            } else if (g_wallpaperVisual) {
-                ShowWallpaper();
-            }
-        } catch (winrt::hresult_error const& e) {
-            FailWallpaper(L"cannot be shown (" +
-                          std::to_wstring(e.code().value) + L")");
         }
     }
     if (again) {
@@ -20323,14 +20363,19 @@ void RequestWallpaper() {
         return;
     }
     RECT start = g_wallpaperStart;
-    HMONITOR hm = IsRectEmpty(&start)
-                      ? MonitorFromWindow(FindStartWindow(), MONITOR_DEFAULTTOPRIMARY)
+    // The window, as the shell moves it to the opening monitor before Start
+    // lays out there and g_wallpaperStart follows.
+    HWND window = FindStartWindow();
+    HMONITOR hm = window ? MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)
+                  : IsRectEmpty(&start)
+                      ? MonitorFromWindow(nullptr, MONITOR_DEFAULTTOPRIMARY)
                       : MonitorFromRect(&start, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi{sizeof mi};
     if (!GetMonitorInfoW(hm, &mi)) {
         return;
     }
     RECT monitor = mi.rcMonitor;
+    g_wallpaperWanted = monitor;
     RECT screen{GetSystemMetrics(SM_XVIRTUALSCREEN),
                 GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0};
     screen.right = screen.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
@@ -20349,18 +20394,18 @@ void RequestWallpaper() {
 // BACKDROP SWITCHER
 // Switches the backdrop sprite to show `kind`, returning the Backdrop it
 // shows: acrylic where Windows lacks Mica's blurred wallpaper brush or there
-// is no usable picture or wallpaper, and Flat color while Transparency
-// effects is off, which a picture and the wallpaper ignore.
+// is no usable picture or wallpaper read yet, and Flat color while
+// Transparency effects is off, which a picture and the wallpaper ignore.
 // On failure it drops the composition backdrop (DropBackdrop) and returns
 // what ApplyTheme's XAML fallback shows.
 int SwitchBackdrop(int kind) {
     std::wstring picture = kind == kPicture ? UsablePicture() : L"";
-    bool wallpaper = kind == kWallpaper && !g_wallpaperFailed;
+    bool wallpaper = kind == kWallpaper && !g_wallpaperKey.empty();
     // Neither needs blur, so Transparency effects never redraws them.
     bool transparency = !picture.empty() || wallpaper || IsTransparencyOn();
     if (kind == g_backdropAsked && transparency == g_backdropTransparency &&
         picture == g_backdropPicture &&
-        g_wallpaperFailed == g_backdropWallpaperFailed) {
+        wallpaper == g_backdropWallpaperReady) {
         return g_backdropShown;
     }
     try {
@@ -20369,15 +20414,22 @@ int SwitchBackdrop(int kind) {
         bool missing = (kind == kPicture && picture.empty()) ||
                        (kind == kWallpaper && !wallpaper);
         int shown = missing ? kAcrylic : kind;
+        // Not read yet, rather than unreadable, so TakeWallpaper will show it.
+        bool waiting = kind == kWallpaper && !wallpaper && !g_wallpaperFailed;
         if (missing) {
             Log(L"[backdrop] no %s to show, using acrylic",
-                kind == kPicture ? L"picture" : L"readable wallpaper");
+                kind == kPicture ? L"picture"
+                : waiting        ? L"wallpaper read yet"
+                                 : L"readable wallpaper");
         }
         if (!transparency) {
             shown = kFlat;
         }
-        if (shown != kWallpaper) {
+        if (shown != kWallpaper && !waiting) {
             DropWallpaper();
+        }
+        if (waiting && !g_wallpaperReading && !g_wallpaperNext) {
+            RequestWallpaper();
         }
         if (shown == kPicture) {
             brush = PictureBrush(compositor, picture);
@@ -20399,7 +20451,6 @@ int SwitchBackdrop(int kind) {
         // Flat needs no brush, and a collapsed host costs DWM no blur.
         if (shown == kWallpaper) {
             ShowWallpaper();
-            RequestWallpaper();
         } else {
             g_backdropSprite.Brush(brush);
         }
@@ -20409,7 +20460,7 @@ int SwitchBackdrop(int kind) {
         g_backdropTransparency = transparency;
         g_backdropShown = shown;
         g_backdropPicture = picture;
-        g_backdropWallpaperFailed = g_wallpaperFailed;
+        g_backdropWallpaperReady = wallpaper;
         Log(L"[backdrop] asked %s, showing %s (%s), transparency effects %s",
             kChoices[2].names[kind], kChoices[2].names[shown],
             shown == kAcrylic     ? L"backdrop brush, blurred and saturated"

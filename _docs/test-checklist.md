@@ -99,7 +99,11 @@ below damages the layout, close Start, copy the backup over
       position settings: it stays lined up. Try Fill, Fit, Stretch, Tile,
       Center and Span (Settings > Personalization > Background), a solid
       color, and a second monitor with another wallpaper; change the
-      wallpaper and reopen Start: the new one shows.
+      wallpaper and reopen Start: the new one shows, replacing the old one
+      with no flash of flat color. Open Start on the second monitor: its
+      own wallpaper shows within a moment, without moving or resizing
+      Start. Pick Wallpaper with Transparency effects off: until it shows,
+      Start is flat color, not untinted acrylic.
 - [ ] Customize Start, Background, Shade: with Picture or Wallpaper, turn
       it off: the background shows untinted, in light and dark. Turn it on:
       the tint is back. Turn it off and press Cancel: the tint is back. With

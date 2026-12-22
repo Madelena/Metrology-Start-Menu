@@ -653,13 +653,16 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   monitor, its position and the background color, and `PaintWallpaper`
   paints the whole monitor as Windows shows it into a BMP canvas, placed
   by `CropWallpaper`, the pure crop math the tests pin. `TakeWallpaper`
-  loads it into `g_wallpaperVisual`, a child sprite of the backdrop sprite
-  over the desktop's color, and `AlignWallpaper`, from every
-  `PublishStartRect`, offsets it by the monitor's place relative to Start
-  and clips it to Start. A key of the file's path, time, size, position,
-  color and monitor (`g_wallpaperKey`) skips painting when an opening finds
-  nothing changed; a read that fails (`FailWallpaper`) shows acrylic until
-  one succeeds.
+  loads it, and once it has loaded `AdoptWallpaper` puts it in
+  `g_wallpaperVisual`, a child sprite of the backdrop sprite over the
+  desktop's color, so the old wallpaper stays up until then.
+  `AlignWallpaper`, from every `PublishStartRect`, offsets it by the
+  monitor's place relative to Start, clips it to Start, and reads again
+  when Start is on another monitor than the one last asked for. A key of
+  the file's path, time, size, position, color and monitor
+  (`g_wallpaperKey`) skips painting when an opening finds nothing changed.
+  Until a first read succeeds, and after one fails (`FailWallpaper`),
+  `SwitchBackdrop` shows acrylic, under acrylic's tint.
 - **Shade.** `PictureTint` gives the tint's opacity over a picture or the
   wallpaper, 0 while `Layout::shade` is off, saved as `backgroundShade`
   only when off; `ApplyTheme` uses it for the composition tint and for
