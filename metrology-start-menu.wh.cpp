@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.17.6
+// @version         0.17.7
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -11396,12 +11396,12 @@ constexpr double kRailInsetY = 2;
 
 
 // RAIL BUTTON INSETTER
-// Insets a rail button with rounded corners inside its 48px square, which
-// keeps the rail's size, in the Fluent tile style, or fills it in Metro.
+// Insets a rail button to a rounded 40px square inside the 48px rail in the
+// Fluent tile style, or makes it the rail's 48px square in Metro.
 void InsetRailButton(xc::Button const& b) {
     if (g_layout.tileStyle.value == kFluent) {
         b.Width(kRailWidth - 2 * kRailInsetX);
-        b.Height(kRailWidth - 2 * kRailInsetY);
+        b.Height(kRailWidth - 2 * kRailInsetX);
         b.Margin(ThicknessHelper::FromLengths(kRailInsetX, kRailInsetY,
                                               kRailInsetX, kRailInsetY));
         b.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
@@ -11424,6 +11424,9 @@ xc::Button RailButton(wchar_t const* glyph, wchar_t const* tip,
     xc::Button b;
     b.Content(Glyph(glyph));
     InsetRailButton(b);
+    // The template's padding (11px a side on Windows 11) would crop the 24px
+    // account picture in a 40px Fluent button.
+    b.Padding(ThicknessHelper::FromUniformLength(0));
     b.Background(Brush(0, 0, 0, 0));
     b.BorderThickness(ThicknessHelper::FromUniformLength(0));
     // Lightweight styling clears the template's pointer-over and pressed
@@ -12055,8 +12058,8 @@ void AddTaskbarItem(xc::MenuFlyoutSubItem const& more, std::wstring const& id,
 
 // APP ITEM ADDER
 // Adds More, holding whatever the caller put in `more`, the app actions that
-// apply and Uninstall last, or nothing when that is empty; a tile with no app
-// (IsAppless) gets only the caller's items.
+// apply and Uninstall last, below a separator, or nothing when that is empty;
+// a tile with no app (IsAppless) gets only the caller's items.
 void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
                  std::wstring const& id) {
     more.Text(L"More");
@@ -12077,6 +12080,9 @@ void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
         more.Items().Append(MenuItem(L"Open file location", [id] {
             InvokeAppVerb(id, "OpenFileLocation");
         }, L"\uE838"));
+    }
+    if (a.uninstall && more.Items().Size() > 0) {
+        more.Items().Append(xc::MenuFlyoutSeparator());
     }
     if (a.uninstall && !a.packaged) {
         // Windows 11 sends desktop apps to Settings, which runs their uninstaller.
@@ -16511,11 +16517,9 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         // shrunk where a small tileSize leaves less room above the name.
         double side = (tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40) * scale;
         if (tile.iconSize == kIconLarge) {
-            // Halfway to the face inside a margin and above the name, so it
-            // grows with Wide and Large tiles.
-            double m = (tile.size == 0 ? 4 : 8) * scale;
-            double fitSide = std::min(w - 2 * m, h - m - std::max(m, nameRoom));
-            side = (side + std::max(side, fitSide)) / 2;
+            // Halfway to Fit tile's edge to edge square, so it grows with
+            // Wide and Large tiles.
+            side = (side + std::max(side, std::min(w, h))) / 2;
         }
         side = std::min(side, h - nameRoom);
         icon = TileIcon(*chrome, side, side * 0.8);

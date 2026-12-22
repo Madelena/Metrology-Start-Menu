@@ -86,8 +86,9 @@ below damages the layout, close Start, copy the backup over
 
 - [ ] Tile area menu, Customize: Customize Start opens over a dimmed Start.
       Change Theme, Tile style and Background; each shows on Start at once.
-      In Fluent, the rail buttons' hover highlight is inset 4px from the
-      rail's sides, with rounded corners; in Metro it fills the rail's width.
+      In Fluent, the rail buttons' hover highlight is a 40px rounded square
+      inset 4px from the rail's sides, and the account picture is whole; in
+      Metro it fills the rail's width.
       Press Cancel: everything goes back.
 - [ ] Open Customize Start again, move the Group columns slider, press OK.
       The column count stays after Start is closed and opened.
