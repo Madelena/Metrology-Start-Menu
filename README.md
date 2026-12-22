@@ -69,6 +69,8 @@ Remove-Item C:\ProgramData\MetrologyStartMenu -Recurse   # run as admin
 - **Pin:** right-click an app in the list and choose **Pin to Start**, or drag
   it onto the tiles.
 - **Resize, unpin, or turn a live tile off:** right-click the tile.
+- **Rename a tile, or change its icon, live content or how the pictures on
+  it are shaded:** right-click it and choose **Customize...**.
 - **Rename a group:** click its name.
 - **Move a group:** drag the grip at the right of its name.
 - **Change the theme, tile style, background, icon style, live tile

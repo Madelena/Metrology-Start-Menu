@@ -191,7 +191,8 @@ TEST(LayoutFromJson_EveryTileKeyTypeChecked) {
              "\"image\":1", "\"siteName\":1", "\"siteIcon\":1",
              "\"sources\":\"8\"", "\"nowPlaying\":0", "\"showName\":0",
              "\"steamArt\":0", "\"steamLogo\":0", "\"iconSize\":1",
-             "\"iconFace\":1", "\"recentFiles\":\"5\"", "\"recentShade\":0",
+             "\"iconFace\":1", "\"shade\":1", "\"recentFiles\":\"5\"",
+             "\"recentShade\":0",
              "\"recentNames\":0", "\"feedLook\":1",
              "\"feedLook\":{\"showPicture\":0}",
              "\"feedLook\":{\"showDescription\":0}",
@@ -283,7 +284,7 @@ TEST(LayoutJson_EveryTileKeyAbsent) {
     CHECK_EQ(t.steamArt, true);
     CHECK_EQ(t.steamLogo, true);
     CHECK_EQ(t.recentCount, kRecentDefault);
-    CHECK_EQ(t.recentShade, true);
+    CHECK_EQ(t.shade, (int)kShadeAuto);
     CHECK_EQ(t.recentNames, false);
     CHECK(t.feedLook == FeedLook{});
     CHECK_EQ(t.missingSince, (int64_t)0);
@@ -325,6 +326,7 @@ TEST(LayoutJson_EveryTileKeyPresent) {
          "steamLogo":true,"showName":true,"gallerySubfolders":false,
          "feedLook":{},"feeds":[],"notes":[],"galleries":[]},
         {"id":"App.Unknown!App","iconSize":"huge","iconFace":"sometimes",
+         "shade":"murky",
          "galleryOrder":"random","recentFiles":99,
          "feedLook":{"headlineLines":99},
          "feeds":[{"url":"https://a/g.xml","headlineLines":-3}]},
@@ -363,7 +365,8 @@ TEST(LayoutJson_EveryTileKeyPresent) {
     CHECK_EQ(t.iconSize, (int)kIconFit);
     CHECK_EQ(t.iconFace, (int)kIconFaceNever);
     CHECK_EQ(t.recentCount, 10);
-    CHECK_EQ(t.recentShade, false);
+    // Show overlay saved off reads as Shade None.
+    CHECK_EQ(t.shade, (int)kShadeNone);
     CHECK_EQ(t.recentNames, true);
     CHECK(t.feedLook == (FeedLook{false, true, 4}));
     CHECK_EQ(t.feeds.size(), 3u);
@@ -402,6 +405,8 @@ TEST(LayoutJson_EveryTileKeyPresent) {
     CHECK_EQ(g.tiles[1].sources, kSourceMedia);
     CHECK_EQ(g.tiles[2].iconSize, (int)kIconDefault);
     CHECK_EQ(g.tiles[2].iconFace, (int)kIconFaceAuto);
+    CHECK_EQ(g.tiles[2].shade, (int)kShadeAuto);
+    CHECK_EQ(g.tiles[1].shade, (int)kShadeAuto);
     CHECK_EQ(g.tiles[2].galleryOrder, (int)kOrderName);
     CHECK_EQ(g.tiles[2].recentCount, kRecentMax);
     CHECK_EQ(g.tiles[2].feedLook.headlineLines, kHeadlineLinesMax);
@@ -420,8 +425,8 @@ TEST(LayoutJson_EveryTileKeyPresent) {
         R"("label":"L","image":"file:///C:/i.png","siteName":"S",)"
         R"("siteIcon":"file:///C:/s.png","sources":111,"nowPlaying":false,)"
         R"("showName":false,"steamArt":false,"steamLogo":false,)"
-        R"("iconSize":"fit","iconFace":"never","recentFiles":10,)"
-        R"("recentShade":false,"recentNames":true,)"
+        R"("iconSize":"fit","iconFace":"never","shade":"none",)"
+        R"("recentFiles":10,"recentNames":true,)"
         R"("feedLook":{"showPicture":false,"showDescription":true,)"
         R"("headlineLines":4},)"
         R"("feeds":[{"url":"https://a/f.xml","on":false,"showPicture":false,)"
@@ -457,6 +462,47 @@ TEST(LayoutJson_EveryTileKeyPresent) {
         Fail(__FILE__, __LINE__, "every tile key does not write as before");
         PrintDiff(want, out);
     }
+}
+
+
+// SHADE KEY TEST
+// Checks that every Shade round-trips under its key, Auto left out, and that
+// Show overlay saved off reads as None only when no shade key is saved.
+TEST(LayoutJson_ShadeKeyAndShowOverlayMigration) {
+    // Reads a layout of one tile whose keys after its id are `keys`.
+    auto read = [](std::string const& keys) {
+        int cells = 0;
+        auto layout = LayoutFromJson(
+            "{\"groups\":[{\"tiles\":[{\"id\":\"a\"" + keys + "}]}]}", cells);
+        CHECK(layout && layout->groups.size() == 1 &&
+              layout->groups[0].tiles.size() == 1);
+        return layout ? layout->groups[0].tiles[0] : Tile();
+    };
+    for (int shade = kShadeAuto; shade <= kShadeNone; shade++) {
+        Tile t;
+        t.id = L"a";
+        t.shade = shade;
+        std::string json = winrt::to_string(TileToJson(t).Stringify());
+        bool written = json.find("\"shade\":") != std::string::npos;
+        CHECK_EQ(written, shade != kShadeAuto);
+        CHECK_EQ(TileFromJson(wj::JsonObject::Parse(winrt::to_hstring(json)))
+                     .shade,
+                 shade);
+    }
+    CHECK_EQ(read(",\"shade\":\"blur\"").shade, (int)kShadeBlur);
+    CHECK_EQ(read(",\"shade\":\"Blur\"").shade, (int)kShadeAuto);
+    CHECK_EQ(read(",\"recentShade\":true").shade, (int)kShadeAuto);
+    CHECK_EQ(read(",\"recentShade\":false").shade, (int)kShadeNone);
+    // A shade saved since wins over the old checkbox, Auto included.
+    CHECK_EQ(read(",\"recentShade\":false,\"shade\":\"darken\"").shade,
+             (int)kShadeDarken);
+    CHECK_EQ(read(",\"recentShade\":false,\"shade\":\"auto\"").shade,
+             (int)kShadeAuto);
+    // The migrated None is saved as a shade, and the old key is not.
+    Tile migrated = read(",\"recentShade\":false");
+    std::string json = winrt::to_string(TileToJson(migrated).Stringify());
+    CHECK(json.find("\"shade\":\"none\"") != std::string::npos);
+    CHECK(json.find("recentShade") == std::string::npos);
 }
 
 

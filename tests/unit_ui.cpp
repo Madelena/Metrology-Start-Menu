@@ -1,8 +1,8 @@
 // =============================================================================
 // UI STATE TESTS
 // =============================================================================
-// Pins what Customize tile and website tiles do without XAML; included by
-// run.cpp.
+// Pins what Customize tile, the Shade it sets and website tiles do without
+// XAML; included by run.cpp.
 
 
 // The mod's layout, emptied for a test to fill and put back after.
@@ -99,4 +99,46 @@ TEST(DecodePage_DropsOnlyACutUtf8Character) {
     CHECK_EQ(DecodePage("\xE9t\xE9"), std::wstring(L"\u00E9t\u00E9"));
     CHECK_EQ(DecodePage("\xE9"), std::wstring(L"\u00E9"));
     CHECK_EQ(DecodePage(""), std::wstring());
+}
+
+
+// SHADE RESOLVER TEST
+// Checks that Auto keeps each source's own shade, a layer with no alpha
+// giving None, and that every other choice looks the same from any source.
+TEST(ResolveShade_AutoKeepsTheSourcesOwn) {
+    ShadeLook feed{kShadeDarken, kShadeAlpha};
+    ShadeLook stats{kShadeDarken, 60 * 255 / 100};
+    ShadeLook band{kShadeGradient, kGradientAlpha, 40};
+    ShadeLook recent{kShadeAccent, kShadeAlpha};
+    CHECK(ResolveShade(kShadeAuto, feed) == feed);
+    CHECK(ResolveShade(kShadeAuto, stats) == stats);
+    CHECK(ResolveShade(kShadeAuto, band) == band);
+    CHECK(ResolveShade(kShadeAuto, recent) == recent);
+    CHECK(ResolveShade(kShadeAuto, ShadeLook{kShadeDarken, 0}) == ShadeLook{});
+    CHECK(ResolveShade(kShadeAuto, ShadeLook{}) == ShadeLook{});
+    for (auto const& own : {feed, stats, band, recent, ShadeLook{}}) {
+        CHECK(ResolveShade(kShadeDarken, own) ==
+              (ShadeLook{kShadeDarken, kShadeAlpha}));
+        CHECK(ResolveShade(kShadeAccent, own) ==
+              (ShadeLook{kShadeAccent, kShadeAlpha}));
+        CHECK(ResolveShade(kShadeGradient, own) ==
+              (ShadeLook{kShadeGradient, kGradientAlpha}));
+        CHECK(ResolveShade(kShadeBlur, own) == ShadeLook{kShadeBlur});
+        CHECK(ResolveShade(kShadeNone, own) == ShadeLook{});
+    }
+    // Today's sources at their own strengths: 45% and the gallery's 0x80.
+    CHECK_EQ((int)kShadeAlpha, 114);
+    CHECK_EQ((int)kGradientAlpha, 128);
+}
+
+
+// SHADE BLUR SIGMA TEST
+// Checks that Blur's standard deviation follows the face's shorter side and
+// stays within what Direct2D's blur takes.
+TEST(ShadeBlurSigma_ScalesWithTheFace) {
+    CHECK_EQ(ShadeBlurSigma(100, 100), 5.0f);
+    CHECK_EQ(ShadeBlurSigma(310, 150), 7.5f);
+    CHECK_EQ(ShadeBlurSigma(150, 310), 7.5f);
+    CHECK_EQ(ShadeBlurSigma(2, 2), 0.5f);
+    CHECK_EQ(ShadeBlurSigma(1e6, 1e6), 250.0f);
 }

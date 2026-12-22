@@ -140,6 +140,10 @@ below damages the layout, close Start, copy the backup over
       opens.
 - [ ] Play music or a video in any app with a tile. Its tile shows the track
       (Now playing) and goes back when playback stops.
+- [ ] Customize the RSS tile and step its Shade through every choice: the
+      preview's headline faces darken, take the tile's fill color, fade
+      dark toward the bottom, blur with no darkening, and show the picture
+      bare. Press Cancel: the tile is back on Auto, looking as before.
 - [ ] Unpin the tiles you added.
 
 
