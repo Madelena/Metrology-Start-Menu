@@ -644,10 +644,22 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   layer, and `SwitchBackdrop` gives it the Background choice's brush:
   acrylic (`BackdropEffectBrush`, blurred and saturated), Mica (the
   blurred wallpaper brush, else acrylic), flat (none, also while
-  Transparency effects is off), or the picture (`PictureBrush`). The
-  picture file is read off the UI thread (`ReadPictureStream`) and decoded
-  no larger than the monitor needs (`PictureCap`); one that fails
-  (`FailPicture`) shows acrylic.
+  Transparency effects is off), the picture (`PictureBrush`) or the
+  wallpaper (`ShowWallpaper`). The picture file is read off the UI thread
+  (`ReadPictureStream`) and decoded no larger than the monitor needs
+  (`PictureCap`); one that fails (`FailPicture`) shows acrylic.
+- **Wallpaper.** `RequestWallpaper` asks `IDesktopWallpaper`, off the UI
+  thread and on an STA (`ReadWallpaper`), for the wallpaper of Start's
+  monitor, its position and the background color, and `PaintWallpaper`
+  paints the whole monitor as Windows shows it into a BMP canvas, placed
+  by `CropWallpaper`, the pure crop math the tests pin. `TakeWallpaper`
+  loads it into `g_wallpaperVisual`, a child sprite of the backdrop sprite
+  over the desktop's color, and `AlignWallpaper`, from every
+  `PublishStartRect`, offsets it by the monitor's place relative to Start
+  and clips it to Start. A key of the file's path, time, size, position,
+  color and monitor (`g_wallpaperKey`) skips painting when an opening finds
+  nothing changed; a read that fails (`FailWallpaper`) shows acrylic until
+  one succeeds.
 - **Tile style.** `TileFill` is `MetroFill`, the darker accent, in Metro,
   where tiles request the dark theme for white text, and the theme's
   surface colour in Fluent. Fluent tiles get rounded corners and elevation

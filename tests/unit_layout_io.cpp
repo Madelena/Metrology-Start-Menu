@@ -480,6 +480,21 @@ TEST(LayoutFromJson_AllAppsKeys) {
 }
 
 
+// WALLPAPER BACKGROUND TEST
+// Checks that the Wallpaper background reads and writes back as
+// "wallpaper", the fifth Background choice.
+TEST(LayoutJson_WallpaperBackground) {
+    int cells = 0;
+    std::optional<Layout> layout =
+        LayoutFromJson("{\"background\":\"wallpaper\"}", cells);
+    CHECK(layout && layout->background == kWallpaper);
+    if (layout) {
+        CHECK(LayoutToJson(*layout, cells).find(
+                  "\"background\":\"wallpaper\",") != std::string::npos);
+    }
+}
+
+
 // OLD SETTINGS MIGRATION TEST
 // Checks that LayoutFromJson marks each choice layout.json lacks, older
 // layouts' last-seen *Setting keys ignored, and that CopyOldSettings copies

@@ -93,6 +93,13 @@ below damages the layout, close Start, copy the backup over
 - [ ] Customize Start shows Appearance (Theme, Tile style, Background,
       Icon style, Live tile animation), Layout (Group columns, Tiles per
       group) and More settings (the two Windows settings rows) headings.
+- [ ] Customize Start, Background: pick Wallpaper. Start shows the desktop
+      wallpaper sharp, under the tint, lined up with the desktop around it
+      with no seam at its edges. Resize Start and move it with the Start
+      position settings: it stays lined up. Try Fill, Fit, Stretch, Tile,
+      Center and Span (Settings > Personalization > Background), a solid
+      color, and a second monitor with another wallpaper; change the
+      wallpaper and reopen Start: the new one shows.
 - [ ] Open Customize Start again, move the Group columns slider, press OK.
       The column count stays after Start is closed and opened.
 - [ ] Customize Start, Live tile animation: pick the other one; live tiles

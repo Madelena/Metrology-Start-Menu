@@ -244,6 +244,9 @@ update breaks something.
   `userdata\<account id>\config\librarycache\<appid>.json`. Their news
   is Steam's English feed. Tools are told from games by a fixed list of
   appids and the word Redistributable, not by Steam's own app type.
+- The Wallpaper background ignores a picture's EXIF orientation, and
+  Windows Spotlight on the desktop was never tried: `IDesktopWallpaper`
+  may give no file for it, which shows as the solid background color.
 - Values set on the Windhawk settings page before it had sections still
   apply, but the page shows their defaults. Its first save, of any change,
   makes every value the page's own, so the others fall back to the defaults
