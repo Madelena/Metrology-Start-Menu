@@ -71,7 +71,13 @@ Remove-Item C:\ProgramData\MetrologyStartMenu -Recurse   # run as admin
 - **Resize, unpin, or turn a live tile off:** right-click the tile.
 - **Rename a group:** click its name.
 - **Move a group:** drag the grip at the right of its name.
-- **Change the number of columns, or add an RSS tile:** right-click an empty
+- **Change the theme, tile style, background, icon style, live tile
+  animation, number of columns or tiles per group:** right-click an empty
+  part of the tile area and choose **Customize...**. These are set in Start,
+  not on the mod's Windhawk Settings tab, which keeps the finer settings in
+  four sections: Live tiles, Dimensions, Start position and Full screen
+  mode.
+- **Turn full screen on or off, or add an RSS tile:** right-click an empty
   part of the tile area.
 
 Your layout is saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.

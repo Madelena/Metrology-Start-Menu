@@ -95,8 +95,8 @@ TEST(LayoutFromJson_BadText) {
 
 
 // SEEDED LAYOUT TEST
-// Checks that SeedLayout keeps every appearance choice made before the
-// first layout existed, the icon style among them, and that LayoutPath
+// Checks that SeedLayout keeps every appearance choice, the column count and
+// tiles per group made before the first layout existed, and that LayoutPath
 // answers the same file in the run's own folder each time.
 TEST(SeedLayout_KeepsAppearanceChoices) {
     std::wstring path = LayoutPath();
@@ -116,15 +116,18 @@ TEST(SeedLayout_KeepsAppearanceChoices) {
     // SaveLayout arranges the group, which the test exe's grid of 0 cells
     // cannot hold.
     g_grid.cells = 6;
-    // Value 1 is each choice's second option, and seen 1 is not the default.
-    for (auto const& choice : kChoices) g_layout.*choice.field = {1, 1};
+    // Value 1 is each choice's second option, not the default.
+    for (auto const& choice : kChoices) g_layout.*choice.field = 1;
     g_layout.height = 700;
+    g_layout.columns = 3;
+    g_layout.groupCells = 8;
     SeedLayout();
     for (auto const& choice : kChoices) {
-        CHECK_EQ((g_layout.*choice.field).value, 1);
-        CHECK_EQ((g_layout.*choice.field).seen, 1);
+        CHECK_EQ(g_layout.*choice.field, 1);
     }
     CHECK_EQ(g_layout.height, 700.0);
+    CHECK_EQ(g_layout.columns, 3);
+    CHECK_EQ(g_layout.groupCells, 8);
     CHECK_EQ(g_layout.groups.size(), 1u);
     CHECK(ReadBytes(path).value_or("").find("\"iconStyle\":\"glass\"") !=
           std::string::npos);

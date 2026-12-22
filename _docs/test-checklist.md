@@ -74,7 +74,7 @@ below damages the layout, close Start, copy the backup over
 - [ ] Unpin a tile from Start, then pin the same app back from its app row's
       menu in the All apps list.
 - [ ] Right-click the empty tile area. The tile area menu opens with
-      Customize and the Add tile items.
+      Customize, Full screen (unchecked) and the Add tile items.
 - [ ] Click the account button and the power button on the rail, once each.
       Each menu opens on a single click and stays open until you pick an item
       or click away. Do not pick Sign out, Shut down or Restart.
@@ -90,8 +90,31 @@ below damages the layout, close Start, copy the backup over
       inset 4px from the rail's sides, and the account picture is whole; in
       Metro it fills the rail's width.
       Press Cancel: everything goes back.
+- [ ] Customize Start shows Appearance (Theme, Tile style, Background,
+      Icon style, Live tile animation), Layout (Group columns, Tiles per
+      group) and More settings (the two Windows settings rows) headings.
 - [ ] Open Customize Start again, move the Group columns slider, press OK.
       The column count stays after Start is closed and opened.
+- [ ] Customize Start, Live tile animation: pick the other one; live tiles
+      flip the new way at once. Press Cancel: they flip the old way again.
+- [ ] Customize Start, Tiles per group: pick 4 Medium tiles; the groups
+      widen and their tiles reflow at once. Pick 3 again: every tile is back
+      exactly where it was. Pick 4 and press Cancel: same. Pick 4 and press
+      OK: groups stay 8 cells after Start is closed and opened.
+- [ ] After updating from 0.18.0 or earlier: live tiles keep the animation
+      and groups keep the width the old Windhawk settings had.
+- [ ] Windhawk's Settings tab shows the Live tiles, Dimensions, Start
+      position and Full screen mode sections, and no Live tile animation or
+      Tiles per group. Values set before the sections existed, such as a
+      fixed Start position, still apply before the page is saved.
+- [ ] In Customize Start, change Theme, then press Open on Windows Start
+      settings: Settings > Personalization > Start opens and Start closes.
+      Open Start: Customize Start is still open with the new Theme showing.
+      Press Cancel: the Theme goes back.
+- [ ] Customize Start, Open on Windows color settings: Settings >
+      Personalization > Colors opens and Start closes.
+- [ ] Each label listed under Windows Start settings and Windows color
+      settings matches the words Settings uses on this build.
 - [ ] Tile menu, Customize: Customize tile opens with the tile preview. Type a
       new name; the preview and the tile follow. Turn Show live tile content
       off and on. Press OK.
@@ -142,12 +165,14 @@ below damages the layout, close Start, copy the backup over
 - [ ] Drag a side grip outward and inward. Group columns are added and
       removed as they fit.
 - [ ] Close and open Start. It keeps the size you left it.
-- [ ] In Windhawk, set the mod's Full screen setting to On. Start covers the
+- [ ] Right-click the empty tile area and choose Full screen. Start covers the
       screen above the taskbar; the rail starts with its Pinned tiles and All
       apps buttons, with no hamburger button, and they switch views; there
       are no resize grips.
-- [ ] Set Full screen back to Off. Start returns to its window and size, and
-      the hamburger button is back and toggles the All apps list.
+- [ ] Close and open Start: it is still full screen. Right-click an empty
+      part of the tile area: Full screen is checked. Choose it again. Start
+      returns to its window and size, and the hamburger button is back and
+      toggles the All apps list.
 
 
 ## 9. Disable and enable (1 min)

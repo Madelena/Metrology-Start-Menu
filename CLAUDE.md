@@ -69,20 +69,35 @@ Run tests, Tail mod log.
   an on-by-default switch is a string with `$options`, not a boolean, which
   could not tell missing from off. Windhawk here is
   1.7.3, so 2.0-only annotations such as `$min` go behind `#! ` markers.
+- The settings are in sections, Windhawk's nested settings: `liveTiles`,
+  `dimensions`, `position` and `fullScreenMode`, each value stored as
+  `section.key`, such as `liveTiles.flipSeconds`. Values set before the
+  sections existed are stored under the bare key. `LoadSettings` reads the
+  bare keys straight from the registry (`StoredSetting`) until any nested
+  name is stored (`SectionedSettingsStored`, `PickSettingName`), then reads
+  only nested names, so after its first save the settings page alone
+  decides: the page may store only values changed from their defaults, and
+  a bare key read per value would then keep beating a default picked there.
+  The full screen section is not `fullScreen`, which is still stored as an
+  old string value.
 
 ## Settings that Start also changes
 
 A mod cannot write its own Windhawk settings, so a setting that Start's own
-UI also changes can disagree with it. A choice made there, now in the
-Customize Start dialog (`ShowCustomizeStart`), is saved in layout.json with
-the setting value last seen, and wins until the setting next changes.
-`ReconcileColumns` applies this to the group column count, and
-`ReconcileAppearance` to the theme, tile style, background, background
-picture, full screen mode and icon style, which, having no older menu
-choice to keep, take the setting the first time they see it; give any new
-one the same rule. `ReconcileAllApps` keeps the hamburger button in step
-with Windows' own All apps option, which the button also writes, by the
-`ReconcileColumns` rule: a layout saved before the mod followed that option
+UI also changes would disagree with it. Each such setting therefore has one
+home: what Start sets lives only in layout.json, never also on the Windhawk
+settings page. The group column count, theme, tile style, background,
+background picture, icon style, full screen mode, live tile animation and
+tiles per group left the settings page for this reason (#103); give a new
+one the same treatment. A layout.json missing any of them takes the old
+Windhawk value once (`MigrateSettings`), read straight from Windhawk's
+registry storage (`ReadOldSettings`). Tiles per group is layout.json's
+`cells`, which always held the old setting's value, so only a layout saved
+before `cells` existed takes it.
+
+Windows' own All apps option is the one setting kept in two places:
+`ReconcileAllApps` keeps the hamburger button in step with it, and the
+button also writes it. A layout saved before the mod followed that option
 keeps its choice and writes it to Windows, and Windows' value wins on first
 sight only when there is no layout yet.
 
@@ -229,8 +244,7 @@ update breaks something.
   `userdata\<account id>\config\librarycache\<appid>.json`. Their news
   is Steam's English feed. Tools are told from games by a fixed list of
   appids and the word Redistributable, not by Steam's own app type.
-- The Windhawk settings page can show a column count, theme, tile style,
-  background, background picture or icon style that a Customize Start
-  choice has since overridden (see "Settings that Start also changes").
-  Setting it back to the value it shows changes nothing; pick a different value, or use
-  Customize Start.
+- Values set on the Windhawk settings page before it had sections still
+  apply, but the page shows their defaults. Its first save, of any change,
+  makes every value the page's own, so the others fall back to the defaults
+  it showed: re-enter them before that save.
