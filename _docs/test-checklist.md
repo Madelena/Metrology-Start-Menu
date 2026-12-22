@@ -92,6 +92,14 @@ below damages the layout, close Start, copy the backup over
       Press Cancel: everything goes back.
 - [ ] Open Customize Start again, move the Group columns slider, press OK.
       The column count stays after Start is closed and opened.
+- [ ] In Customize Start, change Theme, then press Open on Windows Start
+      settings: Settings > Personalization > Start opens and Start closes.
+      Open Start: Customize Start is still open with the new Theme showing.
+      Press Cancel: the Theme goes back.
+- [ ] Customize Start, Open on Windows color settings: Settings >
+      Personalization > Colors opens and Start closes.
+- [ ] Each label listed under Windows Start settings and Windows color
+      settings matches the words Settings uses on this build.
 - [ ] Tile menu, Customize: Customize tile opens with the tile preview. Type a
       new name; the preview and the tile follow. Turn Show live tile content
       off and on. Press OK.

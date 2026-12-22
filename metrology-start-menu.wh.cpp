@@ -20237,9 +20237,10 @@ void ShowCustomizeStart() {
                 g_layout.columns = n;
                 RedrawTiles();
             })));
-        // Each label names the toggle ReadStartSettings, TrackDocsOn or
-        // OnColorValuesChanged follows; Launch closes Start, as a folder
-        // button does, and leaves the dialog open for its return.
+        // Each label names the toggle ReadStartSettings, TrackDocsOn,
+        // UpdateCompanionButton or OnColorValuesChanged follows; Launch
+        // closes Start, as a folder button does, and leaves the dialog open
+        // for its return.
         rows.Children().Append(RowCard(
             L"Windows Start settings",
             L"These Windows settings change this Start too:\n"
