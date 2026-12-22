@@ -39,7 +39,7 @@ The narrow column of buttons on Start's far left.
 
 | Term | Meaning |
 | --- | --- |
-| **Rail button** | One icon button in the rail. |
+| **Rail button** | One icon button in the rail. In the Fluent tile style it sits 4px in from the rail's sides and 4px from its neighbours, with rounded corners; in Metro it fills the rail's width, as in Windows 10. |
 | **Account button** | Opens the account menu: Lock, Sign out. It shows the account picture in a circle, with the account name as its tooltip, or a person glyph while Windows' Start settings hide the account name and picture, or when the account has no picture. |
 | **Folder buttons** | The folders chosen under Folders in Windows' Start settings, in Windows' order, between the account button and the power button: any of File Explorer, Settings, Documents, Downloads, Music, Pictures, Videos, Network and Personal folder. None when none are chosen. |
 | **Settings button** | The folder button that opens Windows Settings. |

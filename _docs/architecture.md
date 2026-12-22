@@ -620,8 +620,9 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
 
 - **Theme.** `IsDarkMode` reads the theme choice, or in Automatic the app
   mode from `UISettings`. `ApplyTheme` sets the requested theme, the
-  backdrop and tint, the frame corners (`RoundFrame`) and Reveal's colours
-  (`RestyleReveal`), and redraws an open dialog.
+  backdrop and tint, the frame corners (`RoundFrame`), the rail buttons'
+  Fluent inset (`InsetRail`) and Reveal's colours (`RestyleReveal`), and
+  redraws an open dialog.
 - **Backdrop.** `BuildBackdrop` hosts a composition sprite under a tint
   layer, and `SwitchBackdrop` gives it the Background choice's brush:
   acrylic (`BackdropEffectBrush`, blurred and saturated), Mica (the

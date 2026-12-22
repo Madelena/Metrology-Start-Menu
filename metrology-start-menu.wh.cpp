@@ -11368,16 +11368,41 @@ void RestyleReveal() {
 // account, folder and power buttons docked to the bottom.
 
 
+// A Fluent rail button's inset from the rail's sides, and above and below,
+// half the gap between two buttons.
+constexpr double kRailInsetX = 4;
+constexpr double kRailInsetY = 2;
+
+
+// RAIL BUTTON INSETTER
+// Insets a rail button with rounded corners inside its 48px square, which
+// keeps the rail's size, in the Fluent tile style, or fills it in Metro.
+void InsetRailButton(xc::Button const& b) {
+    if (g_layout.tileStyle.value == kFluent) {
+        b.Width(kRailWidth - 2 * kRailInsetX);
+        b.Height(kRailWidth - 2 * kRailInsetY);
+        b.Margin(ThicknessHelper::FromLengths(kRailInsetX, kRailInsetY,
+                                              kRailInsetX, kRailInsetY));
+        b.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
+    } else {
+        b.Width(kRailWidth);
+        b.Height(kRailWidth);
+        b.ClearValue(FrameworkElement::MarginProperty());
+        // Back to the template's own, which Metro always had.
+        b.ClearValue(xc::Control::CornerRadiusProperty());
+    }
+}
+
+
 // RAIL BUTTON BUILDER
-// Builds a 48px square rail button, lit by the rail's Reveal, that runs
-// `onClick`, or opens `menu` when one is given.
+// Builds a rail button, sized by InsetRailButton and lit by the rail's
+// Reveal, that runs `onClick`, or opens `menu` when one is given.
 xc::Button RailButton(wchar_t const* glyph, wchar_t const* tip,
                       std::function<void()> onClick,
                       xc::MenuFlyout const& menu = nullptr) {
     xc::Button b;
     b.Content(Glyph(glyph));
-    b.Width(kRailWidth);
-    b.Height(kRailWidth);
+    InsetRailButton(b);
     b.Background(Brush(0, 0, 0, 0));
     b.BorderThickness(ThicknessHelper::FromUniformLength(0));
     // Lightweight styling clears the template's pointer-over and pressed
@@ -11686,6 +11711,26 @@ UIElement BuildRail() {
     add(powerButton);
     g_rail = frame;
     return frame;
+}
+
+
+// RAIL INSETTER
+// Insets every button in g_rail for the current tile style (InsetRailButton);
+// ApplyTheme calls it beside RoundFrame, as the rail is not rebuilt for one.
+void InsetRail() {
+    // Walks the rail's panels, nested ones such as g_railViews included.
+    auto walk = [](xc::Panel const& panel, auto&& self) -> void {
+        for (auto const& child : panel.Children()) {
+            if (auto b = child.try_as<xc::Button>()) {
+                InsetRailButton(b);
+            } else if (auto inner = child.try_as<xc::Panel>()) {
+                self(inner, self);
+            }
+        }
+    };
+    if (auto frame = g_rail.try_as<xc::Panel>()) {
+        walk(frame, walk);
+    }
 }
 
 
@@ -19824,10 +19869,10 @@ bool ShowFallbackPicture() {
 
 
 // THEME APPLIER
-// Applies the theme, background and frame corners to the root: XAML theme,
-// backdrop and its tint, or XAML acrylic or a picture when the composition
-// backdrop failed; redraws an open dialog, unless `dialog` is false, and
-// remakes Reveal's lights to match.
+// Applies the theme, background, frame corners and rail button insets: XAML
+// theme, backdrop and its tint, or XAML acrylic or a picture when the
+// composition backdrop failed; redraws an open dialog, unless `dialog` is
+// false, and remakes Reveal's lights to match.
 void ApplyTheme(bool dialog) {
     g_dark = IsDarkMode();
     if (!g_root) {
@@ -19877,6 +19922,7 @@ void ApplyTheme(bool dialog) {
         g_plateBrush.Color(MetroFill());
     }
     RoundFrame();
+    InsetRail();
     RestyleReveal();
     if (dialog) {
         RedrawDialog();
