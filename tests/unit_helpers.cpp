@@ -242,26 +242,20 @@ TEST(GalleryAndNotesStatus_CountPicturesAndNotes) {
 TEST(LoadSettings_ReadsAndFreesStringSettings) {
     g_testStringSettings = {
         {L"verticalPosition", L"nonsense"},
-        {L"mediumTilesAcross", L"4"},
         {L"horizontalPosition", L"right"},
-        {L"liveTileAnimation", L"flip"},
     };
     g_testStringsRead = 0;
     LoadSettings();
     CHECK(g_testStringsRead > 0);
     CHECK_EQ(g_testStringsHeld, 0);
     CHECK_EQ(g_settings.upDown.load(), 0);
-    CHECK_EQ(g_settings.groupCells.load(), 8);
     CHECK_EQ(g_settings.across.load(), 2);
     CHECK_EQ(g_settings.position.load(), 0);
-    CHECK_EQ(g_settings.tileAnimation.load(), 1);
 
     g_testStringSettings.clear();
     LoadSettings();
     CHECK_EQ(g_testStringsHeld, 0);
-    CHECK_EQ(g_settings.groupCells.load(), 6);
     CHECK_EQ(g_settings.across.load(), 0);
-    CHECK_EQ(g_settings.tileAnimation.load(), 0);
 }
 
 

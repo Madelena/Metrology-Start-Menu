@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <variant>
 
 
 
@@ -94,6 +95,15 @@ DWORD TestTimeZone(DYNAMIC_TIME_ZONE_INFORMATION* tz) {
 #define GetDynamicTimeZoneInformation TestTimeZone
 #include "../metrology-start-menu.wh.cpp"
 #undef GetDynamicTimeZoneInformation
+
+// Points StoredSetting at a key of the tests' own, so that no machine's real
+// Windhawk settings leak into a test; kTestSettingsKey's tests fill it.
+constexpr wchar_t kTestSettingsKey[] = L"Software\\MetrologyStartMenuTests";
+static bool g_settingsMoved = [] {
+    g_settingsRoot = HKEY_CURRENT_USER;
+    g_settingsKey = std::wstring(kTestSettingsKey) + L"\\Settings";
+    return true;
+}();
 
 #include "harness.h"
 #include "unit_tiles.cpp"
