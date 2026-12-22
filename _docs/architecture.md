@@ -326,7 +326,15 @@ differ from their default:
   `tests/` can round-trip them.
 - `SeedLayout` runs from `ApplyPendingApps`, through `EnsureLayout`, only
   when `LoadLayout` answered Absent and apps are known: a fixed list of
-  well-known ids, topped up to 6 tiles.
+  well-known ids, topped up to 6 tiles (`SeedGroup`, which Start over
+  also uses).
+- **Layout files.** `ExportLayout` writes g_layout with `LayoutToJson`, and
+  `ReadLayoutFile` reads one with `ParseLayoutText`, which `LoadLayout`
+  shares. `ImportLayout` merges a read layout by `ImportMode` (Add,
+  Replace, or groups only for Windows 11's pins), leaving out apps not
+  installed and, with Add, apps already pinned, and repacking groups that
+  lost a tile or were arranged for other cells; it is pure, so `tests/`
+  round-trips it.
 
 **Settings that Start sets.** The appearance choices are plain values in
 `Layout`, described in `kChoices`, and with the column count, tiles per
@@ -633,7 +641,12 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   tile pinned, unpinned or gone missing meanwhile stays so. Cancel restores
   every value as it was on opening, the cells included. More settings'
   two rows only `Launch` `ms-settings:personalization-start` and
-  `ms-settings:colors`.
+  `ms-settings:colors`. The Layout file section (`FillLayoutFileRows`)
+  browses with the `kPickLayoutSave` and `kPickLayout` pick kinds, then
+  closes Customize Start as OK would before opening the Import layout
+  dialog (`ShowImportDialog`, applied by `ApplyImport`) or Start over
+  (`ShowStartOver`), each a settings page whose OK button is relabelled
+  through `ShowSettings`' `action`.
 - **Customize tile** (`ShowCustomizeTile`) keeps a `TileEdit`, with a copy
   of the tile's group from before. `FillTileRows` builds the rows for that
   tile: Website (Link) on a website tile, Appearance, the sources it

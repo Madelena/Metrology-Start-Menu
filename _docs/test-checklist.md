@@ -100,8 +100,18 @@ below damages the layout, close Start, copy the backup over
       Press Cancel: everything goes back.
 - [ ] Customize Start shows Appearance (Theme, Tile style, Tile blur,
       Background, Icon style, Live tile animation), Layout (Group columns,
-      Tiles per group) and More settings (the two Windows settings rows)
-      headings.
+      Tiles per group), Layout file (Export layout, Import layout, Start
+      over) and More settings (the two Windows settings rows) headings.
+- [ ] Customize Start, Export layout: Export... opens a save picker in
+      Documents offering "Metrology layout.json"; save, and the row says
+      where it went. Start over..., then Start over: one starting group is
+      left, the appearance unchanged. Import..., pick the file: the Import
+      layout dialog counts its groups and tiles; Replace my layout, Import:
+      the old groups and appearance are back, and layout.json matches the
+      exported file apart from key order. Import it again with Add its
+      groups: no tile is added twice.
+- [ ] Customize Start, Import..., pick a file that is not a layout: the row
+      says so, and Customize Start stays open.
 - [ ] Customize Start, Background: pick Wallpaper. Start shows the desktop
       wallpaper sharp, under the tint, lined up with the desktop around it
       with no seam at its edges. Resize Start and move it with the Start

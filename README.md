@@ -23,6 +23,8 @@ layout:
 - **An All apps list** with search and a letter jump grid.
 - **A left rail** with Lock, Sign out, Documents, Pictures, Settings and Power.
 - **Light and dark themes** that follow Windows, using your accent colour.
+- **Layout files:** export your groups, tiles and appearance to a file, and
+  import one on this PC or another, from Customize Start.
 - **Windows 10 motion:** tiles tilt when pressed and animate in when Start
   opens.
 

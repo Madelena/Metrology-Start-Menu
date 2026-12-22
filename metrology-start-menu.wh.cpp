@@ -775,7 +775,9 @@ enum PickKind {
     kPickFolder,
     kPickNote,
     kPickNoteFolder,
-    kPickPicture
+    kPickPicture,
+    kPickLayout,      // a layout file to import
+    kPickLayoutSave   // where to export the layout, in a save picker
 };
 // A settings dialog's content (BuildSettingsCard), kept across its redraws;
 // like DialogSpec it holds no XAML.
@@ -1929,6 +1931,22 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
 }
 
 
+// LAYOUT TEXT PARSER
+// Parses a layout file's bytes as LayoutFromJson does, a UTF-8 byte order
+// mark allowed; nullopt when they do not parse or a value has the wrong type.
+std::optional<Layout> ParseLayoutText(std::string utf8, int& cells) {
+    // Notepad's UTF-8 byte order mark is not JSON.
+    if (utf8.starts_with("\xEF\xBB\xBF")) {
+        utf8.erase(0, 3);
+    }
+    try {
+        return LayoutFromJson(utf8, cells);
+    } catch (winrt::hresult_error const&) {
+        return std::nullopt;
+    }
+}
+
+
 // Where Windhawk stores this mod's settings, read directly by StoredSetting;
 // the tests point it at a key of their own.
 HKEY g_settingsRoot = HKEY_LOCAL_MACHINE;
@@ -2073,17 +2091,8 @@ LayoutLoad LoadLayout() {
         return LayoutLoad::Unreadable;
     }
 
-    // Notepad's UTF-8 byte order mark is not JSON.
-    if (utf8.starts_with("\xEF\xBB\xBF")) {
-        utf8.erase(0, 3);
-    }
     int cells = 0;
-    std::optional<Layout> layout;
-    try {
-        layout = LayoutFromJson(utf8, cells);
-    } catch (winrt::hresult_error const&) {
-        // A value of the wrong type; `layout` stays empty, as for bad JSON.
-    }
+    std::optional<Layout> layout = ParseLayoutText(utf8, cells);
     if (!layout) {
         if (!MoveFileExW(path.c_str(), (path + L".bad").c_str(),
                          MOVEFILE_REPLACE_EXISTING)) {
@@ -2130,11 +2139,11 @@ LayoutLoad LoadLayout() {
 }
 
 
-// LAYOUT SEEDER
-// Seeds a first layout from well-known apps that are installed, falling back
-// to the first apps alphabetically, and saves it over layout.json; only for
-// EnsureLayout to call, once LoadLayout answered Absent.
-void SeedLayout() {
+// SEED GROUP BUILDER
+// Builds the starting tile group from well-known apps that are installed,
+// topped up to 6 tiles with the first apps alphabetically, for SeedLayout
+// and Start over (StartOver).
+Group SeedGroup() {
     static constexpr wchar_t const* kPreferred[] = {
         L"MSEdge",
         L"Microsoft.Windows.Explorer",
@@ -2153,6 +2162,15 @@ void SeedLayout() {
     for (size_t i = 0; g.tiles.size() < 6 && i < g_apps.size(); i++) {
         g.tiles.push_back(NewTile(g_apps[i].id));
     }
+    return g;
+}
+
+
+// LAYOUT SEEDER
+// Seeds a first layout from the starting tiles (SeedGroup) and saves it over
+// layout.json; only for EnsureLayout to call, once LoadLayout answered Absent.
+void SeedLayout() {
+    Group g = SeedGroup();
     // Keeps a hamburger click, a resize, the appearance, columns and tiles
     // per group, which came from Inject or a menu choice before the first
     // layout existed.
@@ -2205,6 +2223,153 @@ bool EnsureLayout() {
         SaveLayout();
     }
     return true;
+}
+
+
+// How ImportLayout takes in another layout.
+enum ImportMode {
+    kImportAdd,      // its groups follow the layout's, without apps pinned there
+    kImportReplace,  // it replaces the layout, appearance choices included
+    kImportGroups,   // its groups replace the layout's; the rest stays
+};
+
+// What ImportLayout took in and left out.
+struct ImportResult {
+    int groups = 0;                   // groups added, or now in the layout
+    int tiles = 0;                    // tiles among them
+    int pinned = 0;                   // left out as already pinned (Add)
+    std::vector<std::wstring> absent; // ids left out as not installed
+};
+
+
+// THE LAYOUT IMPORTER
+// Imports `from`, its tiles arranged for `cells` across a group, into `into`
+// as `mode` says, leaving out tiles whose app `installed` denies and, with
+// Add, apps `into` already pins; repacks each group that lost a tile or was
+// arranged for other cells, and drops groups left empty.
+// The All apps choice stays `into`'s, as it follows this PC's Windows setting
+// (ReconcileAllApps); a choice `from` lacks (Layout::unset) stays too.
+ImportResult ImportLayout(Layout& into, Layout from, int cells, int mode,
+                          std::function<bool(std::wstring const&)> const& installed) {
+    ImportResult result;
+    std::set<std::wstring> taken;
+    if (mode == kImportAdd) {
+        for (auto const& g : into.groups) {
+            for (auto const* list : {&g.tiles, &g.missing}) {
+                for (auto const& t : *list) taken.insert(t.id);
+            }
+        }
+    }
+    int target = mode == kImportReplace && !(from.unset & kUnsetCells)
+                     ? from.groupCells
+                     : into.groupCells;
+    // ReflowTiles packs into g_grid's cells, which a replace changes only
+    // after this returns (SyncGrid).
+    int gridCells = g_grid.cells;
+    g_grid.cells = target;
+    std::vector<Group> groups;
+    for (auto& g : from.groups) {
+        Group kept{g.name, g.column, {}};
+        // A tile hidden as missing where it was exported is shown again here
+        // if its app is installed, at its cell.
+        for (auto* list : {&g.tiles, &g.missing}) {
+            for (auto& t : *list) {
+                if (!installed(t.id)) {
+                    if (std::find(result.absent.begin(), result.absent.end(),
+                                  t.id) == result.absent.end()) {
+                        result.absent.push_back(t.id);
+                    }
+                } else if (!taken.insert(t.id).second) {
+                    result.pinned++;
+                } else {
+                    t.missingSince = 0;
+                    kept.tiles.push_back(std::move(t));
+                }
+            }
+        }
+        if (kept.tiles.empty()) {
+            continue;
+        }
+        if (kept.tiles.size() != g.tiles.size() + g.missing.size() ||
+            cells != target) {
+            ReflowTiles(kept.tiles);
+        }
+        ArrangeTiles(kept.tiles, -1);
+        result.tiles += (int)kept.tiles.size();
+        groups.push_back(std::move(kept));
+    }
+    g_grid.cells = gridCells;
+    result.groups = (int)groups.size();
+
+    if (mode == kImportReplace) {
+        from.groups.clear();
+        // Copies `into`'s choice of each field `from` holds none for.
+        if (from.unset & kUnsetColumns) from.columns = into.columns;
+        if (from.unset & kUnsetCells) from.groupCells = into.groupCells;
+        if (from.unset & kUnsetPicture) from.picture = into.picture;
+        for (size_t i = 0; i < std::size(kChoices); i++) {
+            if (from.unset & (1 << i)) {
+                from.*kChoices[i].field = into.*kChoices[i].field;
+            }
+        }
+        from.unset = 0;
+        from.allApps = into.allApps;
+        from.allAppsSeen = into.allAppsSeen;
+        from.allAppsChosen = into.allAppsChosen;
+        into = std::move(from);
+    }
+    if (mode != kImportAdd) {
+        into.groups.clear();
+    }
+    for (auto& g : groups) {
+        if (mode == kImportAdd) {
+            g.column = std::clamp(g.column, 0, std::max(0, into.columns - 1));
+        }
+        into.groups.push_back(std::move(g));
+    }
+    return result;
+}
+
+
+// LAYOUT EXPORTER
+// Exports g_layout to `path` as layout.json's text (LayoutToJson), its empty
+// groups left out as SaveLayout leaves them; returns an error to show, or "".
+std::wstring ExportLayout(std::wstring const& path) {
+    Layout layout = g_layout;
+    std::erase_if(layout.groups, [](Group const& g) {
+        return g.tiles.empty() && g.missing.empty();
+    });
+    if (!WriteFileAtomic(path, LayoutToJson(layout, g_grid.cells))) {
+        DWORD error = GetLastError();
+        Log(L"[layout] export failed: %u", error);
+        return L"It could not be saved there (error " + std::to_wstring(error) +
+               L").";
+    }
+    int tiles = 0;
+    for (auto const& g : layout.groups) tiles += (int)g.tiles.size();
+    Log(L"[layout] exported %zu groups, %d tiles", layout.groups.size(), tiles);
+    return {};
+}
+
+
+// LAYOUT FILE READER
+// Reads a layout file at `path` (ParseLayoutText) into `layout`, and into
+// `cells` the cells across a group it was saved for; returns an error to
+// show, or "".
+std::wstring ReadLayoutFile(std::wstring const& path, Layout& layout,
+                            int& cells) {
+    std::string utf8;
+    if (ReadWholeFile(path, utf8) != FileRead::Read) {
+        Log(L"[layout] import: file unreadable, error %u", GetLastError());
+        return L"The file could not be read.";
+    }
+    auto parsed = ParseLayoutText(std::move(utf8), cells);
+    if (!parsed) {
+        Log(L"[layout] import: not a layout file");
+        return L"That is not a Metrology layout file.";
+    }
+    layout = std::move(*parsed);
+    return {};
 }
 
 
@@ -18063,6 +18228,8 @@ constexpr wchar_t const* kIconTypes[] = {L".png", L".jpg", L".jpeg",
                                          L".gif", L".bmp", L".ico"};
 // A picker that answers sooner than this never showed (BrowseForPath).
 constexpr ULONGLONG kPickerShownMs = 500;
+// The name an exported layout file is offered under, before its extension.
+constexpr wchar_t kLayoutFileName[] = L"Metrology layout";
 
 // What a Browse of one PickKind offers.
 struct PickSpec {
@@ -18072,6 +18239,7 @@ struct PickSpec {
     wchar_t const* title;  // the Win32 file dialog's
     wchar_t const* label;  // the Browse button's
     bool documents;        // starts in Documents, else in Pictures
+    bool save = false;     // a save picker, naming a file to write
 };
 
 
@@ -18093,6 +18261,12 @@ PickSpec DescribePick(int kind) {
         case kPickNoteFolder:
             return {true, {}, L"", L"Choose a notes folder",
                     L"Browse folder...", true};
+        case kPickLayout:
+            return {false, {L".json"}, L"Metrology layout", L"Import a layout",
+                    L"Import...", true};
+        case kPickLayoutSave:
+            return {false, {L".json"}, L"Metrology layout", L"Export the layout",
+                    L"Export...", true, true};
         default:
             return {false, {std::begin(kIconTypes), std::end(kIconTypes)},
                     L"Images", L"Choose an icon", L"Browse...", false};
@@ -18285,10 +18459,10 @@ void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec, int kind) {
             std::wstring path;
             HRESULT hr;
             {
-                winrt::com_ptr<IFileOpenDialog> dialog;
-                hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr,
-                                      CLSCTX_INPROC_SERVER,
-                                      IID_PPV_ARGS(dialog.put()));
+                winrt::com_ptr<IFileDialog> dialog;
+                hr = CoCreateInstance(
+                    pick.save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog,
+                    nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
                 if (SUCCEEDED(hr)) {
                     std::wstring pattern;
                     for (auto type : pick.types) {
@@ -18305,7 +18479,13 @@ void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec, int kind) {
                     dialog->GetOptions(&options);
                     dialog->SetOptions(
                         options | FOS_FORCEFILESYSTEM |
-                        (pick.folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
+                        (pick.save     ? FOS_OVERWRITEPROMPT
+                         : pick.folder ? FOS_PICKFOLDERS
+                                       : FOS_FILEMUSTEXIST));
+                    if (pick.save) {
+                        dialog->SetFileName(kLayoutFileName);
+                        dialog->SetDefaultExtension(pick.types[0] + 1);
+                    }
                     winrt::com_ptr<IShellItem> start;
                     if (SUCCEEDED(SHGetKnownFolderItem(
                             pick.documents ? FOLDERID_Documents
@@ -18411,6 +18591,15 @@ void BrowseForPath(std::shared_ptr<DialogSpec> const& spec, int kind) {
             picker.FileTypeFilter().Append(L"*");
             own(picker);
             picker.PickSingleFolderAsync().Completed(answered);
+        } else if (pick.save) {
+            wp::FileSavePicker picker;
+            picker.SuggestedStartLocation(location);
+            picker.FileTypeChoices().Insert(
+                pick.typesName,
+                winrt::single_threaded_vector<winrt::hstring>({pick.types[0]}));
+            picker.SuggestedFileName(kLayoutFileName);
+            own(picker);
+            picker.PickSaveFileAsync().Completed(answered);
         } else {
             wp::FileOpenPicker picker;
             picker.ViewMode(kind == kPickIcon ? wp::PickerViewMode::Thumbnail
@@ -19769,7 +19958,8 @@ xc::Border BuildSettingsCard(DialogSpec const& spec) {
         cd.Width(w);
         buttons.ColumnDefinitions().Append(cd);
     }
-    auto ok = DialogButton(L"OK", true, [] { SubmitSettings(); });
+    auto ok = DialogButton(spec.action.empty() ? L"OK" : spec.action, true,
+                           [] { SubmitSettings(); });
     xc::Grid::SetColumn(ok, 1);
     buttons.Children().Append(ok);
     auto cancel = DialogButton(L"Cancel", false, [] {
@@ -19787,11 +19977,14 @@ xc::Border BuildSettingsCard(DialogSpec const& spec) {
 
 
 // SETTINGS DIALOG SHOWER
-// Shows `page` in a settings dialog titled `title` (ShowDialog).
+// Shows `page` in a settings dialog titled `title` (ShowDialog), its OK
+// button labelled `action` when given.
 void ShowSettings(std::wstring const& title,
-                  std::shared_ptr<SettingsPage> page) {
+                  std::shared_ptr<SettingsPage> page,
+                  std::wstring const& action = {}) {
     auto spec = std::make_shared<DialogSpec>();
     spec->title = title;
+    spec->action = action;
     spec->page = std::move(page);
     ShowDialog(spec);
 }
@@ -21401,11 +21594,222 @@ void PreviewGroupCells(int cells, int opening, TileCells const& tileCells) {
 }
 
 
+// A layout an import offers, held until its dialog's Import button takes it
+// in (ShowImportDialog).
+struct ImportOffer {
+    Layout layout;
+    int cells = 6;        // the cells across a group its tiles are arranged for
+    std::wstring source;  // where it came from, as the dialog names it
+    std::wstring note;    // what could not be read, "" for nothing
+    bool whole = true;    // a layout file, whose Replace takes its appearance
+};
+
+// What the Layout file rows of Customize Start last did, under each row's
+// description; cleared as the dialog opens.
+std::wstring g_exportNote;
+std::wstring g_importNote;
+
+
+// TILE INSTALL CHECKER
+// Checks whether a tile's app is installed, as ReconcileMissingTiles judges
+// it, every tile counting while the apps are not yet known.
+bool TileInstalled(std::wstring const& id) {
+    return IsAppless(id) || g_names.empty() || g_names.contains(id);
+}
+
+
+// IMPORT APPLIER
+// Applies `offer` to g_layout as ImportLayout's `mode`, logging what it took
+// and left out, then shows and saves the result.
+void ApplyImport(ImportOffer offer, int mode) {
+    auto result = ImportLayout(g_layout, std::move(offer.layout), offer.cells,
+                               mode, TileInstalled);
+    std::wstring absent;
+    for (auto const& id : result.absent) {
+        absent += (absent.empty() ? L"" : L", ") + id;
+    }
+    Log(L"[layout] imported %s by %s: %d groups, %d tiles, %d already pinned; "
+        L"not installed: %s",
+        offer.whole ? L"a layout file" : L"Windows 11 Start",
+        mode == kImportAdd ? L"adding" : L"replacing", result.groups,
+        result.tiles, result.pinned, absent.empty() ? L"none" : absent.c_str());
+    g_layoutLoaded = true;
+    if (mode == kImportReplace) {
+        // Chosen anew, so even the same picture loads afresh.
+        g_pictureFailed.clear();
+        g_backdropAsked = -1;
+        // Not reflowed: ImportLayout arranged the tiles for the new cells.
+        SyncGrid(false);
+        ApplyAppearance();
+        FitStart();
+    }
+    Commit();
+}
+
+
+// IMPORT DIALOG SHOWER
+// Shows the Import layout dialog for `offer`: what it holds and leaves out,
+// and whether to add its groups or replace the layout; Import applies it
+// (ApplyImport), and Cancel changes nothing.
+void ShowImportDialog(std::shared_ptr<ImportOffer> const& offer) {
+    auto replace = std::make_shared<bool>(false);
+    auto page = std::make_shared<SettingsPage>();
+    page->fill = [offer, replace](xc::StackPanel const& rows) {
+        size_t groups = 0, tiles = 0;
+        std::set<std::wstring> absent;
+        for (auto const& g : offer->layout.groups) {
+            size_t here = 0;
+            for (auto const* list : {&g.tiles, &g.missing}) {
+                for (auto const& t : *list) {
+                    if (TileInstalled(t.id)) {
+                        here++;
+                    } else {
+                        absent.insert(t.id);
+                    }
+                }
+            }
+            groups += here > 0;
+            tiles += here;
+        }
+        std::wstring summary = CountText(groups, L"group") + L" holding " +
+                               CountText(tiles, L"tile") + L".";
+        if (!absent.empty()) {
+            summary += L" " + CountText(absent.size(), L"app") +
+                       L" not installed on this PC " +
+                       (absent.size() == 1 ? L"is" : L"are") + L" left out.";
+        }
+        if (!offer->note.empty()) {
+            summary += L"\n" + offer->note;
+        }
+        rows.Children().Append(SettingsHeading(offer->source, true));
+        rows.Children().Append(RowCard(L"What it holds", summary, nullptr));
+        rows.Children().Append(RowCard(
+            L"Import as",
+            std::wstring(L"Add puts its groups after yours, leaving out apps "
+                         L"you have pinned already. Replace puts its groups "
+                         L"in place of yours") +
+                (offer->whole ? L", with its appearance choices." : L"."),
+            SettingsDropdown({L"Add its groups", L"Replace my layout"},
+                             *replace ? 1 : 0,
+                             [replace](int v) { *replace = v == 1; })));
+    };
+    page->ok = [offer, replace] {
+        int mode = !*replace     ? kImportAdd
+                   : offer->whole ? kImportReplace
+                                  : kImportGroups;
+        ApplyImport(std::move(*offer), mode);
+    };
+    ShowSettings(L"Import layout", page, L"Import");
+}
+
+
+// IMPORT OFFERER
+// Offers `offer` for import, first closing Customize Start with its changes
+// kept (SubmitSettings) when `from` is that dialog and it still shows.
+void OfferImport(std::shared_ptr<DialogSpec> const& from,
+                 std::shared_ptr<ImportOffer> const& offer) {
+    if (from && g_dialogSpec == from) {
+        SubmitSettings();
+    }
+    ShowImportDialog(offer);
+}
+
+
+// START OVER SHOWER
+// Shows the Start over dialog, whose Start over button replaces every tile
+// group with the starting tiles (SeedGroup), keeping the appearance choices.
+void ShowStartOver() {
+    auto page = std::make_shared<SettingsPage>();
+    page->fill = [](xc::StackPanel const& rows) {
+        rows.Children().Append(RowCard(
+            L"Replace every group",
+            L"Your tile groups are replaced by a few starting tiles. Your "
+            L"appearance choices stay. Export the layout first to keep a copy.",
+            nullptr));
+    };
+    page->ok = [] {
+        Group g = SeedGroup();
+        Log(L"[layout] started over with %zu tiles", g.tiles.size());
+        g_layout.groups.clear();
+        g_layout.groups.push_back(std::move(g));
+        g_layoutLoaded = true;
+        Commit();
+    };
+    ShowSettings(L"Start over", page, L"Start over");
+}
+
+
+// LAYOUT FILE ROW FILLER
+// Fills Customize Start's Layout file section into `rows`: Export and
+// Import, which work through file pickers (BrowseForPath), and Start over.
+void FillLayoutFileRows(xc::StackPanel const& rows) {
+    rows.Children().Append(SettingsHeading(L"Layout file"));
+    // Opens a picker of `kind` for the dialog, handing its path to `picked`.
+    auto browse = [](int kind, std::function<void(std::wstring const&)> picked) {
+        auto spec = g_dialogSpec;
+        if (!spec) return;
+        spec->picked = std::move(picked);
+        BrowseForPath(spec, kind);
+    };
+    // Words a row's description with its note, when it has one, below it.
+    auto noted = [](std::wstring description, std::wstring const* note) {
+        return [description, note] {
+            return note->empty() ? description : description + L"\n" + *note;
+        };
+    };
+    rows.Children().Append(RowCard(
+        L"Export layout", L"", DialogButton(L"Export...", false, [browse] {
+            browse(kPickLayoutSave, [](std::wstring const& path) {
+                std::wstring error = ExportLayout(path);
+                g_exportNote = error.empty()
+                                   ? L"Exported to " + path + L"."
+                                   : error;
+                RefreshSettingsPage();
+            });
+        }),
+        0,
+        noted(L"Saves your groups, tiles and appearance choices to a file, to "
+              L"import on this PC or another.",
+              &g_exportNote)));
+    rows.Children().Append(RowCard(
+        L"Import layout", L"", DialogButton(L"Import...", false, [browse] {
+            auto from = g_dialogSpec;
+            browse(kPickLayout, [from](std::wstring const& path) {
+                auto offer = std::make_shared<ImportOffer>();
+                std::wstring error =
+                    ReadLayoutFile(path, offer->layout, offer->cells);
+                if (!error.empty()) {
+                    g_importNote = error;
+                    RefreshSettingsPage();
+                    return;
+                }
+                g_importNote.clear();
+                offer->source = path.substr(path.find_last_of(L"\\/") + 1);
+                OfferImport(from, offer);
+            });
+        }),
+        0,
+        noted(L"Adds the groups of a layout file exported from Metrology, or "
+              L"replaces your layout with it.",
+              &g_importNote)));
+    rows.Children().Append(RowCard(
+        L"Start over",
+        L"Replaces every group with a few starting tiles.",
+        DialogButton(L"Start over...", false, [] {
+            if (g_dialogSpec && g_dialogSpec->page) {
+                SubmitSettings();
+            }
+            ShowStartOver();
+        })));
+}
+
+
 // CUSTOMIZE START SHOWER
-// Shows the Customize Start dialog: Appearance, Layout and More settings
-// sections whose choices are previewed at once, the last holding Open
-// buttons for Windows' Start and Colors settings pages; OK saves the
-// choices, and Cancel puts them back as they were on opening.
+// Shows the Customize Start dialog: Appearance, Layout, Layout file
+// (FillLayoutFileRows) and More settings sections, choices previewed at
+// once, the last holding Open buttons for Windows' Start and Colors
+// settings pages; OK saves the choices, and Cancel puts them back as they
+// were on opening.
 void ShowCustomizeStart() {
     // Each choice's value on opening, then the columns, tiles per group,
     // the tiles' cells for those, the picture, Shade and Tile blur.
@@ -21535,6 +21939,7 @@ void ShowCustomizeStart() {
                              [cells, tileCells](int v) {
                 PreviewGroupCells(v ? 8 : 6, cells, *tileCells);
             })));
+        FillLayoutFileRows(rows);
         rows.Children().Append(SettingsHeading(L"More settings"));
         // Each label names the toggle ReadStartSettings, TrackDocsOn,
         // UpdateCompanionButton or OnColorValuesChanged follows; Launch
@@ -21602,6 +22007,8 @@ void ShowCustomizeStart() {
         // Saved too, in case anything saved the previewed values meanwhile.
         if ((appearance || regroup) && g_layoutLoaded) SaveLayout();
     };
+    g_exportNote.clear();
+    g_importNote.clear();
     ShowSettings(L"Customize Start", page);
 }
 
