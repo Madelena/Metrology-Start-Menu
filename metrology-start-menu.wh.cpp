@@ -23517,9 +23517,9 @@ void ApplySettings() {
         return;
     }
     if (g_settings.toasts != g_toastsRendered ||
-               g_settings.steamNewsDays != g_newsDaysRendered ||
-               g_settings.tileAnimation != g_animationRendered ||
-               GridFromSettings() != g_grid) {
+        g_settings.steamNewsDays != g_newsDaysRendered ||
+        g_settings.tileAnimation != g_animationRendered ||
+        GridFromSettings() != g_grid) {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();
     }
