@@ -225,8 +225,9 @@ update breaks something.
   ignored it. `CheckOverrides` compares effective values after every
   placement, removes matching setters and animations from Windows' visual
   states and pins the rest with the mod's own animation (`PinOverrides`);
-  `FitHeight` never lets Start outgrow FrameRoot. Which state or
-  animation it was is unconfirmed: the `[states]` log lines name it.
+  `FitHeight` never lets Start outgrow FrameRoot. It was the
+  `StartSizes` group's `LargeStart*` states, setting MaxHeight 890; the
+  `StartHeightReflow` group's `FullHeight` also sets Margin and Padding.
 - **Unloading:** XAML releases a removed tree's event handlers on a later
   tick, as late as Start's next opening, and each release calls into the DLL
   that made them. Unmapping the DLL first crashed Start on every deploy, so
