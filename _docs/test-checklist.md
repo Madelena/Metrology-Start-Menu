@@ -90,9 +90,10 @@ below damages the layout, close Start, copy the backup over
       inset 4px from the rail's sides, and the account picture is whole; in
       Metro it fills the rail's width.
       Press Cancel: everything goes back.
-- [ ] Customize Start shows Appearance (Theme, Tile style, Background,
-      Icon style, Live tile animation), Layout (Group columns, Tiles per
-      group) and More settings (the two Windows settings rows) headings.
+- [ ] Customize Start shows Appearance (Theme, Tile style, Tile blur,
+      Background, Icon style, Live tile animation), Layout (Group columns,
+      Tiles per group) and More settings (the two Windows settings rows)
+      headings.
 - [ ] Customize Start, Background: pick Wallpaper. Start shows the desktop
       wallpaper sharp, under the tint, lined up with the desktop around it
       with no seam at its edges. Resize Start and move it with the Start
@@ -110,6 +111,19 @@ below damages the layout, close Start, copy the backup over
       Acrylic, Mica or Flat color the switch is greyed out.
 - [ ] Open Customize Start again, move the Group columns slider, press OK.
       The column count stays after Start is closed and opened.
+- [ ] Customize Start, Tile blur: dimmed and untouchable in Metro, and
+      Tab skips its switch, as it does Background picture's box unless
+      Background is Picture. In Fluent, with Background Picture, turn it
+      on: the picture behind every tile blurs at once, inside its rounded
+      corners, and Start still opens quickly. Press a tile: it tilts with its blur. Drag a tile: it moves
+      with its blur and drops cleanly. With 3D flip, a turning live tile's
+      card carries the blur, leaving no flat square behind. Press Cancel:
+      the tiles are sharp again. Turn it on and press OK: it stays after
+      Start is closed and opened. With Background Acrylic, turn Windows'
+      Transparency effects off: the tiles go sharp; pick Background
+      Picture: they blur again. Repeat the opening and flip checks with a
+      full layout in both Slide and 3D flip: no black or fill-only tiles,
+      and no slower to the eye than with Tile blur off.
 - [ ] Customize Start, Live tile animation: pick the other one; live tiles
       flip the new way at once. Press Cancel: they flip the old way again.
 - [ ] Customize Start, Tiles per group: pick 4 Medium tiles; the groups

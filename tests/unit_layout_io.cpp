@@ -116,6 +116,7 @@ TEST(LayoutFromJson_WrongTypesThrow) {
              "{\"columns\":\"two\"}",
              "{\"allApps\":1}",
              "{\"theme\":3}",
+             "{\"tileBlur\":1}",
              "{\"groups\":{}}",
              "{\"groups\":[7]}",
              "{\"groups\":[{\"name\":5}]}",
@@ -561,6 +562,27 @@ TEST(LayoutJson_ShadeKey) {
         std::optional<Layout> again = LayoutFromJson(json, cells);
         CHECK(again && !again->shade);
     }
+}
+
+
+// TILE BLUR KEY TEST
+// Checks that Tile blur reads off when absent and round-trips when on, and
+// that LayoutToJson writes it only when on.
+TEST(LayoutJson_TileBlurKey) {
+    int cells = 0;
+    std::optional<Layout> off = LayoutFromJson(OneGroupJson(""), cells);
+    CHECK(off && !off->tileBlur);
+    if (off) {
+        CHECK(LayoutToJson(*off, cells).find("tileBlur") == std::string::npos);
+        off->tileBlur = true;
+        std::string out = LayoutToJson(*off, cells);
+        CHECK(out.find("\"tileBlur\":true") != std::string::npos);
+        std::optional<Layout> on = LayoutFromJson(out, cells);
+        CHECK(on && on->tileBlur && LayoutToJson(*on, cells) == out);
+    }
+    std::optional<Layout> explicitOff =
+        LayoutFromJson("{\"tileBlur\":false}", cells);
+    CHECK(explicitOff && !explicitOff->tileBlur);
 }
 
 

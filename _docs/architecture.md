@@ -680,6 +680,11 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   where tiles request the dark theme for white text, and the theme's
   surface colour in Fluent. Fluent tiles get rounded corners and elevation
   (`AddElevation`): a nine-grid shadow (`ShadowBitmap`) and a 1px stroke.
+  With Tile blur on, `AddTileBlur` moves a Fluent tile's fill, or each 3D
+  flip card's, onto a rounded Border over a sprite whose brush is a backdrop
+  brush through acrylic's effects (`BackdropEffectFactory`, compiled once
+  into `g_tileBlurFactory`), one brush per tile so the blur tilts, drags
+  and turns with it.
 - **Glass icons.** While `GlassIcons` is on, icons are drawn white with
   their brightness as opacity (`GlazePixels`), glazed off the UI thread:
   app icons by `MakeGlassIcons`, custom icons by `DecodeGlassUris`.
