@@ -13301,27 +13301,30 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 // LOGO OVERLAYER
 // Overlays `appLogo` with a notification's logo or a custom icon from web or
 // file URI `src` once it loads, `size` wide and `height` (0 for `size`) tall,
-// cropped to fill (to a circle when `circle`) or fitted whole when `fit`;
-// else, or when `src` may not be loaded (IsLoadableImageUri, a file on a
-// network path only with `network`), returns `appLogo` alone.
+// cropped to fill (to a circle when `circle`), or with `custom` decoded at
+// that size and fitted whole unless `cover`; else, or when `src` may not be
+// loaded (IsLoadableImageUri, a file on a network path only with `network`),
+// returns `appLogo` alone.
 FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
                              std::wstring const& src, bool circle,
-                             double size = kBrandLogo, bool fit = false,
-                             double height = 0, bool network = false) {
+                             double size = kBrandLogo, bool custom = false,
+                             double height = 0, bool network = false,
+                             bool cover = false) {
     if (!IsLoadableImageUri(src, network)) {
         return appLogo;
     }
     try {
         xm::Imaging::BitmapImage bitmap;
-        if (fit) {
+        if (custom) {
             // A custom icon may be a full-size photo; decode it at icon size.
             bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
-            bitmap.DecodePixelWidth((int)size);
+            bitmap.DecodePixelWidth((int)std::max(size, height));
         }
         bitmap.UriSource(wf::Uri(src));
         xm::ImageBrush brush;
         brush.ImageSource(bitmap);
-        brush.Stretch(fit ? xm::Stretch::Uniform : xm::Stretch::UniformToFill);
+        brush.Stretch(custom && !cover ? xm::Stretch::Uniform
+                                       : xm::Stretch::UniformToFill);
         // A Border, since its CornerRadius crops the brush and Clip cannot.
         xc::Border image;
         image.Width(size);
@@ -13351,16 +13354,19 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
 // TILE ICON MAKER
 // Makes a tile's icon `size` square, the app's icon or, at `glyphSize`, a
 // gallery tile's folder glyph or an RSS or website tile's globe, overlaid by
-// the tile's custom icon or website's own icon once that loads,
-// fitted to `boxW` by `boxH` when given (Fit tile), else to `size` square;
-// both in glass while the glassIcons setting is on (GlassCustomIcon).
+// the tile's custom icon or website's own icon once that loads, fitted whole,
+// or with `coverW` by `coverH` given (Fit tile) all of them cropped to cover
+// that box; in glass while the glassIcons setting is on (GlassCustomIcon).
 FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize,
-                          double boxW = 0, double boxH = 0) {
+                          double coverW = 0, double coverH = 0) {
+    bool cover = coverW > 0 && coverH > 0;
+    double w = cover ? coverW : size;
+    double h = cover ? coverH : size;
     FrameworkElement icon{nullptr};
     if (IsAppless(chrome.id)) {
         xc::Grid box;
-        box.Width(size);
-        box.Height(size);
+        box.Width(w);
+        box.Height(h);
         auto g = Glyph(
             chrome.id.starts_with(kGalleryPrefix) ? L"\uE8B7" : L"\uE774",
             glyphSize);
@@ -13369,20 +13375,20 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
         box.Children().Append(g);
         icon = box;
     } else {
-        icon = AppImage(chrome.id, size, true, true);
+        auto img = AppImage(chrome.id, std::max(w, h), true, true);
+        if (cover) {
+            // The clipped face host (AttachLiveFaces) crops the overflow.
+            img.Width(w);
+            img.Height(h);
+            img.Stretch(xm::Stretch::UniformToFill);
+        }
+        icon = img;
     }
     // The user chose a custom icon, so it may be on a network path.
     if (GlassIcons()) {
-        return boxW > 0 ? GlassCustomIcon(icon, chrome.image, boxW,
-                                          boxH > 0 ? boxH : boxW, false,
-                                          false, true)
-                        : GlassCustomIcon(icon, chrome.image, size, size,
-                                          false, false, true);
+        return GlassCustomIcon(icon, chrome.image, w, h, cover, false, true);
     }
-    return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH,
-                                  true)
-                    : OverlayLogo(icon, chrome.image, false, size, true, 0,
-                                  true);
+    return OverlayLogo(icon, chrome.image, false, w, true, h, true, cover);
 }
 
 
@@ -16408,20 +16414,21 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     // The strip AddBranding keeps for the name, which a Small tile never shows.
     double nameRoom = tile.showName && tile.size != 0 ? kBrandRoom : 0;
     FrameworkElement icon{nullptr};
-    // Fit tile's area: the face inside a margin, above the name while it shows.
-    double m = (tile.size == 0 ? 4 : 8) * scale;
-    double boxW = w - 2 * m;
-    double boxH = h - m - std::max(m, nameRoom);
-    double fitSide = std::min(boxW, boxH);
     if (tile.iconSize == kIconFit) {
-        icon = TileIcon(*chrome, fitSide, fitSide * 0.8, boxW, boxH);
-        icon.Margin(ThicknessHelper::FromLengths(m, m, m, std::max(m, nameRoom)));
+        // Edge to edge, under a name and badge that get no shade.
+        double side = std::max(w, h);
+        icon = TileIcon(*chrome, side, side, w, h);
     } else {
         // Sized for a 48px Small tile, scaled with the tileSize setting, and
         // shrunk where a small tileSize leaves less room above the name.
         double side = (tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40) * scale;
-        // Large is halfway to Fit tile, so it grows with Wide and Large tiles.
-        if (tile.iconSize == kIconLarge) side = (side + std::max(side, fitSide)) / 2;
+        if (tile.iconSize == kIconLarge) {
+            // Halfway to the face inside a margin and above the name, so it
+            // grows with Wide and Large tiles.
+            double m = (tile.size == 0 ? 4 : 8) * scale;
+            double fitSide = std::min(w - 2 * m, h - m - std::max(m, nameRoom));
+            side = (side + std::max(side, fitSide)) / 2;
+        }
         side = std::min(side, h - nameRoom);
         icon = TileIcon(*chrome, side, side * 0.8);
         // Centered on the tile, but lifted clear of the name strip if needed,
@@ -20521,8 +20528,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
             iconBox, kRowChild | kRowBelow));
         kids.Children().Append(RowCard(
             L"Size",
-            L"Large is halfway to Fit tile, which fills the face above the "
-            L"name.",
+            L"Fit tile covers the whole tile, cropped, with the name over "
+            L"it.",
             SettingsDropdown(NameList(kIconSizeNames), tile.iconSize,
                              [edit](int v) {
                 edit([v](Tile& t) { t.iconSize = v; });
