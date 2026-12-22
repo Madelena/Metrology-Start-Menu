@@ -748,8 +748,8 @@ xc::Button g_hamburger{nullptr};
 // The rail, which RebuildRail swaps for a new one when the Start settings
 // change.
 UIElement g_rail{nullptr};
-// The Pinned tiles and All apps rail buttons under the hamburger button,
-// shown only in full screen mode.
+// The Pinned tiles and All apps rail buttons, shown in place of the hamburger
+// button in full screen mode only.
 xc::StackPanel g_railViews{nullptr};
 // The tile area's ScrollViewer, hidden behind full screen's All apps view.
 xc::ScrollViewer g_tileScroll{nullptr};
@@ -11618,8 +11618,8 @@ void ShowPowerMenu(xc::Button const& button, xc::MenuFlyout const& fallback) {
 
 
 // THE RAIL BUILDER
-// Builds the rail and keeps it in g_rail: the hamburger button on top, with
-// full screen's Pinned tiles and All apps buttons under it, and docked to the
+// Builds the rail and keeps it in g_rail: the hamburger button on top, or in
+// full screen mode the Pinned tiles and All apps buttons, and docked to the
 // bottom as in Windows 10 the account button, the folders Windows' Start
 // settings choose, in their order, and the power button, watched as one
 // Reveal region.
@@ -11632,13 +11632,11 @@ UIElement BuildRail() {
     frame.Children().Append(top);
     // FitStart sets the tooltip, which names what a click will do.
     g_hamburger = RailButton(L"\uE700", L"", [] {
-        if (IsFullScreen()) {
-            ShowFullView(!g_fullApps);
-        } else {
-            ShowAllApps(!g_layout.allApps);
-            WriteAllAppsSetting(g_layout.allApps);
-        }
+        ShowAllApps(!g_layout.allApps);
+        WriteAllAppsSetting(g_layout.allApps);
     });
+    // ApplyScreenMode swaps it for g_railViews as full screen mode changes.
+    g_hamburger.Visibility(IsFullScreen() ? Visibility::Collapsed : Visibility::Visible);
     top.Children().Append(g_hamburger);
     g_railViews = xc::StackPanel();
     g_railViews.Visibility(IsFullScreen() ? Visibility::Visible : Visibility::Collapsed);
@@ -12656,9 +12654,7 @@ void FitStart() {
     }
     if (g_hamburger) {
         xc::ToolTipService::SetToolTip(
-            g_hamburger, winrt::box_value(IsFullScreen() && shown ? L"Show pinned tiles"
-                                          : shown                ? L"Hide all apps"
-                                                                 : L"Show all apps"));
+            g_hamburger, winrt::box_value(shown ? L"Hide all apps" : L"Show all apps"));
     }
 }
 
@@ -19902,7 +19898,8 @@ void RedrawTiles() {
 
 // SCREEN MODE APPLIER
 // Applies full screen mode turning on or off, opening on the tiles: shows
-// the rail's view buttons, then places, sizes and fits Start again.
+// the rail's view buttons in place of the hamburger button, then places,
+// sizes and fits Start again.
 void ApplyScreenMode() {
     bool full = IsFullScreen();
     if (full == g_fullShown) {
@@ -19911,6 +19908,9 @@ void ApplyScreenMode() {
     g_fullShown = full;
     g_fullApps = false;
     Log(L"[full] full screen %s", full ? L"on" : L"off");
+    if (g_hamburger) {
+        g_hamburger.Visibility(full ? Visibility::Collapsed : Visibility::Visible);
+    }
     if (g_railViews) {
         g_railViews.Visibility(full ? Visibility::Visible : Visibility::Collapsed);
     }
@@ -22991,7 +22991,7 @@ void Inject() {
                     // Full screen opens on its tiles, as in Windows 10.
                     g_fullApps = false;
                     EndSlide();
-                    // Retitles the hamburger button for the view.
+                    // Closes an All apps view left open in full screen mode.
                     FitStart();
                     RefitColumns();
                 }

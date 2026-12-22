@@ -45,8 +45,8 @@ The narrow column of buttons on Start's far left.
 | **Settings button** | The folder button that opens Windows Settings. |
 | **Power button** | Opens the power menu: Sleep, Shut down, Restart. |
 | **Mobile device button** | Above the Account button, shown only while Windows offers its own mobile device toggle, which the mod hides with the rest of Windows' Start. It shows or hides the mobile device panel through that toggle, so Windows keeps the choice. |
-| **Hamburger button** | Top of the rail. It shows and hides the All apps list, or in full screen mode switches between the tiles and the All apps view. Its tooltip says which a click will do. |
-| **Pinned tiles and All apps buttons** | Under the hamburger button in full screen mode only, as in Windows 10: they show the tiles or the All apps view. |
+| **Hamburger button** | Top of the rail. It shows and hides the All apps list, and its tooltip says which a click will do. Hidden in full screen mode, where the Pinned tiles and All apps buttons take its place. |
+| **Pinned tiles and All apps buttons** | Top of the rail in full screen mode only, as in Windows 10: they show the tiles or the All apps view. |
 
 
 ## All apps list

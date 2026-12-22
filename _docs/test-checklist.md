@@ -136,9 +136,11 @@ below damages the layout, close Start, copy the backup over
       removed as they fit.
 - [ ] Close and open Start. It keeps the size you left it.
 - [ ] In Windhawk, set the mod's Full screen setting to On. Start covers the
-      screen above the taskbar; the rail's Pinned tiles and All apps buttons
-      switch views; there are no resize grips.
-- [ ] Set Full screen back to Off. Start returns to its window and size.
+      screen above the taskbar; the rail starts with its Pinned tiles and All
+      apps buttons, with no hamburger button, and they switch views; there
+      are no resize grips.
+- [ ] Set Full screen back to Off. Start returns to its window and size, and
+      the hamburger button is back and toggles the All apps list.
 
 
 ## 9. Disable and enable (1 min)
