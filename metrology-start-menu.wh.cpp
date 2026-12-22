@@ -159,6 +159,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <uiautomation.h>
+#include <wincodec.h>
 #include <winhttp.h>
 #include <lm.h>
 #include <sddl.h>
@@ -4765,6 +4766,20 @@ const PROPERTYKEY kPkeyHostEnvironment = {
     {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 14};
 const PROPERTYKEY kPkeyActivationContext = {
     {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 20};
+const PROPERTYKEY kPkeyItemNameDisplay = {
+    {0xB725F130, 0x47EF, 0x101A, {0xA5, 0xF1, 0x02, 0x60, 0x8C, 0x9E, 0xEB, 0xAC}}, 10};
+
+// WIC's factory, PNG container and pixel format, which this toolchain's
+// windowscodecs import library would otherwise have to supply.
+const CLSID kClsidWicFactory = {
+    0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+const GUID kWicPng = {
+    0x1b7cfaf4, 0x713f, 0x473c, {0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf}};
+const GUID kWicBgra = {
+    0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f}};
+// IExtractIconW, whose __uuidof this toolchain's headers leave undefined.
+const IID kIidExtractIcon = {
+    0x000214FA, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
 // Jump List category kinds; the menu shows them in the order ReadJumpList
 // adds them, and TrimJumpList trims in an order of its own.
@@ -4773,6 +4788,8 @@ enum JumpKind { kJumpPinned, kJumpCustom, kJumpFrequent, kJumpRecent, kJumpTasks
 struct JumpEntry {
     std::wstring name;
     bool file = false;  // a file or folder, else a task or other link
+    std::wstring icon;  // its icon's PNG as a file URI (ReadJumpIcons), or ""
+    std::wstring key;   // spots repeats and keys the icon cache (DescribeJumpObject)
 };
 
 struct JumpCategory {
@@ -4796,6 +4813,7 @@ struct JumpData {
     std::vector<std::shared_ptr<JumpThumb const>> thumbs;
     int gen = 0;
     ULONGLONG readAt = 0;
+    bool track = true;  // TrackDocsOn as this read saw it
 };
 
 // A read of `id`'s Jump List, or, with `launch`, opening one of its entries.
@@ -4841,16 +4859,20 @@ std::deque<JumpTask> g_jumpQueue;
 std::set<std::wstring> g_thumbIds;
 // Set when a read changed some tile's Recent files faces (ApplyPendingJump).
 std::atomic<bool> g_thumbsChanged{false};
-// Windows' "Show recently opened items" setting as last read (TrackDocsOn).
+// Windows' recent items setting as last read (TrackDocsOn).
 std::atomic<bool> g_trackDocs{true};
 std::thread g_jumpThread;
 
 
 // RECENT ITEMS CHECKER
-// Checks Windows' "Show recently opened items in Start, Jump Lists, and File
-// Explorer" setting and the policy that can force it off.
+// Checks Windows' recent items setting, worded "Show recent items in Jump
+// Lists and File Explorer" on build 26300, and the user and machine policies
+// that can force it off.
+//
+// TODO: read the value this build's toggle writes too, once the [trackdocs]
+// trace has shown which one it is (#99).
 bool TrackDocsOn() {
-    DWORD on = 1, policy = 0, size = sizeof(on);
+    DWORD on = 1, size = sizeof(on);
     // Missing means the default, on.
     if (SHRegGetValueW(HKEY_CURRENT_USER,
                        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
@@ -4858,11 +4880,132 @@ bool TrackDocsOn() {
                        &size) != ERROR_SUCCESS) {
         on = 1;
     }
-    size = sizeof(policy);
-    SHRegGetValueW(HKEY_CURRENT_USER,
-                   L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
-                   L"NoRecentDocsHistory", SRRF_RT_REG_DWORD, nullptr, &policy, &size);
-    return on && !policy;
+    for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        DWORD policy = 0;
+        size = sizeof(policy);
+        SHRegGetValueW(root,
+                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+                       L"NoRecentDocsHistory", SRRF_RT_REG_DWORD, nullptr, &policy,
+                       &size);
+        if (policy) on = 0;
+    }
+    return on != 0;
+}
+
+
+// RECENT ITEMS VALUE TESTER
+// Tests whether a registry value's name suggests it holds a recent items
+// setting, for the [trackdocs] trace's first, filtered, listing.
+bool IsRecentItemsValue(std::wstring const& name) {
+    std::wstring lower = Lower(name);
+    for (wchar_t const* word : {L"track", L"recent", L"jump", L"doc", L"iris",
+                                L"recommend", L"suggest", L"frequent"}) {
+        if (lower.find(word) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+
+// REGISTRY CHANGE LISTER
+// Lists, sorted by name, the values that differ between two snapshots of
+// "key\name" to a description, as "name: before -> after", "missing" for
+// either side.
+//
+// Example: {A: "1", B: "0"} then {A: "0", C: "1"} lists "A: 1 -> 0",
+// "B: 0 -> missing" and "C: missing -> 1".
+std::vector<std::wstring> RegistryChanges(
+    std::map<std::wstring, std::wstring> const& before,
+    std::map<std::wstring, std::wstring> const& after) {
+    std::set<std::wstring> names;
+    for (auto const& [k, v] : before) names.insert(k);
+    for (auto const& [k, v] : after) names.insert(k);
+    std::vector<std::wstring> lines;
+    for (auto const& name : names) {
+        auto b = before.find(name), a = after.find(name);
+        std::wstring was = b == before.end() ? L"missing" : b->second;
+        std::wstring now = a == after.end() ? L"missing" : a->second;
+        if (was != now) lines.push_back(name + L": " + was + L" -> " + now);
+    }
+    return lines;
+}
+
+
+// RECENT ITEMS KEY READER
+// Reads the values of the keys a recent items toggle could write to, as
+// "key\name" to a DWORD's number, or for other types to their type, size and
+// a hash, so that no string's content reaches the log.
+std::map<std::wstring, std::wstring> ReadRecentItemsKeys() {
+    struct Key {
+        HKEY root;
+        wchar_t const* path;
+        wchar_t const* label;
+    };
+    static Key const kKeys[] = {
+        {HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", L"Advanced"},
+        {HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Start", L"Start"},
+        {HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", L"UserPolicy"},
+        {HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", L"MachinePolicy"},
+    };
+    std::map<std::wstring, std::wstring> values;
+    for (auto const& key : kKeys) {
+        HKEY h = nullptr;
+        if (RegOpenKeyExW(key.root, key.path, 0, KEY_READ, &h) != ERROR_SUCCESS) {
+            continue;
+        }
+        for (DWORD i = 0;; i++) {
+            wchar_t name[256];
+            DWORD nameLen = ARRAYSIZE(name), type = 0, size = 0;
+            BYTE data[1024];
+            size = sizeof(data);
+            LONG r = RegEnumValueW(h, i, name, &nameLen, nullptr, &type, data, &size);
+            if (r == ERROR_NO_MORE_ITEMS) break;
+            if (r != ERROR_SUCCESS && r != ERROR_MORE_DATA) continue;
+            std::wstring text;
+            if (type == REG_DWORD && r == ERROR_SUCCESS && size == sizeof(DWORD)) {
+                text = std::to_wstring(*(DWORD*)data);
+            } else {
+                size_t hash = r == ERROR_SUCCESS
+                                  ? std::hash<std::string_view>{}(
+                                        std::string_view((char const*)data, size))
+                                  : 0;
+                text = L"type " + std::to_wstring(type) + L", " +
+                       std::to_wstring(size) + L" bytes, hash " +
+                       std::to_wstring(hash & 0xFFFFFF);
+            }
+            values[std::wstring(key.label) + L"\\" + name] = text;
+        }
+        RegCloseKey(h);
+    }
+    return values;
+}
+
+
+// RECENT ITEMS TRACER
+// Logs, under [trackdocs], the recent items values as first read, then every
+// value in their keys that changed since the last read, so that flipping the
+// toggle and opening a menu shows which value it writes; jump thread only.
+//
+// TODO: remove once #99 knows the value this build's toggle writes.
+void TraceRecentItemsKeys(bool track) {
+    static std::optional<std::map<std::wstring, std::wstring>> last;
+    auto now = ReadRecentItemsKeys();
+    if (!last) {
+        for (auto const& [name, value] : now) {
+            if (IsRecentItemsValue(name)) {
+                Log(L"[trackdocs] %s = %s", name.c_str(), value.c_str());
+            }
+        }
+        Log(L"[trackdocs] recent items read as %s", track ? L"on" : L"off");
+    } else {
+        auto changes = RegistryChanges(*last, now);
+        for (auto const& line : changes) {
+            Log(L"[trackdocs] changed %s", line.c_str());
+        }
+        if (!changes.empty()) {
+            Log(L"[trackdocs] recent items read as %s", track ? L"on" : L"off");
+        }
+    }
+    last = std::move(now);
 }
 
 
@@ -4881,40 +5024,121 @@ std::wstring StoreString(IPropertyStore* store, PROPERTYKEY const& key) {
 }
 
 
-// INDIRECT STRING LOADER
-// Loads an "@dll,-id" string, or an "ms-resource:" one from `package` (a
-// package full name), returning other text, or what fails to load, as is.
-std::wstring LoadIndirect(std::wstring const& s, std::wstring const& package) {
-    wchar_t buf[256];
-    // Tries one indirect string.
-    auto load = [&](std::wstring const& indirect) {
-        return SUCCEEDED(SHLoadIndirectString(indirect.c_str(), buf,
-                                              ARRAYSIZE(buf), nullptr));
+// RESOURCE STRING TESTER
+// Tests whether `s` is an indirect string, "@..." or "ms-resource:...",
+// which is never shown as is.
+bool IsResourceString(std::wstring const& s) {
+    return s.starts_with(L"@") || Lower(s.substr(0, 12)) == L"ms-resource:";
+}
+
+
+// ID TEXT TESTER
+// Tests whether a name is an id rather than words: a GUID, braced or not and
+// after an optional "::", or 32 or more hex digits.
+bool LooksLikeId(std::wstring s) {
+    if (s.starts_with(L"::")) s.erase(0, 2);
+    if (s.size() >= 2 && s.front() == L'{' && s.back() == L'}') {
+        s = s.substr(1, s.size() - 2);
+    }
+    if (s.size() == 36) {
+        bool guid = true;
+        for (size_t i = 0; i < s.size() && guid; i++) {
+            guid = (i == 8 || i == 13 || i == 18 || i == 23) ? s[i] == L'-'
+                                                             : iswxdigit(s[i]) != 0;
+        }
+        if (guid) return true;
+    }
+    return s.size() >= 32 &&
+           std::all_of(s.begin(), s.end(), [](wchar_t c) { return iswxdigit(c) != 0; });
+}
+
+
+// NAME KIND NAMER
+// Names what kind of text a Jump List name is, for the [jumpname] trace:
+// "empty", "resource" (IsResourceString), "id" (LooksLikeId) or "name".
+wchar_t const* NameKind(std::wstring const& s) {
+    return s.empty()               ? L"empty"
+           : IsResourceString(s)   ? L"resource"
+           : LooksLikeId(s)        ? L"id"
+                                   : L"name";
+}
+
+
+// INDIRECT FORM LISTER
+// Lists, in the order to try them, the indirect strings that may load
+// resource string `s` for the app of package full name `package`, from the
+// string as written to its last segment under Resources; none for plain text.
+//
+// Example: "ms-resource:Pin" in package "Co.App_1.0.0.0_x64__8w" lists
+// "@{Co.App_1.0.0.0_x64__8w?ms-resource:Pin}" and then
+// "@{Co.App_1.0.0.0_x64__8w?ms-resource://Co.App/Resources/Pin}".
+std::vector<std::wstring> IndirectForms(std::wstring const& s,
+                                        std::wstring const& package) {
+    std::vector<std::wstring> forms;
+    // Adds a form once.
+    auto add = [&](std::wstring const& f) {
+        if (std::find(forms.begin(), forms.end(), f) == forms.end()) {
+            forms.push_back(f);
+        }
     };
+    std::wstring res = s;
     if (s.starts_with(L"@")) {
-        return load(s) ? std::wstring(buf) : s;
+        add(s);
+        // "@{Old.Full.Name?ms-resource...}" names the package as it was when
+        // the app wrote the list, which an update replaces.
+        size_t q = s.find(L'?');
+        if (!s.starts_with(L"@{") || q == std::wstring::npos || !s.ends_with(L"}") ||
+            package.empty()) {
+            return forms;
+        }
+        res = s.substr(q + 1, s.size() - q - 2);
     }
-    constexpr std::wstring_view kScheme = L"ms-resource:";
-    if (package.empty() || !s.starts_with(kScheme)) {
-        return s;
-    }
-    if (load(L"@{" + package + L"?" + s + L"}")) {
-        return buf;
-    }
-    // A short form names no package and may leave out the Resources folder.
-    // Example: "ms-resource:Pin" in package "Co.App_1.0.0.0_x64__8w" loads
-    // "@{Co.App_1.0.0.0_x64__8w?ms-resource://Co.App/Resources/Pin}".
-    std::wstring rest = s.substr(kScheme.size());
-    if (rest.starts_with(L"//") && !rest.starts_with(L"///")) {
-        return s;
-    }
-    rest.erase(0, rest.find_first_not_of(L'/'));
-    if (rest.find(L'/') == std::wstring::npos) {
-        rest = L"Resources/" + rest;
+    constexpr size_t kScheme = 12;  // "ms-resource:"
+    if (package.empty() || Lower(res.substr(0, kScheme)) != L"ms-resource:") {
+        return forms;
     }
     std::wstring name = package.substr(0, package.find(L'_'));
-    bool ok = load(L"@{" + package + L"?ms-resource://" + name + L"/" + rest + L"}");
-    return ok ? std::wstring(buf) : s;
+    // Wraps a resource path of `package` as an indirect string.
+    auto in = [&](std::wstring const& path) {
+        return L"@{" + package + L"?ms-resource://" + name + L"/" + path + L"}";
+    };
+    add(L"@{" + package + L"?" + res + L"}");
+    std::wstring rest = res.substr(kScheme);
+    // "ms-resource://Other/..." names a package; its path is tried in ours.
+    if (rest.starts_with(L"//") && !rest.starts_with(L"///")) {
+        size_t slash = rest.find(L'/', 2);
+        if (slash == std::wstring::npos) return forms;
+        rest = rest.substr(slash + 1);
+    }
+    rest.erase(0, rest.find_first_not_of(L'/'));
+    if (rest.empty()) return forms;
+    // A short form names no package and may leave out the Resources folder.
+    bool bare = rest.find(L'/') == std::wstring::npos;
+    add(in(bare ? L"Resources/" + rest : rest));
+    if (!bare && !Lower(rest).starts_with(L"resources/")) {
+        add(in(L"Resources/" + rest));
+    }
+    add(in(L"Resources/" + rest.substr(rest.rfind(L'/') + 1)));
+    return forms;
+}
+
+
+// INDIRECT STRING LOADER
+// Loads an indirect string through the first of its IndirectForms that
+// loads, returning other text as is and "" for one that never loads, which
+// must not be shown as is.
+std::wstring LoadIndirect(std::wstring const& s, std::wstring const& package) {
+    if (!IsResourceString(s)) {
+        return s;
+    }
+    wchar_t buf[256];
+    for (auto const& form : IndirectForms(s, package)) {
+        if (SUCCEEDED(SHLoadIndirectString(form.c_str(), buf, ARRAYSIZE(buf),
+                                           nullptr))) {
+            return buf;
+        }
+    }
+    return {};
 }
 
 
@@ -4931,20 +5155,51 @@ std::wstring JumpAppId(std::wstring const& id, std::wstring& package) {
 }
 
 
+// JUMP FILE NAMER
+// Names a Jump List file by the first readable (NameKind) of its display
+// name, its ItemNameDisplay, its editing name and its path's file name, or
+// "" when none is; `trace`, when given, gets what each was, never the names.
+std::wstring JumpFileName(IShellItem* item, std::wstring* trace) {
+    winrt::com_ptr<IShellItem2> item2;
+    item->QueryInterface(IID_PPV_ARGS(item2.put()));
+    std::wstring path = ItemName(item, SIGDN_FILESYSPATH);
+    std::pair<wchar_t const*, std::wstring> names[] = {
+        {L"normal", ItemName(item, SIGDN_NORMALDISPLAY)},
+        {L"display", ItemString(item2.get(), kPkeyItemNameDisplay)},
+        {L"edit", ItemName(item, SIGDN_PARENTRELATIVEEDITING)},
+        {L"file", path.empty() ? L"" : PathFindFileNameW(path.c_str())},
+    };
+    std::wstring picked;
+    wchar_t const* from = L"none";
+    if (trace) *trace = std::wstring(L"item fs=") + (path.empty() ? L"0" : L"1");
+    for (auto const& [label, name] : names) {
+        bool readable = !wcscmp(NameKind(name), L"name");
+        if (readable && picked.empty()) {
+            picked = name;
+            from = label;
+        }
+        if (trace) *trace += std::wstring(L" ") + label + L"=" + NameKind(name);
+    }
+    if (trace) *trace += std::wstring(L" picked=") + from;
+    return picked;
+}
+
+
 // JUMP OBJECT DESCRIBER
 // Describes a Jump List object for the menu, filling its name, whether it is
-// a file, and a key that spots repeats; false for separators and the nameless.
+// a file, and its key, which spots repeats; false for separators and those
+// with no readable name. `trace`, when given, gets how the name was found for
+// the [jumpname] trace, never the name.
 bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
-                        JumpEntry& entry, std::wstring& key) {
+                        JumpEntry& entry, std::wstring* trace = nullptr) {
     PWSTR str = nullptr;
+    std::wstring& key = entry.key;
     winrt::com_ptr<IShellItem> item;
     if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))) {
-        if (FAILED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) return false;
-        entry.name = str;
-        CoTaskMemFree(str);
+        entry.name = JumpFileName(item.get(), trace);
         key = Lower(ItemName(item.get(), SIGDN_DESKTOPABSOLUTEPARSING));
         entry.file = true;
-        return true;
+        return !entry.name.empty();
     }
     winrt::com_ptr<IShellLinkW> link;
     if (FAILED(unk->QueryInterface(IID_PPV_ARGS(link.put())))) return false;
@@ -4957,8 +5212,19 @@ bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
                          v.vt == VT_BOOL && v.boolVal;
         PropVariantClear(&v);
         if (separator) return false;
-        entry.name = LoadIndirect(StoreString(store.get(), kPkeyTitle), package);
     }
+    std::wstring title = StoreString(store.get(), kPkeyTitle);
+    entry.name = LoadIndirect(title, package);
+    if (trace) {
+        *trace = std::wstring(L"link title=") +
+                 (title.empty()                ? L"empty"
+                  : title.starts_with(L"@")    ? L"@"
+                  : IsResourceString(title)    ? L"ms-resource"
+                                               : L"text") +
+                 L" loaded=" + (entry.name != title ? L"1" : L"0") +
+                 L" got=" + NameKind(entry.name);
+    }
+    if (wcscmp(NameKind(entry.name), L"name")) entry.name.clear();
     std::wstring target;
     PIDLIST_ABSOLUTE pidl = nullptr;
     if (SUCCEEDED(link->GetIDList(&pidl)) && pidl) {
@@ -4966,6 +5232,8 @@ bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
             SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_NORMALDISPLAY, &str))) {
             entry.name = str;
             CoTaskMemFree(str);
+            if (trace) *trace += std::wstring(L" target=") + NameKind(entry.name);
+            if (wcscmp(NameKind(entry.name), L"name")) entry.name.clear();
         }
         if (SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
             target = Lower(str);
@@ -4978,6 +5246,7 @@ bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
     key = entry.name + L"|" + target + L"|" +
           StoreString(store.get(), kPkeyLinkArguments) + L"|" +
           StoreString(store.get(), kPkeyActivationContext);
+    if (trace) *trace += entry.name.empty() ? L" dropped" : L" shown";
     return !entry.name.empty();
 }
 
@@ -5083,17 +5352,261 @@ void TrimJumpList(JumpData& data, JumpObjects& objs) {
 }
 
 
+// ICON HANDLE READER
+// Reads `icon` drawn `px` square into `out`'s premultiplied pixels, taking an
+// icon with no alpha channel as opaque where its mask is black.
+bool ReadIconHandle(HICON icon, int px, HDC dc, AppEntry& out) {
+    BITMAPINFO bi{};
+    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), px, -px, 1, 32, BI_RGB};
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib) {
+        return false;
+    }
+    HDC mem = CreateCompatibleDC(dc);
+    HGDIOBJ old = SelectObject(mem, dib);
+    auto* p = (uint8_t*)bits;
+    size_t size = (size_t)px * px * 4;
+    memset(p, 0, size);
+    // Drawn over transparent black, an alpha icon comes out premultiplied.
+    bool ok = DrawIconEx(mem, 0, 0, icon, px, px, 0, nullptr, DI_NORMAL);
+    GdiFlush();
+    out.bgra.assign(p, p + size);
+    bool alpha = false;
+    for (size_t i = 3; i < size; i += 4) alpha |= out.bgra[i] != 0;
+    if (ok && !alpha) {
+        memset(p, 0, size);
+        DrawIconEx(mem, 0, 0, icon, px, px, 0, nullptr, DI_MASK);
+        GdiFlush();
+        for (size_t i = 0; i < size; i += 4) {
+            // The mask is white where the icon is transparent.
+            bool clear = p[i] != 0;
+            if (clear) out.bgra[i] = out.bgra[i + 1] = out.bgra[i + 2] = 0;
+            out.bgra[i + 3] = clear ? 0 : 255;
+        }
+    }
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    DeleteObject(dib);
+    out.w = out.h = px;
+    return ok;
+}
+
+
+// JUMP ICON READER
+// Reads a Jump List object's icon `px` square into `icon`: a file's or
+// folder's icon for its type, else a link's own (IExtractIconW, which gives
+// its target's when it set none), else its target's; false when none reads.
+bool ReadJumpIcon(IUnknown* unk, int px, HDC dc, AppEntry& icon) {
+    winrt::com_ptr<IShellItem> item;
+    if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))) {
+        return ReadIcon(item.get(), px, dc, icon);
+    }
+    winrt::com_ptr<IExtractIconW> extract;
+    if (SUCCEEDED(unk->QueryInterface(kIidExtractIcon, extract.put_void()))) {
+        wchar_t file[MAX_PATH] = {};
+        int index = 0;
+        UINT flags = 0;
+        if (SUCCEEDED(extract->GetIconLocation(GIL_FORSHELL, file, MAX_PATH,
+                                               &index, &flags))) {
+            HICON large = nullptr, small = nullptr;
+            HRESULT hr = extract->Extract(file, index, &large, &small,
+                                          MAKELONG(px, px));
+            // S_FALSE leaves the extracting to the caller.
+            if (hr == S_FALSE && !(flags & GIL_NOTFILENAME) && file[0]) {
+                SHDefExtractIconW(file, index, 0, &large, &small, MAKELONG(px, px));
+            }
+            bool ok = large && ReadIconHandle(large, px, dc, icon);
+            if (large) DestroyIcon(large);
+            if (small) DestroyIcon(small);
+            if (ok) return true;
+        }
+    }
+    winrt::com_ptr<IShellLinkW> link;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    bool ok = false;
+    if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(link.put()))) &&
+        SUCCEEDED(link->GetIDList(&pidl)) && pidl) {
+        winrt::com_ptr<IShellItem> target;
+        if (SUCCEEDED(SHCreateItemFromIDList(pidl, IID_PPV_ARGS(target.put())))) {
+            ok = ReadIcon(target.get(), px, dc, icon);
+        }
+        CoTaskMemFree(pidl);
+    }
+    return ok;
+}
+
+
+// JUMP ICON FOLDER NAMER
+// Names the folder beside layout.json that holds Jump List icons as PNGs, ""
+// when %LOCALAPPDATA% cannot be read.
+std::wstring JumpIconDir() {
+    std::wstring layout = LayoutPath();
+    return layout.empty() ? L"" : layout.substr(0, layout.rfind(L'\\')) + L"\\jumpicons";
+}
+
+
+// JUMP ICON SAVER
+// Saves an icon's pixels as a PNG in JumpIconDir under a name hashed from
+// them, returning its file URI, or "" when it cannot; jump thread only, as
+// BitmapIcon, the only menu icon that draws in color, loads only from a URI.
+std::wstring SaveJumpIcon(AppEntry const& icon) {
+    // Names stamped this session, so that PruneJumpIcons spares them.
+    static std::set<std::wstring> stamped;
+    std::wstring dir = JumpIconDir();
+    if (dir.empty() || icon.bgra.empty()) {
+        return {};
+    }
+    size_t hash = std::hash<std::string_view>{}(
+        std::string_view((char const*)icon.bgra.data(), icon.bgra.size()));
+    std::wstring name = std::to_wstring(icon.w) + L"-";
+    for (int i = 0; i < 16; i++, hash >>= 4) name += L"0123456789abcdef"[hash & 15];
+    std::wstring path = dir + L"\\" + name + L".png";
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        if (stamped.insert(name).second) {
+            HANDLE h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                FILETIME now;
+                GetSystemTimeAsFileTime(&now);
+                SetFileTime(h, nullptr, nullptr, &now);
+                CloseHandle(h);
+            }
+        }
+        return FileUri(path);
+    }
+    CreateDirectoryW(dir.c_str(), nullptr);
+    // PNG takes straight alpha.
+    std::vector<uint8_t> straight = icon.bgra;
+    for (size_t i = 0; i < straight.size(); i += 4) {
+        uint8_t a = straight[i + 3];
+        for (int c = 0; c < 3 && a; c++) {
+            straight[i + c] = (uint8_t)std::min(255, straight[i + c] * 255 / a);
+        }
+    }
+    std::wstring part = path + L".part";
+    winrt::com_ptr<IWICImagingFactory> factory;
+    winrt::com_ptr<IWICStream> stream;
+    winrt::com_ptr<IWICBitmapEncoder> encoder;
+    winrt::com_ptr<IWICBitmapFrameEncode> frame;
+    WICPixelFormatGUID format = kWicBgra;
+    UINT stride = (UINT)icon.w * 4;
+    bool ok =
+        SUCCEEDED(CoCreateInstance(kClsidWicFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(factory.put()))) &&
+        SUCCEEDED(factory->CreateStream(stream.put())) &&
+        SUCCEEDED(stream->InitializeFromFilename(part.c_str(), GENERIC_WRITE)) &&
+        SUCCEEDED(factory->CreateEncoder(kWicPng, nullptr, encoder.put())) &&
+        SUCCEEDED(encoder->Initialize(stream.get(), WICBitmapEncoderNoCache)) &&
+        SUCCEEDED(encoder->CreateNewFrame(frame.put(), nullptr)) &&
+        SUCCEEDED(frame->Initialize(nullptr)) &&
+        SUCCEEDED(frame->SetSize(icon.w, icon.h)) &&
+        SUCCEEDED(frame->SetPixelFormat(&format)) && format == kWicBgra &&
+        SUCCEEDED(frame->WritePixels(icon.h, stride, (UINT)straight.size(),
+                                     straight.data())) &&
+        SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+    // The file is closed before it is renamed.
+    frame = nullptr;
+    encoder = nullptr;
+    stream = nullptr;
+    if (!ok || !MoveFileExW(part.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(part.c_str());
+        return {};
+    }
+    stamped.insert(name);
+    return FileUri(path);
+}
+
+
+// How long a Jump List icon no read has used stays in JumpIconDir.
+constexpr ULONGLONG kJumpIconKeepMs = 30ULL * 24 * 60 * 60 * 1000;
+// The icons a jump thread remembers before it forgets them all and reads
+// them again.
+constexpr size_t kJumpIconCacheMax = 2000;
+
+
+// JUMP ICON PRUNER
+// Prunes the icons in JumpIconDir that no read has saved or used in
+// kJumpIconKeepMs, and any half-written ones; run as the jump thread starts.
+void PruneJumpIcons() {
+    std::wstring dir = JumpIconDir();
+    if (dir.empty()) {
+        return;
+    }
+    FILETIME nowFt;
+    GetSystemTimeAsFileTime(&nowFt);
+    ULONGLONG now = ((ULONGLONG)nowFt.dwHighDateTime << 32) | nowFt.dwLowDateTime;
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW((dir + L"\\*.png*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    int pruned = 0;
+    do {
+        ULONGLONG at = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) |
+                       fd.ftLastWriteTime.dwLowDateTime;
+        bool part = std::wstring_view(fd.cFileName).ends_with(L".part");
+        // FILETIME counts 100ns ticks.
+        if ((part || now - at > kJumpIconKeepMs * 10000) &&
+            DeleteFileW((dir + L"\\" + fd.cFileName).c_str())) {
+            pruned++;
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    if (pruned) Log(L"[jumplist] pruned %d unused icons", pruned);
+}
+
+
+// JUMP ICON FILLER
+// Fills each entry's icon with its PNG's URI (SaveJumpIcon), read at 16 DIPs
+// for Start's DPI, through `cache`, by size and entry key, "" for none.
+void ReadJumpIcons(JumpData& data, JumpObjects const& objs,
+                   std::map<std::wstring, std::wstring>& cache) {
+    int px = std::max(16, (int)std::lround(16.0 * WindowDpi(FindStartWindow()) / 96));
+    if (cache.size() > kJumpIconCacheMax) {
+        cache.clear();
+    }
+    HDC dc = GetDC(nullptr);
+    for (size_t c = 0; c < data.categories.size() && !g_unloading; c++) {
+        for (size_t e = 0; e < data.categories[c].entries.size(); e++) {
+            JumpEntry& entry = data.categories[c].entries[e];
+            std::wstring key = std::to_wstring(px) + L"|" + entry.key;
+            auto it = entry.key.empty() ? cache.end() : cache.find(key);
+            if (it != cache.end()) {
+                entry.icon = it->second;
+                continue;
+            }
+            AppEntry icon;
+            if (ReadJumpIcon(objs.lists[c][e].get(), px, dc, icon)) {
+                entry.icon = SaveJumpIcon(icon);
+            }
+            if (!entry.key.empty()) cache[key] = entry.icon;
+        }
+    }
+    ReleaseDC(nullptr, dc);
+}
+
+
 // JUMP LIST READER
 // Reads an app's Jump List in menu order: Pinned, the app's own categories
 // (custom ones, Frequent, Recent) or Windows' default Recent when it set none,
-// then Tasks; leaves out all but Tasks, which holds no files or history,
-// while TrackDocsOn is off.
-JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
+// then Tasks, with their icons through `icons` (ReadJumpIcons); leaves out
+// all but Tasks, which holds no files or history, while TrackDocsOn is off.
+JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs,
+                      std::map<std::wstring, std::wstring>& icons) {
     objs.appId = JumpAppId(id, objs.package);
     std::wstring const& appId = objs.appId;
     bool track = TrackDocsOn();
     g_trackDocs = track;
+    TraceRecentItemsKeys(track);
     JumpData data;
+    data.track = track;
+    // TODO: remove the [jumpname] trace, which logs each app's entries once
+    // a session, once #116 knows which apps and names it affects.
+    static std::set<std::wstring> traced;
+    bool trace = !traced.contains(appId), logged = false;
+    std::wstring who = objs.package.empty() ? L"desktop app" : objs.package;
     // An item already shown, pinned say, is left out of later categories.
     std::set<std::wstring> seen;
     // Adds a category of the objects in `list`, unless it has none.
@@ -5105,10 +5618,18 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
         for (UINT i = 0; i < n; i++) {
             winrt::com_ptr<IUnknown> unk;
             JumpEntry entry;
-            std::wstring key;
-            if (FAILED(list->GetAt(i, IID_PPV_ARGS(unk.put()))) || !unk ||
-                !DescribeJumpObject(unk.get(), objs.package, entry, key) ||
-                (!key.empty() && !seen.insert(key).second)) {
+            std::wstring how;
+            if (FAILED(list->GetAt(i, IID_PPV_ARGS(unk.put()))) || !unk) {
+                continue;
+            }
+            bool named = DescribeJumpObject(unk.get(), objs.package, entry,
+                                            trace ? &how : nullptr);
+            if (trace && !how.empty()) {
+                Log(L"[jumpname] %s, category kind %d, entry %u: %s", who.c_str(),
+                    kind, i, how.c_str());
+                logged = true;
+            }
+            if (!named || (!entry.key.empty() && !seen.insert(entry.key).second)) {
                 continue;
             }
             cat.entries.push_back(std::move(entry));
@@ -5135,8 +5656,15 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
             continue;
         }
         if (cat.type == 0 && cat.name) {
-            std::wstring name = LoadIndirect(cat.name, objs.package);
+            std::wstring raw = cat.name;
             CoTaskMemFree(cat.name);
+            std::wstring name = LoadIndirect(raw, objs.package);
+            if (trace) {
+                Log(L"[jumpname] %s, custom category %u: title %s, got %s", who.c_str(),
+                    i, NameKind(raw), NameKind(name));
+            }
+            // An unreadable name leaves the category without a header.
+            if (wcscmp(NameKind(name), L"name")) name.clear();
             winrt::com_ptr<IObjectCollection> list;
             if (track) {
                 custom->EnumerateCategoryDestinations(i, IID_PPV_ARGS(list.put()));
@@ -5158,7 +5686,9 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
         custom->EnumerateCategoryDestinations(tasks, IID_PPV_ARGS(list.put()));
         add(L"Tasks", kJumpTasks, list.get());
     }
+    if (logged) traced.insert(appId);
     TrimJumpList(data, objs);
+    ReadJumpIcons(data, objs, icons);
     size_t items = 0;
     for (auto const& c : data.categories) items += c.entries.size();
     Log(L"[jumplist] %s -> appid %s: %zu items", id.c_str(), appId.c_str(), items);
@@ -5370,9 +5900,9 @@ void LaunchJumpEntry(JumpTask const& task,
 
 
 // THE JUMP THREAD
-// Runs the jump thread until the mod unloads: reads Jump Lists into
-// g_jumpCache as asked, with Recent files thumbnails for the tiles in
-// g_thumbIds, and launches entries with the objects only it holds.
+// Runs the jump thread until the mod unloads: reads Jump Lists and their
+// icons into g_jumpCache as asked, with Recent files thumbnails for the tiles
+// in g_thumbIds, and launches entries with the objects only it holds.
 void RunJumpThread() {
     HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     {
@@ -5381,7 +5911,9 @@ void RunJumpThread() {
         std::map<std::wstring, std::deque<JumpObjects>> objects;
         std::map<std::wstring, std::map<std::wstring, std::shared_ptr<JumpThumb const>>>
             thumbCache;
+        std::map<std::wstring, std::wstring> iconCache;
         int gen = 0;
+        PruneJumpIcons();
         for (;;) {
             JumpTask task;
             {
@@ -5403,7 +5935,7 @@ void RunJumpThread() {
                     thumbs = g_thumbIds.contains(task.id);
                 }
                 JumpObjects objs;
-                JumpData data = ReadJumpList(task.id, objs);
+                JumpData data = ReadJumpList(task.id, objs, iconCache);
                 data.gen = objs.gen = ++gen;
                 if (thumbs && g_trackDocs) {
                     data.thumbs = ReadThumbs(objs.appId, thumbCache[task.id]);
@@ -12088,14 +12620,17 @@ void PrefetchJumpLists() {
 
 // JUMP LIST GETTER
 // Gets an app's Jump List from g_jumpCache, asking for a new read when it is
-// older than kJumpFreshMs and waiting up to kJumpWait for it, else settling
-// for the older one; the shell is only ever called on the jump thread.
+// older than kJumpFreshMs or Windows' recent items setting has changed since,
+// and waiting up to kJumpWait for it, else settling for the older one; the
+// shell is only ever called on the jump thread.
 JumpData GetJumpList(std::wstring const& id) {
     ULONGLONG asked = GetTickCount64();
+    bool track = TrackDocsOn();
     {
         std::lock_guard lock(g_jumpMutex);
         auto it = g_jumpCache.find(id);
-        if (it != g_jumpCache.end() && asked - it->second.readAt < kJumpFreshMs) {
+        if (it != g_jumpCache.end() && asked - it->second.readAt < kJumpFreshMs &&
+            it->second.track == track) {
             return it->second;
         }
     }
@@ -12136,10 +12671,22 @@ size_t JumpRows() {
 }
 
 
+// JUMP ICON MAKER
+// Makes a menu icon in color from a Jump List entry's icon PNG (SaveJumpIcon).
+xc::BitmapIcon JumpIcon(std::wstring const& uri) {
+    xc::BitmapIcon icon;
+    icon.ShowAsMonochrome(false);
+    icon.UriSource(wf::Uri(uri));
+    icon.Width(16);
+    icon.Height(16);
+    return icon;
+}
+
+
 // JUMP ITEM ADDER
 // Adds an app's Jump List to `menu`, cut to JumpRows: each category's name as
-// a header that takes no clicks, its entries, then a separator; nothing when
-// it has none.
+// a header that takes no clicks, unless it has no readable name, its entries
+// with their own icons, then a separator; nothing when it has none.
 void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id) {
     if (IsAppless(id) || g_unloading) {
         return;
@@ -12153,16 +12700,23 @@ void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id) {
             continue;
         }
         any = true;
-        xc::MenuFlyoutItem header;
-        header.Text(cat.name);
-        header.IsEnabled(false);
-        menu.Items().Append(header);
+        if (!cat.name.empty()) {
+            xc::MenuFlyoutItem header;
+            header.Text(cat.name);
+            header.IsEnabled(false);
+            menu.Items().Append(header);
+        }
         // Entries keep their indexes in the read, which OpenJumpEntry opens.
         for (size_t e = 0; e < counts[c]; e++) {
             int gen = data.gen;
-            menu.Items().Append(MenuItem(cat.entries[e].name.c_str(), [id, gen, c, e] {
+            JumpEntry const& entry = cat.entries[e];
+            auto item = MenuItem(entry.name.c_str(), [id, gen, c, e] {
                 OpenJumpEntry(id, gen, c, e);
-            }, cat.entries[e].file ? L"\uE8A5" : nullptr));
+            }, entry.icon.empty() && entry.file ? L"\uE8A5" : nullptr);
+            if (!entry.icon.empty()) {
+                item.Icon(JumpIcon(entry.icon));
+            }
+            menu.Items().Append(item);
         }
     }
     if (any) {

@@ -77,6 +77,14 @@ below damages the layout, close Start, copy the backup over
       taskbar follows both times.
 - [ ] Unpin a tile from Start, then pin the same app back from its app row's
       menu in the All apps list.
+- [ ] Right-click Word or Notepad, then a Store app with a Jump List, such as
+      Photos or Terminal. Files show their file type's icon, folders a
+      folder, and tasks their own icons, in color and sharp. Every name reads
+      as the taskbar's Jump List shows it: no GUID, no `ms-resource:` text.
+- [ ] Turn off Settings > Personalization > Start > "Show recent items in
+      Jump Lists and File Explorer" and right-click the same tile at once.
+      Only Tasks show, as on the taskbar, and Recent files faces go blank on
+      the next opening. Turn it back on: the recent items return.
 - [ ] Right-click the empty tile area. The tile area menu opens with
       Customize, Full screen (unchecked) and the Add tile items.
 - [ ] Click the account button and the power button on the rail, once each.

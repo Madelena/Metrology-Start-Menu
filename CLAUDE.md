@@ -136,6 +136,11 @@ update breaks something.
   files are listed under
   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\<SID>`.
   The mod ignores Start policies on purpose.
+- **Recent items setting:** Jump Lists follow `Start_TrackDocs` in
+  `Explorer\Advanced` and the `NoRecentDocsHistory` policy (`TrackDocsOn`),
+  but this build's toggle is worded "Show recent items in Jump Lists and
+  File Explorer" and may write another value; the `[trackdocs]` log lines
+  name every value in those keys that changes, to find it (#99).
 - **Taskbar pinning:** `TaskbarPinnableSurface`, in-process in
   `windows.internal.shell.broker.dll`, comes from its factory's `GetCurrent`
   (activating it answers E_NOTIMPL) and pins only packaged `Family!App` ids;
