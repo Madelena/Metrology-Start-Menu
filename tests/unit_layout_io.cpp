@@ -116,6 +116,7 @@ TEST(LayoutFromJson_WrongTypesThrow) {
              "{\"columns\":\"two\"}",
              "{\"allApps\":1}",
              "{\"theme\":3}",
+             "{\"tileBlur\":1}",
              "{\"groups\":{}}",
              "{\"groups\":[7]}",
              "{\"groups\":[{\"name\":5}]}",
@@ -495,8 +496,9 @@ TEST(LayoutJson_TileBlurKey) {
         std::optional<Layout> on = LayoutFromJson(out, cells);
         CHECK(on && on->tileBlur && LayoutToJson(*on, cells) == out);
     }
-    std::optional<Layout> wrong = LayoutFromJson("{\"tileBlur\":false}", cells);
-    CHECK(wrong && !wrong->tileBlur);
+    std::optional<Layout> explicitOff =
+        LayoutFromJson("{\"tileBlur\":false}", cells);
+    CHECK(explicitOff && !explicitOff->tileBlur);
 }
 
 

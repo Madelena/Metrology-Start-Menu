@@ -16621,7 +16621,8 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     auto flip = AttachLiveFaces(t, tile, chrome, staticFace);
     // Off while SwitchBackdrop shows Flat color, as Windows' blur is.
     if (fluent && g_layout.tileBlur && g_backdropTransparency) {
-        // A 3D flip's cards hold the fill and turn, so each gets the blur.
+        // A 3D flip's cards hold the fill and turn, so each gets the blur; a
+        // flip whose turn failed blurs the clear tile under its filled cards.
         if (flip && flip->turn) {
             for (auto const& card : flip->faces) {
                 AddTileBlur(card.as<xc::Grid>(), w, h);
@@ -18717,6 +18718,29 @@ xc::Grid SettingsRow(std::wstring const& label, std::wstring const& description,
 }
 
 
+// ROW DISABLER
+// Disables a settings row: dims it, and disables every control in it, so
+// that neither the pointer nor Tab and the keyboard can change it.
+void DisableRow(xc::Panel const& row) {
+    row.Opacity(0.4);
+    row.IsHitTestVisible(false);
+    std::vector<UIElement> queue{row};
+    for (size_t i = 0; i < queue.size(); i++) {
+        if (auto control = queue[i].try_as<xc::Control>()) {
+            control.IsEnabled(false);
+        } else if (auto panel = queue[i].try_as<xc::Panel>()) {
+            for (auto const& child : panel.Children()) {
+                queue.push_back(child);
+            }
+        } else if (auto border = queue[i].try_as<xc::Border>()) {
+            if (border.Child()) {
+                queue.push_back(border.Child());
+            }
+        }
+    }
+}
+
+
 // ROW CARD BUILDER
 // Builds a settings row (SettingsRow) as a card of its own or, with
 // kRowChild, as a child row under its group, indented below a line.
@@ -19473,7 +19497,7 @@ wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
 
 
 // Tile blur's effect factory, compiled once for every tile's brush, and
-// whether a tile's blur has failed since, logged only the first time.
+// whether a tile's blur has failed since, which stops every later try.
 wc::CompositionEffectFactory g_tileBlurFactory{nullptr};
 bool g_tileBlurFailed = false;
 
@@ -19481,8 +19505,12 @@ bool g_tileBlurFailed = false;
 // TILE BLUR ADDER
 // Adds Tile blur to `card`, a Fluent tile or a 3D flip's card `w` by `h` px:
 // moves its fill onto a rounded Border over a sprite that blurs what lies
-// behind it, both under its children; on failure it logs and leaves `card`.
+// behind it, both under its children; on failure it logs and leaves `card`,
+// as it does every card until the next injection (DropInjection).
 void AddTileBlur(xc::Grid const& card, double w, double h) {
+    if (g_tileBlurFailed) {
+        return;
+    }
     try {
         auto compositor =
             Hosting::ElementCompositionPreview::GetElementVisual(card).Compositor();
@@ -19507,10 +19535,8 @@ void AddTileBlur(xc::Grid const& card, double w, double h) {
         card.Children().InsertAt(0, fill);
         card.Children().InsertAt(0, blurHost);
     } catch (winrt::hresult_error const& e) {
-        if (!g_tileBlurFailed) {
-            Log(L"[tiles] tile blur failed, tiles left unblurred: %08X",
-                e.code().value);
-        }
+        Log(L"[tiles] tile blur failed, tiles left unblurred: %08X",
+            e.code().value);
         g_tileBlurFailed = true;
     }
 }
@@ -20382,8 +20408,7 @@ void ShowCustomizeStart() {
             }));
         // Usable only while Tile style is Fluent, which redraws the dialog.
         if (g_layout.tileStyle != kFluent) {
-            blurRow.Opacity(0.4);
-            blurRow.IsHitTestVisible(false);
+            DisableRow(blurRow);
         }
         rows.Children().Append(blurRow);
         SettingsGroup(rows, L"background", L"Background",
@@ -20413,8 +20438,7 @@ void ShowCustomizeStart() {
             // Usable only while Background is Picture; the dialog redraws on
             // every appearance change, so this follows it.
             if (g_layout.background != kPicture) {
-                row.Opacity(0.4);
-                row.IsHitTestVisible(false);
+                DisableRow(row);
             }
             kids.Children().Append(row);
         });
@@ -23542,6 +23566,7 @@ void DropInjection(bool keepDialog) {
     g_blurHost = nullptr;
     g_backdropSprite = nullptr;
     g_tileBlurFactory = nullptr;
+    g_tileBlurFailed = false;
     g_backdropAsked = -1;
     g_backdropPicture.clear();
     g_pictureTint = nullptr;
