@@ -540,9 +540,10 @@ icon files in `sites` that no tile uses any more.
 10. The static face, after content that is not the tile's own, or as
     Show icon between content (`Tile::iconFace`) says.
 
-Every face with a picture, and a Fit tile static face, shades it through
-`ShadePicture`, handing it the source's own look for Auto; `ResolveShade`
-turns that and the tile's `shade` (`TileChrome::shade`) into the look drawn.
+Every face with a picture, and a Fit tile static face showing one (not the
+globe or folder glyph; `TileIcon` reports it as an `IconPicture`), shades
+it through `ShadePicture`, handing it the source's own look for Auto;
+`ResolveShade` turns that and the tile's `shade` (`TileChrome::shade`) into the look drawn.
 Blur (`BlurLayer`) lays a sprite over the picture that captures it as drawn
 (`CompositionVisualSurface`) through `BlurBrush`, so its strength follows
 the face's size (`ShadeBlurSigma`) whatever the picture's source or decoded

@@ -12878,7 +12878,7 @@ struct TileChrome : std::enable_shared_from_this<TileChrome> {
     int size = 1;
     bool live = false;
     bool showName = true;  // Tile::showName, which AddBranding obeys
-    int shade = 0;         // Tile::shade, which ShadePicture obeys
+    int shade = kShadeAuto;  // Tile::shade, which ShadePicture obeys
     bool badgeOn = true;  // the Badge source is on
     winrt::weak_ref<xc::Grid> root;
     winrt::weak_ref<FrameworkElement> shown;  // the face on screen (MatchBadge)
@@ -13462,12 +13462,14 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 // cropped to fill (to a circle when `circle`), or with `custom` decoded at
 // that size and fitted whole unless `cover`, then decoded for its shorter
 // side to fill; else, or when `src` may not be loaded (IsLoadableImageUri,
-// a file on a network path only with `network`), returns `appLogo` alone.
+// a file on a network path only with `network`), returns `appLogo` alone;
+// `opened`, when given, receives the overlay's BitmapImage, else stays null.
 FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
                              std::wstring const& src, bool circle,
                              double size = kBrandLogo, bool custom = false,
                              double height = 0, bool network = false,
-                             bool cover = false) {
+                             bool cover = false,
+                             xm::Imaging::BitmapImage* opened = nullptr) {
     if (!IsLoadableImageUri(src, network)) {
         return appLogo;
     }
@@ -13524,11 +13526,20 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
         xc::Grid box;
         box.Children().Append(appLogo);
         box.Children().Append(image);
+        if (opened) *opened = bitmap;
         return box;
     } catch (...) {
         return appLogo;
     }
 }
+
+
+// What a TileIcon shows: `shown`, a picture on the tile now, or `opened`, a
+// custom icon still loading, or neither, a glyph alone.
+struct IconPicture {
+    bool shown = false;
+    xm::Imaging::BitmapImage opened{nullptr};
+};
 
 
 // TILE ICON MAKER
@@ -13537,8 +13548,10 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
 // custom icon or website's own icon once that loads: fitted whole in `size`
 // square, or with `coverW` by `coverH` given (Fit tile) cropped to cover that
 // box instead; in glass while the glassIcons setting is on (GlassCustomIcon).
+// `picture`, when given, learns what it shows for ShadePicture (IconPicture).
 FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize,
-                          double coverW = 0, double coverH = 0) {
+                          double coverW = 0, double coverH = 0,
+                          IconPicture* picture = nullptr) {
     bool cover = coverW > 0 && coverH > 0;
     double w = cover ? coverW : size;
     double h = cover ? coverH : size;
@@ -13565,11 +13578,25 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
         }
         icon = img;
     }
+    IconPicture shows;
+    shows.shown = !IsAppless(chrome.id);
+    FrameworkElement result{nullptr};
     // The user chose a custom icon, so it may be on a network path.
     if (GlassIcons()) {
-        return GlassCustomIcon(icon, chrome.image, w, h, cover, false, true);
+        result = GlassCustomIcon(icon, chrome.image, w, h, cover, false, true);
+        if (result != icon) {
+            shows.shown = true;
+        } else if (IsLoadableImageUri(chrome.image, true)) {
+            // Still decoding, so the tile redraws with it (GlassUriBitmap).
+            shows.shown = false;
+        }
+    } else {
+        result = OverlayLogo(icon, chrome.image, false, w, true, h, true, cover,
+                             &shows.opened);
+        if (shows.opened) shows.shown = false;
     }
-    return OverlayLogo(icon, chrome.image, false, w, true, h, true, cover);
+    if (picture) *picture = shows;
+    return result;
 }
 
 
@@ -13637,7 +13664,8 @@ constexpr uint8_t kGradientAlpha = 0x80;
 // Blur's standard deviation over the shorter side of the face, the closest
 // fit to Steam's library_hero_blur.jpg on a Medium tile.
 //
-// TODO: tune by eye against a game's library_hero_blur.jpg, side by side.
+// TODO: unverified in Start; tune by eye against a game's
+// library_hero_blur.jpg side by side, and check the sprite is not blank.
 constexpr double kBlurPerSide = 0.05;
 
 
@@ -13696,12 +13724,12 @@ wui::Color ShadeColor(uint8_t alpha) {
 // BLUR LAYER MAKER
 // Makes Blur's layer for `picture`, a sprite of the picture as drawn on a face
 // `w` by `h`, through a Gaussian blur (BlurBrush), to lay over it.
-// Captured as drawn, so a thumbnail and a full photo blur alike on the tile.
 xc::Grid BlurLayer(FrameworkElement const& picture, double w, double h) {
     xc::Grid layer;
     layer.IsHitTestVisible(false);
     auto compositor =
         Hosting::ElementCompositionPreview::GetElementVisual(layer).Compositor();
+    // Captured as drawn, so a thumbnail and a full photo blur alike.
     auto surface = compositor.CreateVisualSurface();
     surface.SourceVisual(
         Hosting::ElementCompositionPreview::GetElementVisual(picture));
@@ -13717,9 +13745,10 @@ xc::Grid BlurLayer(FrameworkElement const& picture, double w, double h) {
 
 // PICTURE SHADER
 // Shades `picture`, just added to `face`, as the tile's Shade says, or as
-// `autoLook`, the source's own, while it is Auto (ResolveShade), and turns the
-// face's text white over it, once `opened` opens or at once when it is null;
-// a `staticFace` keeps its theme while unshaded, as Fit tile's does.
+// `autoLook`, the source's own, while it is Auto (ResolveShade), and sets the
+// face's text to contrast with it (dark only over Fluent's light Accent),
+// once `opened` opens or at once when it is null; a `staticFace` keeps its
+// theme while unshaded, as Fit tile's and Auto's peek faces do.
 void ShadePicture(xc::Grid const& face, FrameworkElement const& picture,
                   xm::Imaging::BitmapImage const& opened, TileChrome& chrome,
                   ShadeLook const& autoLook, bool staticFace = false) {
@@ -14369,9 +14398,10 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
                                      FaceDecodeWidth(tile.size, true))) {
                 xc::Grid face;
                 face.Children().Append(peek);
+                // A static face, so Auto leaves its theme and badge as before.
                 ShadePicture(face, peek,
                              peek.Source().try_as<xm::Imaging::BitmapImage>(),
-                             chrome, {});
+                             chrome, {}, true);
                 faces.push_back(face);
             }
             auto face = FaceFrame(b.background, b.overlay, chrome,
@@ -16732,10 +16762,11 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     // The strip AddBranding keeps for the name, which a Small tile never shows.
     double nameRoom = tile.showName && tile.size != 0 ? kBrandRoom : 0;
     FrameworkElement icon{nullptr};
+    IconPicture picture;
     if (tile.iconSize == kIconFit) {
         // Edge to edge, under the name and badge, shaded as Shade says.
         double side = std::max(w, h);
-        icon = TileIcon(*chrome, side, side, w, h);
+        icon = TileIcon(*chrome, side, side, w, h, &picture);
     } else {
         // Sized for a 48px Small tile, scaled with the tileSize setting, and
         // shrunk where a small tileSize leaves less room above the name.
@@ -16756,9 +16787,10 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     icon.HorizontalAlignment(HorizontalAlignment::Center);
     icon.VerticalAlignment(VerticalAlignment::Center);
     iconFace.Children().Append(icon);
-    if (tile.iconSize == kIconFit) {
-        // Unshaded under Auto, so only a Shade chosen for the tile adds one.
-        ShadePicture(iconFace, icon, nullptr, *chrome, {}, true);
+    // Unshaded under Auto, so only a Shade chosen for the tile adds one, and
+    // only over a picture, waiting for a custom icon to load.
+    if (tile.iconSize == kIconFit && (picture.shown || picture.opened)) {
+        ShadePicture(iconFace, icon, picture.opened, *chrome, {}, true);
     }
     AddBranding(iconFace, *chrome, true, false);
     // A custom icon replaces a Steam game's art, as it does any app's icon.
@@ -20984,7 +21016,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         })));
     rows.Children().Append(RowCard(
         L"Shade",
-        L"How the pictures on live faces are shaded under their text. Auto "
+        L"How the pictures on the tile's faces are shaded under their text. Auto "
         L"shades each source its own way.",
         SettingsDropdown(NameList(kShadeNames), tile.shade, [edit](int v) {
             edit([v](Tile& t) { t.shade = v; });
