@@ -132,3 +132,55 @@ TEST(SaveJumpIcon_WritesOnePngPerIcon) {
     icon.bgra[3] = 255;
     CHECK(SaveJumpIcon(icon) != uri);
 }
+
+
+// JUMP TILE ID TEST
+// Checks that a Jump List tile's id is "jump:" and 16 hex digits, the same
+// for the same entry of the same app, different otherwise, and appless.
+TEST(JumpTileId_StableAndPrivate) {
+    std::wstring id = JumpTileId(L"Co.App!App", L"c:\\users\\me\\report.docx");
+    CHECK(id.starts_with(L"jump:"));
+    CHECK_EQ(id.size(), (size_t)21);
+    CHECK(id.find(L"report") == std::wstring::npos);
+    CHECK_EQ(JumpTileId(L"Co.App!App", L"c:\\users\\me\\report.docx"), id);
+    CHECK(JumpTileId(L"Other!App", L"c:\\users\\me\\report.docx") != id);
+    CHECK(JumpTileId(L"ab", L"c") != JumpTileId(L"a", L"bc"));
+    // FNV-1a of known text, so an update never changes a saved tile's id.
+    CHECK_EQ(JumpTileId(L"", L""), std::wstring(L"jump:7fc2c909cde25163"));
+    CHECK_EQ(JumpTileId(L"Co.App!App", L"New window"),
+             std::wstring(L"jump:1fb31ed874444bf8"));
+    CHECK(IsAppless(id));
+    JumpEntry named{L"New window", false, L"", L""};
+    CHECK_EQ(JumpEntryTileId(L"App", named), JumpTileId(L"App", L"New window"));
+    JumpEntry keyed{L"Report.docx", true, L"", L"c:\\report.docx"};
+    CHECK_EQ(JumpEntryTileId(L"App", keyed), JumpTileId(L"App", L"c:\\report.docx"));
+}
+
+
+// JUMP PICK TEST
+// Checks Pin a Jump List item's choices, in menu order without the entries
+// already pinned, and that each choice's id parses back to its entry.
+TEST(JumpPickChoices_ListsUnpinnedAndParsesBack) {
+    JumpData data;
+    data.categories = {
+        {L"Recent", kJumpRecent,
+         {{L"A.txt", true, L"", L"c:\\a.txt"}, {L"B.txt", true, L"", L"c:\\b.txt"}}},
+        {L"Tasks", kJumpTasks, {{L"New window", false, L"", L"New window|x||"}}},
+    };
+    std::set<std::wstring> pinned{JumpTileId(L"App", L"c:\\b.txt")};
+    using Choices = std::vector<std::pair<std::wstring, std::wstring>>;
+    CHECK(JumpPickChoices(data, L"App", pinned) ==
+          (Choices{{L"0/0", L"A.txt"}, {L"1/0", L"New window"}}));
+    CHECK(JumpPickChoices(data, L"Other", pinned).size() == 3);
+    size_t c = 9, e = 9;
+    CHECK(ParseJumpPick(L"1/0", c, e));
+    CHECK_EQ(c, (size_t)1);
+    CHECK_EQ(e, (size_t)0);
+    CHECK(ParseJumpPick(L"12/34", c, e));
+    CHECK_EQ(c, (size_t)12);
+    CHECK_EQ(e, (size_t)34);
+    for (wchar_t const* bad : {L"", L"/", L"1/", L"/1", L"a/1", L"1/2/3", L"-1/2",
+                               L"Co.App!App", L"99999999/9999"}) {
+        CHECK(!ParseJumpPick(bad, c, e));
+    }
+}

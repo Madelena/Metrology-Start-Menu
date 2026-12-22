@@ -104,7 +104,7 @@ FrameRoot and build the UI if the mod's root is not there. So:
 | Thread | Runs | Does | Reaches the UI by |
 | --- | --- | --- | --- |
 | Files (STA) | `RunFilesThread` | Galleries and notes | `RunFromWindowThread(ApplyPendingFiles)` |
-| Jump (STA) | `RunJumpThread` | Jump Lists and their icons, Recent files thumbnails, opening entries | `g_jumpCache` |
+| Jump (STA) | `RunJumpThread` | Jump Lists and their icons, Recent files thumbnails, opening and pinning entries, opening Jump List tiles | `g_jumpCache`, the dispatcher |
 | Media (MTA) | `WatchMedia` | Media sessions, every second | `g_pendingMedia` |
 | Taskbar (MTA) | `RunTaskbarThread` | Taskbar pin states, pinning | `g_taskbarStates` |
 | Button (MTA) | `RunButtonThread` | Start buttons, through UI Automation | `RunFromWindowThread(ApplyPlacement)` |
@@ -366,7 +366,16 @@ Windows' `ShowAllAppsSection`, run by `LoadLayout` and
   (`SaveJumpIcon`), since `BitmapIcon`, the only menu icon system XAML draws
   in color, loads only from a URI; `PruneJumpIcons` deletes those unused for
   30 days. A menu re-reads a Jump List when Windows' recent items setting
-  (`TrackDocsOn`) has changed since its last read. `AddAppItems` adds More from the shell's verbs
+  (`TrackDocsOn`) has changed since its last read. Each entry has its own
+  `ContextFlyout` (`JumpEntryMenu`), and Pin a Jump List item...
+  (`ShowJumpPicker`) lists them all; either queues `RequestJumpPin`, whose
+  `PinJumpEntry` copies what a later launch needs out of the kept COM object
+  into a `JumpPin` (`DescribeJumpPin`), saves the entry's icon at tile size
+  in the sites folder, and hands both to `AddJumpTile` on the UI thread. A
+  Jump List tile, `jump:` and a hash of its app and entry (`JumpTileId`),
+  keeps its `JumpPin` under `jump` in layout.json; `RunJumpTile` opens a file
+  with `OpenJumpFile` and a task through a link made again (`MakeJumpLink`),
+  and `CheckJumpTiles` marks the files gone on each opening (`g_jumpGone`). `AddAppItems` adds More from the shell's verbs
   (`ReadAppActions`), with Uninstall last inside it. `AddTaskbarItem` reads
   `GetTaskbarState`, and `RequestTaskbarPin` queues a change (see
   CLAUDE.md, "Taskbar pinning").

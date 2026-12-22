@@ -353,6 +353,24 @@ constexpr int kGalleryOrderMenu[] = {kOrderName, kOrderDate, kOrderCreated,
 constexpr std::wstring_view kGalleryPrefix = L"gallery:";
 // What a website tile's id holds before its page's URL.
 constexpr std::wstring_view kWebsitePrefix = L"url:";
+// What a Jump List tile's id holds before a hash of its entry (JumpTileId).
+constexpr std::wstring_view kJumpPrefix = L"jump:";
+
+// What a Jump List tile needs to open its entry after the read it was pinned
+// from is gone, saved under "jump" in layout.json (JumpPinToJson): a file by
+// its path, a task as the link it was, both with the app that opens them.
+struct JumpPin {
+    std::wstring app;    // the AppsFolder id of the app whose Jump List held it
+    std::wstring appId;  // the AppUserModelID it was read for (JumpObjects)
+    bool file = false;   // a file or folder, else a task or other link
+    std::wstring path;   // a file's parsing name
+    // A task's link: its target's parsing name, arguments, working folder
+    // and icon, and its own AppUserModelID and activation context.
+    std::wstring target, args, dir, icon;
+    int iconIndex = 0;
+    std::wstring linkAppId, context;
+    bool operator==(JumpPin const&) const = default;
+};
 
 // A picture folder or file added to any tile, shown on it while `on`, in
 // `order` (a GalleryOrder).
@@ -397,8 +415,8 @@ constexpr int kRecentDefault = 5;
 constexpr int kRecentMax = 10;
 
 // An id starting with "rss:" is a feed tile, one starting with "gallery:" a
-// gallery tile and one starting with "url:" a website tile (IsAppless);
-// anything else is an AppsFolder id.
+// gallery tile, "url:" a website tile and "jump:" a Jump List tile
+// (IsAppless); anything else is an AppsFolder id.
 // Row and col are the top-left cell, -1 until ArrangeTiles places the tile.
 struct Tile {
     std::wstring id;
@@ -409,9 +427,11 @@ struct Tile {
     std::wstring label;  // custom name, empty for the app's or feed's own
     std::wstring image;  // custom icon as a web or file URI, empty for none
     // A website tile's name and icon, a file URI, read from its page once
-    // (ApplyWebsites); an empty name means not read yet.
+    // (ApplyWebsites), an empty name meaning not read yet; a Jump List tile's
+    // entry's, read as it was pinned (AddJumpTile).
     std::wstring siteName;
     std::wstring siteIcon;
+    JumpPin jump;  // a Jump List tile's entry
     int sources = -1;    // kSource bits, -1 for the default (TileSources)
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
     std::vector<TileNote> notes;
@@ -941,11 +961,30 @@ bool IsFullScreen() {
 
 
 // APPLESS TILE CHECKER
-// Checks whether a tile id names no app: an RSS tile's, a gallery tile's or
-// a website tile's.
+// Checks whether a tile id names no app: an RSS tile's, a gallery tile's, a
+// website tile's or a Jump List tile's.
 bool IsAppless(std::wstring const& id) {
     return id.starts_with(L"rss:") || id.starts_with(kGalleryPrefix) ||
-           id.starts_with(kWebsitePrefix);
+           id.starts_with(kWebsitePrefix) || id.starts_with(kJumpPrefix);
+}
+
+
+// JUMP TILE ID MAKER
+// Makes the id of the Jump List tile for an entry of app `app`'s Jump List,
+// "jump:" and 16 hex digits of an FNV-1a hash of the app and the entry's key
+// (JumpEntry::key), so no path reaches the id, which the log names.
+std::wstring JumpTileId(std::wstring const& app, std::wstring const& key) {
+    uint64_t hash = 14695981039346656037ULL;
+    for (std::wstring const* s : {&app, &key}) {
+        for (wchar_t c : *s) {
+            hash = (hash ^ (uint16_t)c) * 1099511628211ULL;
+        }
+        // Separates the two, so "ab"+"c" and "a"+"bc" differ.
+        hash = (hash ^ 0xFFFF) * 1099511628211ULL;
+    }
+    std::wstring id(kJumpPrefix);
+    for (int i = 15; i >= 0; i--) id += L"0123456789abcdef"[(hash >> (i * 4)) & 15];
+    return id;
 }
 
 
@@ -1558,6 +1597,50 @@ void WriteSources(wj::JsonObject const& jt, wchar_t const* key,
 }
 
 
+// JUMP PIN JSON WRITER
+// Writes a Jump List tile's JumpPin as its layout.json object, leaving out
+// empty text, a zero icon index and `file` when false.
+wj::JsonObject JumpPinToJson(JumpPin const& p) {
+    wj::JsonObject j;
+    std::pair<wchar_t const*, std::wstring const*> const texts[] = {
+        {L"app", &p.app},       {L"appId", &p.appId},   {L"path", &p.path},
+        {L"target", &p.target}, {L"args", &p.args},     {L"dir", &p.dir},
+        {L"icon", &p.icon},     {L"linkAppId", &p.linkAppId},
+        {L"context", &p.context},
+    };
+    for (auto const& [key, value] : texts) {
+        if (!value->empty()) {
+            j.SetNamedValue(key, wj::JsonValue::CreateStringValue(*value));
+        }
+    }
+    if (p.file) j.SetNamedValue(L"file", wj::JsonValue::CreateBooleanValue(true));
+    if (p.iconIndex) {
+        j.SetNamedValue(L"iconIndex", wj::JsonValue::CreateNumberValue(p.iconIndex));
+    }
+    return j;
+}
+
+
+// JUMP PIN JSON READER
+// Reads a JumpPin as JumpPinToJson wrote it, a missing key giving its
+// default; winrt::hresult_error thrown when a value has the wrong type.
+JumpPin JumpPinFromJson(wj::JsonObject const& j) {
+    JumpPin p;
+    std::pair<wchar_t const*, std::wstring*> const texts[] = {
+        {L"app", &p.app},       {L"appId", &p.appId},   {L"path", &p.path},
+        {L"target", &p.target}, {L"args", &p.args},     {L"dir", &p.dir},
+        {L"icon", &p.icon},     {L"linkAppId", &p.linkAppId},
+        {L"context", &p.context},
+    };
+    for (auto const& [key, value] : texts) {
+        *value = j.GetNamedString(key, L"");
+    }
+    p.file = j.GetNamedBoolean(L"file", false);
+    p.iconIndex = (int)std::clamp(j.GetNamedNumber(L"iconIndex", 0), -1e9, 1e9);
+    return p;
+}
+
+
 // The Tile::sources bits saved as `sources`, kSourceMedia being saved apart
 // as nowPlaying.
 constexpr int kSavedSources = 15 | kSourceRecent | kSourceStats;
@@ -1598,6 +1681,9 @@ wj::JsonObject TileToJson(Tile const& t) {
     text(L"image", t.image);
     text(L"siteName", t.siteName);
     text(L"siteIcon", t.siteIcon);
+    if (t.id.starts_with(kJumpPrefix)) {
+        jt.SetNamedValue(L"jump", JumpPinToJson(t.jump));
+    }
     if (t.sources >= 0) {
         jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(
                                          t.sources & kSavedSources));
@@ -1839,6 +1925,9 @@ Tile TileFromJson(wj::JsonObject const& jt) {
     t.image = jt.GetNamedString(L"image", L"");
     t.siteName = jt.GetNamedString(L"siteName", L"");
     t.siteIcon = jt.GetNamedString(L"siteIcon", L"");
+    if (jt.HasKey(L"jump")) {
+        t.jump = JumpPinFromJson(jt.GetNamedObject(L"jump"));
+    }
     int sources = (int)jt.GetNamedNumber(L"sources", t.sources);
     bool nowPlaying = jt.GetNamedBoolean(L"nowPlaying", true);
     if (sources >= 0) {
@@ -4816,13 +4905,25 @@ struct JumpData {
     bool track = true;  // TrackDocsOn as this read saw it
 };
 
-// A read of `id`'s Jump List, or, with `launch`, opening one of its entries.
+// What a JumpTask with `launch` does with its entry.
+enum JumpAction {
+    kJumpOpen,    // opens an entry of a kept read (LaunchJumpEntry)
+    kJumpPin,     // pins an entry of a kept read as a tile (PinJumpEntry)
+    kJumpRun,     // opens a Jump List tile's saved entry (RunJumpTile)
+    kJumpLocate,  // shows its file in File Explorer (RunJumpTile)
+};
+
+// A read of `id`'s Jump List, or, with `launch`, an `action` on one of its
+// entries: by category and entry in the read `gen`, or a tile's `saved` one.
 struct JumpTask {
     std::wstring id;
     bool launch = false;
     int gen = 0;
     size_t category = 0, entry = 0;
     wui::Core::CoreDispatcher dispatcher{nullptr};  // closes Start after it
+    int action = kJumpOpen;
+    uint64_t group = 0;  // the Group::key a pin goes to, 0 for the first group
+    std::shared_ptr<JumpPin const> saved;
 };
 
 // What the jump thread keeps of one read to open its entries: the objects by
@@ -5447,13 +5548,15 @@ std::wstring JumpIconDir() {
 
 
 // JUMP ICON SAVER
-// Saves an icon's pixels as a PNG in JumpIconDir under a name hashed from
-// them, returning its file URI, or "" when it cannot; jump thread only, as
-// BitmapIcon, the only menu icon that draws in color, loads only from a URI.
-std::wstring SaveJumpIcon(AppEntry const& icon) {
-    // Names stamped this session, so that PruneJumpIcons spares them.
+// Saves an icon's pixels as a PNG in JumpIconDir, or `dir` when given, under
+// a name hashed from them, returning its file URI, or "" when it cannot; jump
+// thread only, as BitmapIcon, the only menu icon that draws in color, loads
+// only from a URI. A file already in `dir` is always stamped as new.
+std::wstring SaveJumpIcon(AppEntry const& icon, std::wstring dir = {}) {
+    // Paths stamped this session, so that PruneJumpIcons spares them.
     static std::set<std::wstring> stamped;
-    std::wstring dir = JumpIconDir();
+    bool own = dir.empty();
+    if (own) dir = JumpIconDir();
     if (dir.empty() || icon.bgra.empty()) {
         return {};
     }
@@ -5463,7 +5566,7 @@ std::wstring SaveJumpIcon(AppEntry const& icon) {
     for (int i = 0; i < 16; i++, hash >>= 4) name += L"0123456789abcdef"[hash & 15];
     std::wstring path = dir + L"\\" + name + L".png";
     if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
-        if (stamped.insert(name).second) {
+        if (stamped.insert(path).second || !own) {
             HANDLE h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES,
                                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                                    nullptr, OPEN_EXISTING, 0, nullptr);
@@ -5514,7 +5617,7 @@ std::wstring SaveJumpIcon(AppEntry const& icon) {
         DeleteFileW(part.c_str());
         return {};
     }
-    stamped.insert(name);
+    stamped.insert(path);
     return FileUri(path);
 }
 
@@ -5899,10 +6002,255 @@ void LaunchJumpEntry(JumpTask const& task,
 }
 
 
+// CLSID_ShellLink, which a task's saved link is made again from (MakeJumpLink).
+const CLSID kClsidShellLink = {
+    0x00021401, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+// The side, in DIPs, a Jump List tile's icon is read at, about a Large tile's.
+constexpr double kJumpTileIconDips = 96;
+
+void AddJumpTile(std::shared_ptr<JumpPin const> const& pin, std::wstring const& id,
+                 std::wstring const& name, std::wstring const& icon, uint64_t group);
+extern std::mutex g_siteIconMutex;
+
+
+// JUMP PIN DESCRIBER
+// Describes a Jump List object as what a tile needs to open it later: a
+// file's parsing name, or a link's target, arguments, folder, icon,
+// AppUserModelID and activation context; false when it is neither.
+bool DescribeJumpPin(IUnknown* unk, JumpPin& pin) {
+    winrt::com_ptr<IShellItem> item;
+    if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))) {
+        pin.file = true;
+        pin.path = ItemName(item.get(), SIGDN_DESKTOPABSOLUTEPARSING);
+        return !pin.path.empty();
+    }
+    winrt::com_ptr<IShellLinkW> link;
+    if (FAILED(unk->QueryInterface(IID_PPV_ARGS(link.put())))) return false;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    PWSTR str = nullptr;
+    if (SUCCEEDED(link->GetIDList(&pidl)) && pidl) {
+        if (SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
+            pin.target = str;
+            CoTaskMemFree(str);
+        }
+        CoTaskMemFree(pidl);
+    }
+    // INFOTIPSIZE, the longest arguments a link holds.
+    wchar_t buf[1024] = {};
+    if (SUCCEEDED(link->GetArguments(buf, ARRAYSIZE(buf)))) pin.args = buf;
+    buf[0] = 0;
+    if (SUCCEEDED(link->GetWorkingDirectory(buf, ARRAYSIZE(buf)))) pin.dir = buf;
+    buf[0] = 0;
+    int index = 0;
+    if (SUCCEEDED(link->GetIconLocation(buf, ARRAYSIZE(buf), &index)) && buf[0]) {
+        pin.icon = buf;
+        pin.iconIndex = index;
+    }
+    winrt::com_ptr<IPropertyStore> store;
+    link->QueryInterface(IID_PPV_ARGS(store.put()));
+    pin.linkAppId = StoreString(store.get(), kPkeyAppUserModelId);
+    pin.context = StoreString(store.get(), kPkeyActivationContext);
+    return !pin.target.empty() || !pin.linkAppId.empty();
+}
+
+
+// JUMP LINK MAKER
+// Makes a Jump List task's link again from its saved JumpPin, for
+// InvokeJumpLink to run as the Jump List would; null when it cannot.
+winrt::com_ptr<IUnknown> MakeJumpLink(JumpPin const& pin) {
+    winrt::com_ptr<IShellLinkW> link;
+    if (FAILED(CoCreateInstance(kClsidShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(link.put())))) {
+        return nullptr;
+    }
+    if (!pin.target.empty()) {
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (FAILED(SHParseDisplayName(pin.target.c_str(), nullptr, &pidl, 0, nullptr)) ||
+            !pidl) {
+            return nullptr;
+        }
+        HRESULT hr = link->SetIDList(pidl);
+        CoTaskMemFree(pidl);
+        if (FAILED(hr)) return nullptr;
+    }
+    if (!pin.args.empty()) link->SetArguments(pin.args.c_str());
+    if (!pin.dir.empty()) link->SetWorkingDirectory(pin.dir.c_str());
+    if (!pin.icon.empty()) link->SetIconLocation(pin.icon.c_str(), pin.iconIndex);
+    winrt::com_ptr<IPropertyStore> store;
+    if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(store.put())))) {
+        // Sets a string property; SetValue copies it.
+        auto set = [&](PROPERTYKEY const& key, std::wstring const& value) {
+            if (value.empty()) return;
+            PROPVARIANT v;
+            PropVariantInit(&v);
+            v.vt = VT_LPWSTR;
+            v.pwszVal = const_cast<wchar_t*>(value.c_str());
+            store->SetValue(key, v);
+        };
+        set(kPkeyAppUserModelId, pin.linkAppId);
+        set(kPkeyActivationContext, pin.context);
+        store->Commit();
+    }
+    return link.as<IUnknown>();
+}
+
+
+// JUMP ENTRY TILE ID MAKER
+// Makes the JumpTileId an entry of app `app`'s Jump List is pinned under, by
+// its key, else its name.
+std::wstring JumpEntryTileId(std::wstring const& app, JumpEntry const& entry) {
+    return JumpTileId(app, entry.key.empty() ? entry.name : entry.key);
+}
+
+
+// JUMP PICK LISTER
+// Lists the entries of `data` that `pinned` lacks (JumpEntryTileId), in menu
+// order, as Pin a Jump List item's choices: "category/entry" and the name.
+std::vector<std::pair<std::wstring, std::wstring>> JumpPickChoices(
+    JumpData const& data, std::wstring const& app,
+    std::set<std::wstring> const& pinned) {
+    std::vector<std::pair<std::wstring, std::wstring>> choices;
+    for (size_t c = 0; c < data.categories.size(); c++) {
+        auto const& entries = data.categories[c].entries;
+        for (size_t e = 0; e < entries.size(); e++) {
+            if (pinned.contains(JumpEntryTileId(app, entries[e]))) continue;
+            choices.emplace_back(std::to_wstring(c) + L"/" + std::to_wstring(e),
+                                 entries[e].name);
+        }
+    }
+    return choices;
+}
+
+
+// JUMP PICK PARSER
+// Parses a JumpPickChoices id back into its category and entry; false for
+// anything else.
+bool ParseJumpPick(std::wstring const& pick, size_t& category, size_t& entry) {
+    size_t slash = pick.find(L'/');
+    if (slash == 0 || slash == std::wstring::npos || slash + 1 == pick.size() ||
+        pick.size() > 12) {
+        return false;
+    }
+    for (size_t i = 0; i < pick.size(); i++) {
+        if (i != slash && !iswdigit(pick[i])) return false;
+    }
+    category = std::stoul(pick.substr(0, slash));
+    entry = std::stoul(pick.substr(slash + 1));
+    return true;
+}
+
+
+// JUMP ENTRY PINNER
+// Pins the entry a Pin to Start asked for, from whichever kept read its menu
+// or dialog was built from: describes it (DescribeJumpPin), saves its icon at
+// a tile's size beside the website icons, which PruneSiteIcons keeps while a
+// tile uses it, and hands both to AddJumpTile on the UI thread.
+void PinJumpEntry(JumpTask const& task,
+                  std::map<std::wstring, std::deque<JumpObjects>> const& objects) {
+    JumpObjects const* objs = nullptr;
+    if (auto it = objects.find(task.id); it != objects.end()) {
+        for (auto const& o : it->second) {
+            if (o.gen == task.gen) objs = &o;
+        }
+    }
+    if (!objs || task.category >= objs->lists.size() ||
+        task.entry >= objs->lists[task.category].size()) {
+        Log(L"[jumppin] %s: entry gone, its read is no longer kept", task.id.c_str());
+        return;
+    }
+    IUnknown* unk = objs->lists[task.category][task.entry].get();
+    auto pin = std::make_shared<JumpPin>();
+    pin->app = task.id;
+    pin->appId = objs->appId;
+    JumpEntry entry;
+    if (!DescribeJumpObject(unk, objs->package, entry) || !DescribeJumpPin(unk, *pin)) {
+        Log(L"[jumppin] %s: entry %zu/%zu cannot be pinned", task.id.c_str(),
+            task.category, task.entry);
+        return;
+    }
+    std::wstring icon;
+    std::wstring layout = LayoutPath();
+    int px = (int)std::lround(kJumpTileIconDips * WindowDpi(FindStartWindow()) / 96);
+    HDC dc = GetDC(nullptr);
+    AppEntry pixels;
+    if (!layout.empty() && ReadJumpIcon(unk, px, dc, pixels)) {
+        // Held, so PruneSiteFiles cannot delete the file before a tile uses it.
+        std::lock_guard lock(g_siteIconMutex);
+        icon = SaveJumpIcon(pixels, layout.substr(0, layout.rfind(L'\\')) + L"\\sites");
+    }
+    ReleaseDC(nullptr, dc);
+    std::wstring id = JumpEntryTileId(task.id, entry);
+    Log(L"[jumppin] %s: pinning a %s as %s, icon %s", objs->appId.c_str(),
+        pin->file ? L"file" : L"task", id.c_str(), icon.empty() ? L"none" : L"read");
+    if (task.dispatcher && !g_unloading) {
+        std::shared_ptr<JumpPin const> saved = pin;
+        task.dispatcher.RunAsync(
+            wui::Core::CoreDispatcherPriority::Normal,
+            [saved, id, name = entry.name, icon, group = task.group] {
+                if (!g_unloading && g_injected) AddJumpTile(saved, id, name, icon, group);
+            });
+    }
+}
+
+
+// JUMP TILE RUNNER
+// Opens a Jump List tile's saved entry as its Jump List would, a file in the
+// app it came from (OpenJumpFile) and a task through its link made again
+// (MakeJumpLink), or with kJumpLocate shows the file in File Explorer, then
+// closes Start; logs the app, never the path.
+void RunJumpTile(JumpTask const& task) {
+    JumpPin const& pin = *task.saved;
+    bool ok = false;
+    if (task.action == kJumpLocate) {
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (SUCCEEDED(SHParseDisplayName(pin.path.c_str(), nullptr, &pidl, 0, nullptr)) &&
+            pidl) {
+            ok = SUCCEEDED(SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0));
+            CoTaskMemFree(pidl);
+        }
+    } else if (pin.file) {
+        winrt::com_ptr<IShellItem> item;
+        if (SUCCEEDED(SHCreateItemFromParsingName(pin.path.c_str(), nullptr,
+                                                  IID_PPV_ARGS(item.put())))) {
+            ok = OpenJumpFile(pin.app, pin.appId, item.get());
+        }
+    } else {
+        auto link = MakeJumpLink(pin);
+        ok = link && InvokeJumpLink(link.get());
+        // A link made again may lack what the shell's own had, so a task on
+        // a file system target also runs as its target and arguments.
+        bool path = pin.target.size() > 2 &&
+                    (pin.target[1] == L':' || pin.target.starts_with(L"\\\\"));
+        if (!ok && path) {
+            SHELLEXECUTEINFOW info{sizeof(info)};
+            info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_FLAG_LOG_USAGE;
+            info.lpFile = pin.target.c_str();
+            info.lpParameters = pin.args.empty() ? nullptr : pin.args.c_str();
+            info.lpDirectory = pin.dir.empty() ? nullptr : pin.dir.c_str();
+            info.nShow = SW_SHOWNORMAL;
+            ok = ShellExecuteExW(&info);
+        }
+    }
+    Log(L"[jumppin] %s: %s %s of %s", task.id.c_str(),
+        task.action == kJumpLocate ? L"locating" : L"opening",
+        pin.file ? L"a file" : L"a task", pin.appId.c_str());
+    if (!ok) {
+        Log(L"[jumppin] %s failed", task.id.c_str());
+        return;
+    }
+    if (task.dispatcher && !g_unloading) {
+        task.dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
+            if (!g_unloading && g_injected) CloseStart();
+        });
+    }
+}
+
+
 // THE JUMP THREAD
 // Runs the jump thread until the mod unloads: reads Jump Lists and their
 // icons into g_jumpCache as asked, with Recent files thumbnails for the tiles
-// in g_thumbIds, and launches entries with the objects only it holds.
+// in g_thumbIds, launches and pins entries with the objects only it holds,
+// and opens Jump List tiles.
 void RunJumpThread() {
     HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     {
@@ -5926,7 +6274,14 @@ void RunJumpThread() {
             // An exception escaping a std::thread would end Start.
             try {
                 if (task.launch) {
-                    LaunchJumpEntry(task, objects);
+                    if (g_unloading) continue;
+                    if (task.saved) {
+                        RunJumpTile(task);
+                    } else if (task.action == kJumpPin) {
+                        PinJumpEntry(task, objects);
+                    } else {
+                        LaunchJumpEntry(task, objects);
+                    }
                     continue;
                 }
                 bool thumbs;
@@ -12662,6 +13017,149 @@ void OpenJumpEntry(std::wstring const& id, int gen, size_t category, size_t entr
 }
 
 
+// Jump List tiles whose file a check found gone (CheckJumpTiles), dimmed and
+// opening nothing; UI thread only.
+std::set<std::wstring> g_jumpGone;
+
+
+// TILE ID LISTER
+// Lists the ids of every tile in the layout, hidden missing tiles included.
+std::set<std::wstring> PinnedIds() {
+    std::set<std::wstring> ids;
+    for (auto const& g : g_layout.groups) {
+        for (auto const* tiles : {&g.tiles, &g.missing}) {
+            for (auto const& t : *tiles) ids.insert(t.id);
+        }
+    }
+    return ids;
+}
+
+
+// JUMP PIN REQUESTER
+// Asks the jump thread to pin entry `entry` of category `category` of app
+// `id`'s Jump List read `gen` to the end of group `group` (MenuGroupTiles).
+void RequestJumpPin(std::wstring const& id, int gen, size_t category, size_t entry,
+                    uint64_t group) {
+    if (g_unloading) {
+        return;
+    }
+    JumpTask task{id, true, gen, category, entry, g_dispatcher, kJumpPin, group};
+    {
+        std::lock_guard lock(g_jumpMutex);
+        g_jumpQueue.push_front(std::move(task));
+    }
+    g_jumpCv.notify_all();
+}
+
+
+// JUMP TILE CHECKER
+// Checks off the UI thread whether each Jump List tile's file is still there,
+// redrawing the tiles when g_jumpGone changes; tasks are never gone.
+void CheckJumpTiles() {
+    auto files = std::make_shared<std::vector<std::pair<std::wstring, std::wstring>>>();
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            if (t.id.starts_with(kJumpPrefix) && t.jump.file) {
+                files->emplace_back(t.id, t.jump.path);
+            }
+        }
+    }
+    if (files->empty() && g_jumpGone.empty()) {
+        return;
+    }
+    auto gone = std::make_shared<std::set<std::wstring>>();
+    RunInBackground(
+        // A share that cannot be reached would block the UI thread.
+        [files, gone] {
+            for (auto const& [id, path] : *files) {
+                if (g_unloading) return;
+                // The shell, not GetFileAttributesW, so a parsing name outside
+                // the file system, such as a library's, is checked too.
+                winrt::com_ptr<IShellItem> item;
+                if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr,
+                                                       IID_PPV_ARGS(item.put())))) {
+                    gone->insert(id);
+                }
+            }
+        },
+        [gone] {
+            if (*gone == g_jumpGone) return;
+            Log(L"[jumppin] %zu Jump List tiles not found", gone->size());
+            g_jumpGone = std::move(*gone);
+            if (g_dragActive) {
+                g_renderPending = true;
+            } else {
+                RenderTiles();
+            }
+        });
+}
+
+
+// JUMP TILE ADDER
+// Adds the Jump List tile the jump thread described (PinJumpEntry) as a
+// Medium tile at the end of group `group` (MenuGroupTiles), unless a tile of
+// its id is already there.
+void AddJumpTile(std::shared_ptr<JumpPin const> const& pin, std::wstring const& id,
+                 std::wstring const& name, std::wstring const& icon, uint64_t group) {
+    if (PinnedIds().contains(id)) {
+        Log(L"[jumppin] %s is pinned already", id.c_str());
+        return;
+    }
+    Tile tile = NewTile(id, 1);
+    tile.jump = *pin;
+    tile.siteName = name;
+    tile.siteIcon = icon;
+    AppendTile(MenuGroupTiles(group), tile);
+    Commit();
+    CheckJumpTiles();
+}
+
+
+// JUMP TILE OPENER
+// Opens a Jump List tile's entry, or with kJumpLocate shows its file, on the
+// jump thread (RunJumpTile); nothing for a tile whose file is gone.
+void OpenJumpTile(Tile const& tile, int action = kJumpRun) {
+    if (g_unloading || g_jumpGone.contains(tile.id)) {
+        return;
+    }
+    AllowSetForegroundWindow(ASFW_ANY);
+    JumpTask task;
+    task.id = tile.id;
+    task.launch = true;
+    task.dispatcher = g_dispatcher;
+    task.action = action;
+    task.saved = std::make_shared<JumpPin const>(tile.jump);
+    {
+        std::lock_guard lock(g_jumpMutex);
+        g_jumpQueue.push_front(std::move(task));
+    }
+    g_jumpCv.notify_all();
+}
+
+
+// JUMP PICKER SHOWER
+// Shows Pin a Jump List item, a dialog listing the entries of app `id`'s
+// Jump List not pinned yet (JumpPickChoices), which pins the one picked to
+// the end of group `group` (RequestJumpPin).
+void ShowJumpPicker(std::wstring const& id, uint64_t group) {
+    JumpData data = GetJumpList(id);
+    auto spec = std::make_shared<DialogSpec>();
+    spec->title = L"Pin a Jump List item";
+    spec->placeholder = L"Search the Jump List";
+    spec->action = L"Pin";
+    spec->choices = JumpPickChoices(data, id, PinnedIds());
+    spec->submit = [id, gen = data.gen, group](std::wstring const& pick) {
+        size_t c = 0, e = 0;
+        if (!ParseJumpPick(pick, c, e)) {
+            return std::wstring(L"No item matches.");
+        }
+        RequestJumpPin(id, gen, c, e, group);
+        return std::wstring();
+    };
+    ShowDialog(spec);
+}
+
+
 // JUMP ROW BUDGETER
 // Budgets the Jump List rows a menu shows, headers included: what Start's
 // height holds less the tile menu's own 4 items, its 2 separators and the
@@ -12683,17 +13181,49 @@ xc::BitmapIcon JumpIcon(std::wstring const& uri) {
 }
 
 
+// JUMP ENTRY MENU MAKER
+// Makes the menu a right-click on a Jump List entry inside an open tile or
+// app menu shows: Pin to Start, or Unpin from Start once `tile` is pinned.
+//
+// TODO: unverified in Start, which may not show a flyout over an open one;
+// the [jumppin] line on its opening says whether it does (#115).
+xc::MenuFlyout JumpEntryMenu(std::wstring const& id, int gen, size_t category,
+                             size_t entry, uint64_t group, std::wstring const& tile,
+                             bool pinned) {
+    xc::MenuFlyout menu;
+    if (pinned) {
+        menu.Items().Append(MenuItem(L"Unpin from Start", [tile] {
+            UnpinEverywhere(tile);
+            Commit();
+        }, L"\uE77A"));
+    } else {
+        menu.Items().Append(MenuItem(L"Pin to Start", [id, gen, category, entry, group] {
+            RequestJumpPin(id, gen, category, entry, group);
+        }, L"\uE718"));
+    }
+    menu.Opening([](auto&&, auto&&) {
+        Log(L"[jumppin] entry menu opened");
+    });
+    return menu;
+}
+
+
 // JUMP ITEM ADDER
 // Adds an app's Jump List to `menu`, cut to JumpRows: each category's name as
 // a header that takes no clicks, unless it has no readable name, its entries
-// with their own icons, then a separator; nothing when it has none.
-void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id) {
+// with their own icons, each with a menu of its own to pin it to Start
+// (JumpEntryMenu), Pin a Jump List item... (ShowJumpPicker), then a
+// separator; nothing when it has none. Pins go to group `group`.
+void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id,
+                  uint64_t group = 0) {
     if (IsAppless(id) || g_unloading) {
         return;
     }
     JumpData data = GetJumpList(id);
-    auto counts = CountJumpRows(data, JumpRows());
+    // One row less, for Pin a Jump List item...
+    auto counts = CountJumpRows(data, JumpRows() - 1);
     bool any = false;
+    auto pinned = PinnedIds();
     for (size_t c = 0; c < data.categories.size(); c++) {
         auto const& cat = data.categories[c];
         if (!counts[c]) {
@@ -12716,10 +13246,16 @@ void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id) {
             if (!entry.icon.empty()) {
                 item.Icon(JumpIcon(entry.icon));
             }
+            std::wstring tile = JumpEntryTileId(id, entry);
+            item.ContextFlyout(JumpEntryMenu(id, gen, c, e, group, tile,
+                                             pinned.contains(tile)));
             menu.Items().Append(item);
         }
     }
     if (any) {
+        menu.Items().Append(MenuItem(L"Pin a Jump List item...", [id, group] {
+            ShowJumpPicker(id, group);
+        }, L"\uE718"));
         menu.Items().Append(xc::MenuFlyoutSeparator());
     }
 }
@@ -13472,6 +14008,9 @@ void ShowFullView(bool apps) {
 struct TileChrome : std::enable_shared_from_this<TileChrome> {
     std::wstring id, name;
     std::wstring image;  // Tile::image, the custom icon
+    // An app whose icon brands the tile in place of its own: a Jump List
+    // tile's (AddBranding).
+    std::wstring brand;
     int size = 1;
     bool live = false;
     bool showName = true;  // Tile::showName, which AddBranding obeys
@@ -14141,8 +14680,9 @@ struct IconPicture {
 
 // TILE ICON MAKER
 // Makes a tile's icon, the app's icon or, at `glyphSize`, a gallery tile's
-// folder glyph or an RSS or website tile's globe, overlaid by the tile's
-// custom icon or website's own icon once that loads: fitted whole in `size`
+// folder glyph, a Jump List tile's page or an RSS or website tile's globe,
+// overlaid by the tile's custom icon or the website's or entry's own icon
+// once that loads: fitted whole in `size`
 // square, or with `coverW` by `coverH` given (Fit tile) cropped to cover that
 // box instead; in glass while the glassIcons setting is on (GlassCustomIcon).
 // `picture`, when given, learns what it shows for ShadePicture (IconPicture).
@@ -14159,9 +14699,10 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
         box.Height(h);
         // A glyph larger than the box overflows it, for the clipped face
         // host (AttachLiveFaces) to crop.
-        auto g = Glyph(
-            chrome.id.starts_with(kGalleryPrefix) ? L"\uE8B7" : L"\uE774",
-            glyphSize);
+        auto g = Glyph(chrome.id.starts_with(kGalleryPrefix) ? L"\uE8B7"
+                       : chrome.id.starts_with(kJumpPrefix)  ? L"\uE8A5"
+                                                             : L"\uE774",
+                       glyphSize);
         g.HorizontalAlignment(HorizontalAlignment::Center);
         g.VerticalAlignment(VerticalAlignment::Center);
         box.Children().Append(g);
@@ -14218,7 +14759,9 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
     row.ColumnDefinitions().Append(nameCol);
     row.ColumnDefinitions().Append(logoCol);
     if (logo) {
-        auto appLogo = TileIcon(chrome, kBrandLogo, 12);
+        FrameworkElement appLogo = chrome.brand.empty()
+                                       ? TileIcon(chrome, kBrandLogo, 12)
+                                       : AppImage(chrome.brand, kBrandLogo);
         auto icon = GlassIcons()
                         ? GlassCustomIcon(appLogo, logoSrc, kBrandLogo,
                                           kBrandLogo, true, logoCircle)
@@ -16808,8 +17351,9 @@ std::wstring FeedTitle(std::wstring const& url) {
 // TILE NAMER
 // Names a tile as it shows everywhere: its custom name, unless `custom` is
 // false, else the app's name, an RSS tile's FeedTitle, a gallery tile's
-// folder's name (PathTitle) or a website tile's name from its page, else its
-// host until that is read (SiteHost), else its id.
+// folder's name (PathTitle), a website tile's name from its page, else its
+// host until that is read (SiteHost), or a Jump List tile's entry's name,
+// else its id.
 std::wstring TileName(Tile const& tile, bool custom = true) {
     if (custom && !tile.label.empty()) {
         return tile.label;
@@ -16822,6 +17366,9 @@ std::wstring TileName(Tile const& tile, bool custom = true) {
     }
     if (std::wstring url = SiteUrl(tile.id); !url.empty()) {
         return tile.siteName.empty() ? SiteHost(url) : tile.siteName;
+    }
+    if (tile.id.starts_with(kJumpPrefix)) {
+        return tile.siteName.empty() ? L"Jump List item" : tile.siteName;
     }
     auto it = g_names.find(tile.id);
     return it != g_names.end() ? it->second : tile.id;
@@ -17335,8 +17882,11 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     auto chrome = std::make_shared<TileChrome>();
     chrome->id = tile.id;
     chrome->name = name;
-    // A website's own icon is drawn as a custom icon, under any the user set.
+    // A website's or Jump List entry's own icon is drawn as a custom icon,
+    // under any the user set.
     chrome->image = tile.image.empty() ? tile.siteIcon : tile.image;
+    bool jump = tile.id.starts_with(kJumpPrefix);
+    if (jump) chrome->brand = tile.jump.app;
     chrome->size = tile.size;
     chrome->live = tile.live;
     chrome->showName = tile.showName;
@@ -17383,7 +17933,8 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     if (tile.iconSize == kIconFit && (picture.shown || picture.opened)) {
         ShadePicture(iconFace, icon, picture.opened, *chrome, {}, true);
     }
-    AddBranding(iconFace, *chrome, true, false);
+    // A Jump List tile names its app by the app's icon.
+    AddBranding(iconFace, *chrome, true, jump);
     // A custom icon replaces a Steam game's art, as it does any app's icon.
     auto steam = tile.image.empty() ? FindSteamInfo(tile.id) : nullptr;
     auto staticFace = steam ? SteamArtFace(iconFace, *steam, tile, *chrome, w, h)
@@ -17414,15 +17965,24 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         return t;
     }
     AddReveal(t, revealFrame, tile);
-    xc::ToolTipService::SetToolTip(t, winrt::box_value(name));
+    bool gone = g_jumpGone.contains(tile.id);
+    xc::ToolTipService::SetToolTip(
+        t, winrt::box_value(gone ? name + L" (not found)" : name));
+    if (gone) {
+        t.Opacity(0.4);
+    }
 
     std::wstring id = tile.id;
     std::wstring folder = GalleryFolder(id);
     // An RSS tile's feed or a website tile's page, opened in the browser.
     std::wstring own = id.starts_with(L"rss:") ? id.substr(4) : SiteUrl(id);
     bool site = !SiteUrl(id).empty();
-    t.Tapped([id, own, site, folder, flip](auto&&, auto&&) {
+    t.Tapped([id, own, site, folder, flip, gi, ti](auto&&, auto&&) {
         if (g_unloading) {
+            return;
+        }
+        if (id.starts_with(kJumpPrefix)) {
+            if (Tile const* tile = TileAt(gi, ti, id)) OpenJumpTile(*tile);
             return;
         }
         // A website tile opens its page even on a feed face, else a feed face
@@ -17466,7 +18026,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
             return;
         }
         if (withApp) {
-            AddJumpItems(menu, id);
+            AddJumpItems(menu, id, g_layout.groups[gi].key);
         }
         xc::MenuFlyoutSubItem resize;
         resize.Text(L"Resize");
@@ -17502,6 +18062,12 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
             more.Items().Append(MenuItem(L"Copy link", [url] {
                 CopyText(url);
             }, L"\uE71B"));
+        }
+        if (tile->id.starts_with(kJumpPrefix) && tile->jump.file &&
+            !g_jumpGone.contains(id)) {
+            more.Items().Append(MenuItem(L"Open file location", [gi, ti, id] {
+                if (Tile const* t = TileAt(gi, ti, id)) OpenJumpTile(*t, kJumpLocate);
+            }, L"\uE838"));
         }
         if (uint32_t appid = SteamAppId(id)) {
             more.Items().Append(MenuItem(L"Open in Steam", [appid] {
@@ -25192,6 +25758,7 @@ void Inject() {
                     // The fallback for app changes no watcher reported.
                     RequestAppsRefresh(kAskOpen);
                     PrefetchJumpLists();
+                    CheckJumpTiles();
                     RequestFilesRead();
                     PrefetchTaskbarStates();
                     SettleFlips();

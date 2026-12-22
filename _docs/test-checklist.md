@@ -85,6 +85,18 @@ below damages the layout, close Start, copy the backup over
       Jump Lists and File Explorer" and right-click the same tile at once.
       Only Tasks show, as on the taskbar, and Recent files faces go blank on
       the next opening. Turn it back on: the recent items return.
+- [ ] In a tile's Jump List, right-click a recent file. If a small menu with
+      Pin to Start opens, pin it; if not, send the mod log's `[jumppin]`
+      lines. Then pick Pin a Jump List item..., and pin a task such as New
+      window. Each lands as a Medium tile at the end of the tile's group,
+      named as in the Jump List, with the entry's icon and the app's icon in
+      its branding row.
+- [ ] Click both new tiles: the file opens in the app it came from, the task
+      runs. Restart Start (redeploy) and click them again. More > Open file
+      location on the file's tile shows the file in File Explorer.
+- [ ] Rename or move that file, then reopen Start: its tile is dimmed, its
+      tooltip ends "(not found)" and a click does nothing. Put it back and
+      reopen Start: the tile is whole again.
 - [ ] Right-click the empty tile area. The tile area menu opens with
       Customize, Full screen (unchecked) and the Add tile items.
 - [ ] Click the account button and the power button on the rail, once each.
