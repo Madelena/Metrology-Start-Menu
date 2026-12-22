@@ -74,7 +74,7 @@ below damages the layout, close Start, copy the backup over
 - [ ] Unpin a tile from Start, then pin the same app back from its app row's
       menu in the All apps list.
 - [ ] Right-click the empty tile area. The tile area menu opens with
-      Customize and the Add tile items.
+      Customize, Full screen (unchecked) and the Add tile items.
 - [ ] Click the account button and the power button on the rail, once each.
       Each menu opens on a single click and stays open until you pick an item
       or click away. Do not pick Sign out, Shut down or Restart.
@@ -142,12 +142,14 @@ below damages the layout, close Start, copy the backup over
 - [ ] Drag a side grip outward and inward. Group columns are added and
       removed as they fit.
 - [ ] Close and open Start. It keeps the size you left it.
-- [ ] In Windhawk, set the mod's Full screen setting to On. Start covers the
+- [ ] Right-click the empty tile area and choose Full screen. Start covers the
       screen above the taskbar; the rail starts with its Pinned tiles and All
       apps buttons, with no hamburger button, and they switch views; there
       are no resize grips.
-- [ ] Set Full screen back to Off. Start returns to its window and size, and
-      the hamburger button is back and toggles the All apps list.
+- [ ] Close and open Start: it is still full screen. Right-click an empty
+      part of the tile area: Full screen is checked. Choose it again. Start
+      returns to its window and size, and the hamburger button is back and
+      toggles the All apps list.
 
 
 ## 9. Disable and enable (1 min)

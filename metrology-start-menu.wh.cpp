@@ -40,8 +40,9 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   or corner of the screen, with padding from the edges.
 - Drag Start's top or side edge to resize it, as in Windows 10. The height
   is free; the width stops at whole group columns.
-- Full screen mode, on the Settings tab or in the tile area's right-click
-  menu, covers the screen above the taskbar, as in Windows 10.
+- Full screen mode, turned on and off with Full screen in the tile area's
+  right-click menu or on the Settings tab, covers the screen above the
+  taskbar, as in Windows 10.
 */
 // ==/WindhawkModReadme==
 
@@ -167,7 +168,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   #! $max: 200
 - fullScreen: "off"
   $name: Full screen
-  $description: Start covers the screen above the taskbar, as Windows 10 did with Use Start full screen. The All apps list then opens from the rail in place of the tiles. Default is Off.
+  $description: Start covers the screen above the taskbar, as Windows 10 did with Use Start full screen. The All apps list then opens from the rail in place of the tiles. A choice made with Full screen in the tile area menu holds until this value next changes. Default is Off.
   $options:
     - "off": "Off"
     - "on": "On"
@@ -578,8 +579,8 @@ const ChoiceSpec kChoices[] = {
 // The kChoices entry of the Background row, whose Picture value has a
 // Background picture child row (ShowCustomizeStart).
 constexpr int kBackgroundChoice = 2;
-// The kChoices entries for full screen mode, set only by its Windhawk
-// setting, and for icon style.
+// The kChoices entries for full screen mode, which the tile area menu sets
+// (ChooseAppearance) and Customize Start leaves out, and for icon style.
 constexpr int kFullScreenChoice = 3;
 constexpr int kIconStyleChoice = 4;
 
@@ -877,6 +878,7 @@ void RefreshSettingsPage();
 xc::TextBox FlushSettings();
 void CloseDropList(bool refocus);
 void ShowCustomizeStart();
+void ChooseAppearance(int choice, int value);
 void ShowCustomizeTile(int gi, int ti, std::wstring const& id);
 void DimReveal(bool animate);
 void ApplyPlacement();
@@ -17454,9 +17456,9 @@ void RefitColumns() {
 
 // TILE AREA BUILDER
 // Builds the scrolling tile area, which tracks the pointer for Reveal and whose
-// right-click menu opens Customize Start and adds feed, website, gallery and
-// Steam game tiles to the group right-clicked, else the first group
-// (MenuGroupTiles).
+// right-click menu opens Customize Start, turns full screen mode on and off,
+// and adds feed, website, gallery and Steam game tiles to the group
+// right-clicked, else the first group (MenuGroupTiles).
 UIElement BuildTileArea() {
     xc::ScrollViewer scroll;
     // Before RenderTiles, whose FitStart shows or hides it (EndSlide).
@@ -17477,6 +17479,14 @@ UIElement BuildTileArea() {
         menu.Items().Append(MenuItem(L"Customize...", [] {
             ShowCustomizeStart();
         }));
+        xc::ToggleMenuFlyoutItem full;
+        full.Text(kChoices[kFullScreenChoice].menu);
+        full.IsChecked(IsFullScreen());
+        full.Click([](auto&&, auto&&) {
+            ChooseAppearance(kFullScreenChoice,
+                             IsFullScreen() ? kWindowed : kFullScreen);
+        });
+        menu.Items().Append(full);
         menu.Items().Append(xc::MenuFlyoutSeparator());
         menu.Items().Append(MenuItem(L"Add RSS feed tile...", [key] {
             ShowFeedDialog(L"Add RSS feed tile", L"", L"Add tile",
@@ -20064,6 +20074,18 @@ void ApplyAppearance() {
             RenderAppList();
         }
     }
+}
+
+
+// APPEARANCE CHOOSER
+// Chooses value `value` of kChoices[`choice`], saves it and applies it at once
+// (ApplyAppearance); it holds until its Windhawk setting next changes.
+void ChooseAppearance(int choice, int value) {
+    (g_layout.*kChoices[choice].field).value = value;
+    if (g_layoutLoaded) {
+        SaveLayout();
+    }
+    ApplyAppearance();
 }
 
 
