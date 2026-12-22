@@ -20135,7 +20135,8 @@ void PreviewAppearance(int choice, int value) {
 
 // CUSTOMIZE START SHOWER
 // Shows the Customize Start dialog: Theme, Tile style, Background, Icon
-// style and Group columns, each previewed at once; OK saves them, and Cancel
+// style and Group columns, each previewed at once, then Open buttons for
+// Windows' Start and Colors settings pages; OK saves the choices, and Cancel
 // puts them back as they were on opening.
 void ShowCustomizeStart() {
     // Each choice's value on opening, then the columns and picture.
@@ -20211,6 +20212,35 @@ void ShowCustomizeStart() {
             SettingsSlider(1, kMaxColumns, g_layout.columns, [](int n) {
                 g_layout.columns = n;
                 RedrawTiles();
+            })));
+        // Each label names the toggle ReadStartSettings, TrackDocsOn,
+        // UpdateCompanionButton or OnColorValuesChanged follows; Launch
+        // closes Start, as a folder button does, and leaves the dialog open
+        // for its return.
+        rows.Children().Append(RowCard(
+            L"Windows Start settings",
+            L"These Windows settings change this Start too:\n"
+            L"\u2022 Show recently added apps: Recently added in All apps\n"
+            L"\u2022 Show most used apps, with Let Windows track app "
+            L"launches: Most used in All apps\n"
+            L"\u2022 Show All apps: whether All apps shows, kept in step "
+            L"with the hamburger button\n"
+            L"\u2022 Folders: the folder buttons on the rail, in Windows' "
+            L"order\n"
+            L"\u2022 Show recent items in Jump Lists and File Explorer: "
+            L"Jump Lists and Recent files on tiles\n"
+            L"\u2022 Show mobile device in Start: the mobile device button "
+            L"on the rail",
+            DialogButton(L"Open", false, [] {
+                Launch(L"ms-settings:personalization-start");
+            })));
+        rows.Children().Append(RowCard(
+            L"Windows color settings",
+            L"\u2022 Light or dark mode: the theme while Theme is Automatic\n"
+            L"\u2022 Accent color: Metro tiles' fill\n"
+            L"\u2022 Transparency effects: Acrylic and Mica",
+            DialogButton(L"Open", false, [] {
+                Launch(L"ms-settings:colors");
             })));
     };
     page->ok = [done] {

@@ -609,7 +609,8 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
 - **Customize Start** (`ShowCustomizeStart`): a choice calls
   `PreviewAppearance`, which sets its value and runs `ApplyAppearance`; a
   picture goes through `ChooseBackgroundPicture`. Cancel restores every
-  value as it was on opening.
+  value as it was on opening. Its last two rows only `Launch`
+  `ms-settings:personalization-start` and `ms-settings:colors`.
 - **Customize tile** (`ShowCustomizeTile`) keeps a `TileEdit`, with a copy
   of the tile's group from before. `FillTileRows` builds the rows for that
   tile: Website (Link) on a website tile, Appearance, the sources it
