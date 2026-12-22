@@ -314,8 +314,9 @@ differ from their default:
   tried again on every pass. `version` is written but not read.
 - `SaveLayout` writes nothing while `g_layoutLoaded` is false, so no caller
   can replace a layout that was never read.
-- `LayoutToJson` and `LayoutFromJson` hold the JSON itself, with no file
-  access or globals, so `tests/` can round-trip them.
+- `LayoutToJson` and `LayoutFromJson` hold the JSON itself, each tile's
+  in `TileToJson` and `TileFromJson`, with no file access or globals, so
+  `tests/` can round-trip them.
 - `SeedLayout` runs from `ApplyPendingApps`, through `EnsureLayout`, only
   when `LoadLayout` answered Absent and apps are known: a fixed list of
   well-known ids, topped up to 6 tiles.
@@ -345,7 +346,8 @@ Customize Start choice sets `Choice::value` and leaves `seen` alone.
   sharper one for a large tile. Images in notifications are resolved on the
   worker (`ResolveImageUri`), so the UI only loads web and file URIs.
 - **Menus.** The tile menu (`BuildTile`) and app menu (`BuildAppRow`) are
-  refilled on opening. `AddJumpItems` heads them with the Jump List from
+  filled only when first requested or pressed by touch or pen, and refilled
+  on opening (`AttachMenu`). `AddJumpItems` heads them with the Jump List from
   `GetJumpList`, which waits up to `kJumpWait` for a fresh read;
   `OpenJumpEntry` launches on the jump thread, which holds the entries'
   COM objects. `AddAppItems` adds More from the shell's verbs
@@ -719,7 +721,7 @@ commands and how to verify a deploy.
 | Galleries and notes | `ReadGallery`, `ReadNotes` |
 | What a website tile reads | `ReadWebsite` |
 | Customize Start or Customize tile rows | `ShowCustomizeStart`, `FillTileRows` |
-| Fields saved in `layout.json` | `Tile`/`Group`/`Layout`, `LayoutToJson`, `LayoutFromJson` |
+| Fields saved in `layout.json` | `Tile`/`Group`/`Layout`, `LayoutToJson`/`LayoutFromJson`, `TileToJson`/`TileFromJson` |
 | A setting that also has a menu | `kChoices`, `ReconcileAppearance` |
 | Colours, backdrop and frame | `ApplyTheme`, `SwitchBackdrop`, `RoundFrame` |
 | Where Start sits | `ChoosePlacement`, `ApplyPlacement` |

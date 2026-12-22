@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.17.4
+// @version         0.17.5
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -614,6 +614,9 @@ struct DragState {
     double grabY = g_grid.cell;
 };
 
+// The window class of a UWP app's CoreWindow, Start's and Search's among them.
+constexpr wchar_t kCoreWindowClass[] = L"Windows.UI.Core.CoreWindow";
+
 std::atomic<bool> g_unloading{false};
 // Set once Wh_ModUninit returns, after which Windhawk's API must not be called
 // by leftover handlers still running in this pinned DLL (Wh_ModInit).
@@ -953,6 +956,15 @@ std::wstring GalleryFolder(std::wstring const& id) {
 std::wstring SiteUrl(std::wstring const& id) {
     return id.starts_with(kWebsitePrefix) ? id.substr(kWebsitePrefix.size())
                                           : std::wstring();
+}
+
+
+// WINDOW DPI READER
+// Reads `wnd`'s DPI, or when there is no window or no answer, `fallback`, or
+// with no fallback given the system's.
+UINT WindowDpi(HWND wnd, UINT fallback = 0) {
+    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
+    return dpi ? dpi : fallback ? fallback : GetDpiForSystem();
 }
 
 
@@ -1419,6 +1431,133 @@ FileRead ReadWholeFile(std::wstring const& path, std::string& out) {
 }
 
 
+// FEED SOURCE WRITER
+// Writes a feed added to a tile as its layout.json object.
+wj::JsonObject SourceToJson(TileFeed const& f) {
+    wj::JsonObject j;
+    j.SetNamedValue(L"url", wj::JsonValue::CreateStringValue(f.url));
+    j.SetNamedValue(L"on", wj::JsonValue::CreateBooleanValue(f.on));
+    WriteFeedLook(j, f.look);
+    return j;
+}
+
+
+// NOTE SOURCE WRITER
+// Writes a notes file or folder added to a tile as its layout.json object.
+wj::JsonObject SourceToJson(TileNote const& n) {
+    wj::JsonObject j;
+    j.SetNamedValue(L"path", wj::JsonValue::CreateStringValue(n.path));
+    j.SetNamedValue(L"on", wj::JsonValue::CreateBooleanValue(n.on));
+    if (n.subfolders) {
+        j.SetNamedValue(L"subfolders", wj::JsonValue::CreateBooleanValue(true));
+    }
+    return j;
+}
+
+
+// GALLERY SOURCE WRITER
+// Writes a picture folder or file added to a tile as its layout.json object:
+// a note's, and its order unless by name.
+wj::JsonObject SourceToJson(TileGallery const& x) {
+    wj::JsonObject j = SourceToJson(TileNote{x.path, x.on, x.subfolders});
+    if (x.order != kOrderName) {
+        j.SetNamedValue(L"order", wj::JsonValue::CreateStringValue(
+                                      kGalleryOrderKeys[x.order]));
+    }
+    return j;
+}
+
+
+// SOURCE LIST WRITER
+// Writes a tile's feeds, notes or galleries into `jt` under `key`, an array
+// of their SourceToJson objects with blank ones left out; nothing for none.
+template <typename Source>
+void WriteSources(wj::JsonObject const& jt, wchar_t const* key,
+                  std::vector<Source> const& sources,
+                  std::wstring Source::*path) {
+    if (sources.empty()) return;
+    wj::JsonArray array;
+    for (auto const& s : sources) {
+        if (!BlankSource(s.*path)) array.Append(SourceToJson(s));
+    }
+    jt.SetNamedValue(key, array);
+}
+
+
+// The Tile::sources bits saved as `sources`, kSourceMedia being saved apart
+// as nowPlaying.
+constexpr int kSavedSources = 15 | kSourceRecent | kSourceStats;
+
+
+// TILE JSON WRITER
+// Writes tile `t` as its layout.json object for TileFromJson to read back,
+// leaving out each option a new tile has, so a default tile saves as it
+// always has.
+wj::JsonObject TileToJson(Tile const& t) {
+    Tile const plain;
+    wj::JsonObject jt;
+    // Each writes `value` under `key` unless it is a new tile's: `unset`, or
+    // empty for text.
+    auto text = [&](wchar_t const* key, std::wstring const& value) {
+        if (value.empty()) return;
+        jt.SetNamedValue(key, wj::JsonValue::CreateStringValue(value));
+    };
+    auto flag = [&](wchar_t const* key, bool value, bool unset) {
+        if (value == unset) return;
+        jt.SetNamedValue(key, wj::JsonValue::CreateBooleanValue(value));
+    };
+    auto number = [&](wchar_t const* key, double value, double unset) {
+        if (value == unset) return;
+        jt.SetNamedValue(key, wj::JsonValue::CreateNumberValue(value));
+    };
+    auto name = [&](wchar_t const* key, auto const& keys, int value,
+                    int unset) {
+        if (value == unset) return;
+        jt.SetNamedValue(key, wj::JsonValue::CreateStringValue(keys[value]));
+    };
+    jt.SetNamedValue(L"id", wj::JsonValue::CreateStringValue(t.id));
+    jt.SetNamedValue(L"size", wj::JsonValue::CreateNumberValue(t.size));
+    jt.SetNamedValue(L"live", wj::JsonValue::CreateBooleanValue(t.live));
+    jt.SetNamedValue(L"row", wj::JsonValue::CreateNumberValue(t.row));
+    jt.SetNamedValue(L"col", wj::JsonValue::CreateNumberValue(t.col));
+    text(L"label", t.label);
+    text(L"image", t.image);
+    text(L"siteName", t.siteName);
+    text(L"siteIcon", t.siteIcon);
+    if (t.sources >= 0) {
+        jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(
+                                         t.sources & kSavedSources));
+        // Now playing is saved only when off, so the sources of layouts
+        // saved before it existed load with it on (TileFromJson).
+        if (!(t.sources & kSourceMedia) && !IsAppless(t.id)) {
+            jt.SetNamedValue(L"nowPlaying",
+                             wj::JsonValue::CreateBooleanValue(false));
+        }
+    }
+    flag(L"showName", t.showName, DefaultShowName(t));
+    flag(L"steamArt", t.steamArt, plain.steamArt);
+    flag(L"steamLogo", t.steamLogo, plain.steamLogo);
+    name(L"iconSize", kIconSizeKeys, t.iconSize, plain.iconSize);
+    name(L"iconFace", kIconFaceKeys, t.iconFace, plain.iconFace);
+    number(L"recentFiles", t.recentCount, plain.recentCount);
+    flag(L"recentShade", t.recentShade, plain.recentShade);
+    flag(L"recentNames", t.recentNames, plain.recentNames);
+    if (t.feedLook != plain.feedLook) {
+        wj::JsonObject jl;
+        WriteFeedLook(jl, t.feedLook);
+        jt.SetNamedValue(L"feedLook", jl);
+    }
+    number(L"missingSince", (double)t.missingSince, plain.missingSince);
+    WriteSources(jt, L"feeds", t.feeds, &TileFeed::url);
+    WriteSources(jt, L"notes", t.notes, &TileNote::path);
+    WriteSources(jt, L"galleries", t.galleries, &TileGallery::path);
+    flag(L"gallerySubfolders", t.gallerySubfolders, plain.gallerySubfolders);
+    name(L"galleryOrder", kGalleryOrderKeys, t.galleryOrder,
+         plain.galleryOrder);
+    return jt;
+}
+
+
 // LAYOUT JSON WRITER
 // Writes `layout` as layout.json's text for LayoutFromJson to read back,
 // `cells` being the cells across a group its tiles are arranged for.
@@ -1466,142 +1605,8 @@ std::string LayoutToJson(Layout const& layout, int cells) {
         jg.SetNamedValue(L"column", wj::JsonValue::CreateNumberValue(g.column));
         wj::JsonArray jtiles;
         // Missing tiles go last, marked, so older versions still load them.
-        auto all = g.tiles;
-        all.insert(all.end(), g.missing.begin(), g.missing.end());
-        for (auto const& t : all) {
-            wj::JsonObject jt;
-            jt.SetNamedValue(L"id", wj::JsonValue::CreateStringValue(t.id));
-            jt.SetNamedValue(L"size", wj::JsonValue::CreateNumberValue(t.size));
-            jt.SetNamedValue(L"live", wj::JsonValue::CreateBooleanValue(t.live));
-            jt.SetNamedValue(L"row", wj::JsonValue::CreateNumberValue(t.row));
-            jt.SetNamedValue(L"col", wj::JsonValue::CreateNumberValue(t.col));
-            // Written only when set, so a default tile saves as it always has.
-            if (!t.label.empty()) {
-                jt.SetNamedValue(L"label", wj::JsonValue::CreateStringValue(t.label));
-            }
-            if (!t.image.empty()) {
-                jt.SetNamedValue(L"image", wj::JsonValue::CreateStringValue(t.image));
-            }
-            if (!t.siteName.empty()) {
-                jt.SetNamedValue(L"siteName",
-                                 wj::JsonValue::CreateStringValue(t.siteName));
-            }
-            if (!t.siteIcon.empty()) {
-                jt.SetNamedValue(L"siteIcon",
-                                 wj::JsonValue::CreateStringValue(t.siteIcon));
-            }
-            if (t.sources >= 0) {
-                jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(
-                    t.sources & (15 | kSourceRecent | kSourceStats)));
-                // Now playing is saved only when off, so the sources of layouts
-                // saved before it existed load with it on (LayoutFromJson).
-                if (!(t.sources & kSourceMedia) && !IsAppless(t.id)) {
-                    jt.SetNamedValue(L"nowPlaying",
-                                     wj::JsonValue::CreateBooleanValue(false));
-                }
-            }
-            if (t.showName != DefaultShowName(t)) {
-                jt.SetNamedValue(L"showName", wj::JsonValue::CreateBooleanValue(t.showName));
-            }
-            if (!t.steamArt) {
-                jt.SetNamedValue(L"steamArt", wj::JsonValue::CreateBooleanValue(false));
-            }
-            if (!t.steamLogo) {
-                jt.SetNamedValue(L"steamLogo", wj::JsonValue::CreateBooleanValue(false));
-            }
-            if (t.iconSize != kIconDefault) {
-                jt.SetNamedValue(L"iconSize", wj::JsonValue::CreateStringValue(
-                                                  kIconSizeKeys[t.iconSize]));
-            }
-            if (t.iconFace != kIconFaceAuto) {
-                jt.SetNamedValue(L"iconFace", wj::JsonValue::CreateStringValue(
-                                                  kIconFaceKeys[t.iconFace]));
-            }
-            if (t.recentCount != kRecentDefault) {
-                jt.SetNamedValue(L"recentFiles",
-                                 wj::JsonValue::CreateNumberValue(
-                                     t.recentCount));
-            }
-            if (!t.recentShade) {
-                jt.SetNamedValue(L"recentShade",
-                                 wj::JsonValue::CreateBooleanValue(false));
-            }
-            if (t.recentNames) {
-                jt.SetNamedValue(L"recentNames",
-                                 wj::JsonValue::CreateBooleanValue(true));
-            }
-            if (t.feedLook != FeedLook{}) {
-                wj::JsonObject jl;
-                WriteFeedLook(jl, t.feedLook);
-                jt.SetNamedValue(L"feedLook", jl);
-            }
-            if (t.missingSince) {
-                jt.SetNamedValue(L"missingSince", wj::JsonValue::CreateNumberValue(
-                                                      (double)t.missingSince));
-            }
-            if (!t.feeds.empty()) {
-                wj::JsonArray jfeeds;
-                for (auto const& f : t.feeds) {
-                    if (BlankSource(f.url)) continue;
-                    wj::JsonObject jf;
-                    jf.SetNamedValue(L"url", wj::JsonValue::CreateStringValue(f.url));
-                    jf.SetNamedValue(L"on", wj::JsonValue::CreateBooleanValue(f.on));
-                    WriteFeedLook(jf, f.look);
-                    jfeeds.Append(jf);
-                }
-                jt.SetNamedValue(L"feeds", jfeeds);
-            }
-            if (!t.notes.empty()) {
-                wj::JsonArray jnotes;
-                for (auto const& n : t.notes) {
-                    if (BlankSource(n.path)) continue;
-                    wj::JsonObject jn;
-                    jn.SetNamedValue(L"path",
-                                     wj::JsonValue::CreateStringValue(n.path));
-                    jn.SetNamedValue(L"on",
-                                     wj::JsonValue::CreateBooleanValue(n.on));
-                    if (n.subfolders) {
-                        jn.SetNamedValue(
-                            L"subfolders",
-                            wj::JsonValue::CreateBooleanValue(true));
-                    }
-                    jnotes.Append(jn);
-                }
-                jt.SetNamedValue(L"notes", jnotes);
-            }
-            if (!t.galleries.empty()) {
-                wj::JsonArray jgalleries;
-                for (auto const& x : t.galleries) {
-                    if (BlankSource(x.path)) continue;
-                    wj::JsonObject jx;
-                    jx.SetNamedValue(L"path",
-                                     wj::JsonValue::CreateStringValue(x.path));
-                    jx.SetNamedValue(L"on",
-                                     wj::JsonValue::CreateBooleanValue(x.on));
-                    if (x.subfolders) {
-                        jx.SetNamedValue(
-                            L"subfolders",
-                            wj::JsonValue::CreateBooleanValue(true));
-                    }
-                    if (x.order != kOrderName) {
-                        jx.SetNamedValue(L"order",
-                                         wj::JsonValue::CreateStringValue(
-                                             kGalleryOrderKeys[x.order]));
-                    }
-                    jgalleries.Append(jx);
-                }
-                jt.SetNamedValue(L"galleries", jgalleries);
-            }
-            if (t.gallerySubfolders) {
-                jt.SetNamedValue(L"gallerySubfolders",
-                                 wj::JsonValue::CreateBooleanValue(true));
-            }
-            if (t.galleryOrder != kOrderName) {
-                jt.SetNamedValue(L"galleryOrder",
-                                 wj::JsonValue::CreateStringValue(
-                                     kGalleryOrderKeys[t.galleryOrder]));
-            }
-            jtiles.Append(jt);
+        for (auto const* tiles : {&g.tiles, &g.missing}) {
+            for (auto const& t : *tiles) jtiles.Append(TileToJson(t));
         }
         jg.SetNamedValue(L"tiles", jtiles);
         jgroups.Append(jg);
@@ -1731,21 +1736,123 @@ bool ReconcileAllApps() {
 }
 
 
-// CHOICE INDEXER
-// Indexes a value's name among `spec`'s names, returning `fallback` for an
-// unknown or empty name.
-int ChoiceIndex(ChoiceSpec const& spec, std::wstring_view name, int fallback) {
-    for (int i = 0; i < (int)spec.names.size(); i++) {
-        if (spec.names[i] && name == spec.names[i]) return i;
+// KEY INDEXER
+// Indexes `name` in `keys`, a name table that may end in nullptrs, such as
+// kIconSizeKeys or a ChoiceSpec's names; `fallback` when it is not there.
+template <typename Keys>
+int IndexOf(Keys const& keys, std::wstring_view name, int fallback) {
+    for (int i = 0; i < (int)std::size(keys); i++) {
+        if (keys[i] && name == keys[i]) return i;
     }
     return fallback;
 }
 
 
-// The last row and column LayoutFromJson lets a saved tile sit at: far below
+// FEED SOURCE READER
+// Reads a feed added to a tile from its layout.json object into `f`; false,
+// its other keys unread, for one with no URL.
+bool SourceFromJson(wj::JsonObject const& j, TileFeed& f) {
+    f.url = j.GetNamedString(L"url", L"");
+    if (f.url.empty()) return false;
+    f.on = j.GetNamedBoolean(L"on", true);
+    f.look = ReadFeedLook(j);
+    return true;
+}
+
+
+// NOTE SOURCE READER
+// Reads a notes file or folder added to a tile from its layout.json object
+// into `n`; false, its other keys unread, for one with no path.
+bool SourceFromJson(wj::JsonObject const& j, TileNote& n) {
+    n.path = j.GetNamedString(L"path", L"");
+    if (n.path.empty()) return false;
+    n.on = j.GetNamedBoolean(L"on", true);
+    n.subfolders = j.GetNamedBoolean(L"subfolders", false);
+    return true;
+}
+
+
+// GALLERY SOURCE READER
+// Reads a picture folder or file added to a tile from its layout.json object
+// into `x`; false for one with no path, unlike a note's read whole even so.
+bool SourceFromJson(wj::JsonObject const& j, TileGallery& x) {
+    x.path = j.GetNamedString(L"path", L"");
+    x.on = j.GetNamedBoolean(L"on", true);
+    x.subfolders = j.GetNamedBoolean(L"subfolders", false);
+    x.order = IndexOf(kGalleryOrderKeys, j.GetNamedString(L"order", L""),
+                      x.order);
+    return !x.path.empty();
+}
+
+
+// SOURCE LIST READER
+// Reads a tile's feeds, notes or galleries from the array under `key` in
+// `jt`, keeping those SourceFromJson finds a path in.
+template <typename Source>
+std::vector<Source> ReadSources(wj::JsonObject const& jt, wchar_t const* key) {
+    std::vector<Source> sources;
+    for (auto const& v : jt.GetNamedArray(key, wj::JsonArray())) {
+        Source s;
+        if (SourceFromJson(v.GetObject(), s)) sources.push_back(std::move(s));
+    }
+    return sources;
+}
+
+
+// The last row and column TileFromJson lets a saved tile sit at: far below
 // any real group, and the last cell of the widest one, 8 across.
 constexpr int kMaxTileRow = 10000;
 constexpr int kMaxTileCol = 7;
+
+
+// TILE JSON READER
+// Reads a tile from its layout.json object as TileToJson wrote it, a missing
+// key giving a new tile's value and a cell clamped; winrt::hresult_error
+// thrown when a value has the wrong type.
+Tile TileFromJson(wj::JsonObject const& jt) {
+    Tile t;
+    t.id = jt.GetNamedString(L"id", L"");
+    t.size = std::clamp((int)jt.GetNamedNumber(L"size", t.size), 0, 3);
+    t.live = jt.GetNamedBoolean(L"live", t.live);
+    // Clamped as numbers, so a corrupt cell cannot overflow an int or spin
+    // ArrangeTiles down millions of rows.
+    t.row = (int)std::clamp(jt.GetNamedNumber(L"row", t.row), -1.0,
+                            (double)kMaxTileRow);
+    t.col = (int)std::clamp(jt.GetNamedNumber(L"col", t.col), -1.0,
+                            (double)kMaxTileCol);
+    t.label = jt.GetNamedString(L"label", L"");
+    t.image = jt.GetNamedString(L"image", L"");
+    t.siteName = jt.GetNamedString(L"siteName", L"");
+    t.siteIcon = jt.GetNamedString(L"siteIcon", L"");
+    int sources = (int)jt.GetNamedNumber(L"sources", t.sources);
+    bool nowPlaying = jt.GetNamedBoolean(L"nowPlaying", true);
+    if (sources >= 0) {
+        t.sources = (sources & kSavedSources) | (nowPlaying ? kSourceMedia : 0);
+    }
+    t.steamArt = jt.GetNamedBoolean(L"steamArt", t.steamArt);
+    t.steamLogo = jt.GetNamedBoolean(L"steamLogo", t.steamLogo);
+    t.showName = jt.GetNamedBoolean(L"showName", DefaultShowName(t));
+    t.iconSize = IndexOf(kIconSizeKeys, jt.GetNamedString(L"iconSize", L""),
+                         t.iconSize);
+    t.iconFace = IndexOf(kIconFaceKeys, jt.GetNamedString(L"iconFace", L""),
+                         t.iconFace);
+    t.recentCount = std::clamp(
+        (int)jt.GetNamedNumber(L"recentFiles", t.recentCount), 1, kRecentMax);
+    t.recentShade = jt.GetNamedBoolean(L"recentShade", t.recentShade);
+    t.recentNames = jt.GetNamedBoolean(L"recentNames", t.recentNames);
+    t.feedLook = ReadFeedLook(jt.GetNamedObject(L"feedLook", wj::JsonObject()));
+    t.feeds = ReadSources<TileFeed>(jt, L"feeds");
+    t.notes = ReadSources<TileNote>(jt, L"notes");
+    t.galleries = ReadSources<TileGallery>(jt, L"galleries");
+    t.gallerySubfolders =
+        jt.GetNamedBoolean(L"gallerySubfolders", t.gallerySubfolders);
+    t.galleryOrder = IndexOf(
+        kGalleryOrderKeys, jt.GetNamedString(L"galleryOrder", L""),
+        t.galleryOrder);
+    t.missingSince =
+        (int64_t)jt.GetNamedNumber(L"missingSince", (double)t.missingSince);
+    return t;
+}
 
 
 // LAYOUT JSON READER
@@ -1773,9 +1880,10 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
     // ReconcileAppearance gives them the settings, defaults unless changed.
     for (auto const& spec : kChoices) {
         Choice& c = layout.*spec.field;
-        c.value = ChoiceIndex(spec, root.GetNamedString(spec.key, L""), 0);
-        c.seen = ChoiceIndex(
-            spec, root.GetNamedString(std::wstring(spec.key) + L"Setting", L""), -1);
+        c.value = IndexOf(spec.names, root.GetNamedString(spec.key, L""), 0);
+        c.seen = IndexOf(
+            spec.names,
+            root.GetNamedString(std::wstring(spec.key) + L"Setting", L""), -1);
     }
     layout.picture = root.GetNamedString(L"backgroundPicture", L"");
     if (root.HasKey(L"backgroundPictureSetting")) {
@@ -1790,86 +1898,8 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
         g.name = jg.GetNamedString(L"name", L"");
         g.column = (int)jg.GetNamedNumber(L"column", 0);
         for (auto const& tv : jg.GetNamedArray(L"tiles", wj::JsonArray())) {
-            auto jt = tv.GetObject();
-            Tile t{std::wstring(jt.GetNamedString(L"id", L"")),
-                   std::clamp((int)jt.GetNamedNumber(L"size", 1), 0, 3),
-                   jt.GetNamedBoolean(L"live", true),
-                   // Clamped as numbers, so a corrupt cell cannot overflow
-                   // an int or spin ArrangeTiles down millions of rows.
-                   (int)std::clamp(jt.GetNamedNumber(L"row", -1), -1.0,
-                                   (double)kMaxTileRow),
-                   (int)std::clamp(jt.GetNamedNumber(L"col", -1), -1.0,
-                                   (double)kMaxTileCol)};
-            t.label = jt.GetNamedString(L"label", L"");
-            t.image = jt.GetNamedString(L"image", L"");
-            t.siteName = jt.GetNamedString(L"siteName", L"");
-            t.siteIcon = jt.GetNamedString(L"siteIcon", L"");
-            int sources = (int)jt.GetNamedNumber(L"sources", -1);
-            bool nowPlaying = jt.GetNamedBoolean(L"nowPlaying", true);
-            t.sources = sources < 0 ? -1
-                                    : (sources & (15 | kSourceRecent |
-                                                  kSourceStats)) |
-                                          (nowPlaying ? kSourceMedia : 0);
-            t.steamArt = jt.GetNamedBoolean(L"steamArt", true);
-            t.steamLogo = jt.GetNamedBoolean(L"steamLogo", true);
-            t.showName = jt.GetNamedBoolean(L"showName", DefaultShowName(t));
-            std::wstring iconSize(jt.GetNamedString(L"iconSize", L""));
-            for (int i = 0; i < (int)std::size(kIconSizeKeys); i++) {
-                if (iconSize == kIconSizeKeys[i]) t.iconSize = i;
-            }
-            std::wstring iconFace(jt.GetNamedString(L"iconFace", L""));
-            for (int i = 0; i < (int)std::size(kIconFaceKeys); i++) {
-                if (iconFace == kIconFaceKeys[i]) t.iconFace = i;
-            }
-            t.recentCount = std::clamp(
-                (int)jt.GetNamedNumber(L"recentFiles", kRecentDefault), 1,
-                kRecentMax);
-            t.recentShade = jt.GetNamedBoolean(L"recentShade", true);
-            t.recentNames = jt.GetNamedBoolean(L"recentNames", false);
-            t.feedLook = ReadFeedLook(
-                jt.GetNamedObject(L"feedLook", wj::JsonObject()));
-            for (auto const& fv : jt.GetNamedArray(L"feeds", wj::JsonArray())) {
-                auto jf = fv.GetObject();
-                std::wstring url(jf.GetNamedString(L"url", L""));
-                if (!url.empty()) {
-                    t.feeds.push_back({url, jf.GetNamedBoolean(L"on", true),
-                                       ReadFeedLook(jf)});
-                }
-            }
-            for (auto const& nv : jt.GetNamedArray(L"notes", wj::JsonArray())) {
-                auto jn = nv.GetObject();
-                std::wstring path(jn.GetNamedString(L"path", L""));
-                if (!path.empty()) {
-                    t.notes.push_back(
-                        {path, jn.GetNamedBoolean(L"on", true),
-                         jn.GetNamedBoolean(L"subfolders", false)});
-                }
-            }
-            for (auto const& xv :
-                 jt.GetNamedArray(L"galleries", wj::JsonArray())) {
-                auto jx = xv.GetObject();
-                TileGallery x;
-                x.path = jx.GetNamedString(L"path", L"");
-                x.on = jx.GetNamedBoolean(L"on", true);
-                x.subfolders = jx.GetNamedBoolean(L"subfolders", false);
-                std::wstring key(jx.GetNamedString(L"order", L""));
-                for (int i = 0; i < (int)std::size(kGalleryOrderKeys); i++) {
-                    if (key == kGalleryOrderKeys[i]) x.order = i;
-                }
-                if (!x.path.empty()) t.galleries.push_back(std::move(x));
-            }
-            t.gallerySubfolders =
-                jt.GetNamedBoolean(L"gallerySubfolders", false);
-            std::wstring order(jt.GetNamedString(L"galleryOrder", L""));
-            for (int i = 0; i < (int)std::size(kGalleryOrderKeys); i++) {
-                if (order == kGalleryOrderKeys[i]) t.galleryOrder = i;
-            }
-            t.missingSince = (int64_t)jt.GetNamedNumber(L"missingSince", 0);
-            if (t.missingSince > 0) {
-                g.missing.push_back(std::move(t));
-                continue;
-            }
-            g.tiles.push_back(std::move(t));
+            Tile t = TileFromJson(tv.GetObject());
+            (t.missingSince > 0 ? g.missing : g.tiles).push_back(std::move(t));
         }
         layout.groups.push_back(std::move(g));
     }
@@ -2044,12 +2074,81 @@ bool EnsureLayout() {
 }
 
 
+// How ForEachEntry lists a folder; the default is FindFirstFileW's.
+struct WalkOptions {
+    bool fast = false;         // no 8.3 names, fetched in larger batches
+    bool untilUnload = false;  // stops before the next entry once unloading
+};
+
+
+// DIRECTORY ENTRY WALKER
+// Walks the entries matching `pattern`, such as dir + L"\\*", calling `fn`
+// with each until it returns false; false when the folder cannot be listed.
+// Every entry is seen, "." and ".." and links included: callers filter.
+template <typename Fn>
+bool ForEachEntry(std::wstring const& pattern, WalkOptions opts, Fn&& fn) {
+    WIN32_FIND_DATAW fd;
+    HANDLE find = opts.fast ? FindFirstFileExW(pattern.c_str(), FindExInfoBasic,
+                                               &fd, FindExSearchNameMatch,
+                                               nullptr, FIND_FIRST_EX_LARGE_FETCH)
+                            : FindFirstFileW(pattern.c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    while (fn(std::as_const(fd)) && !(opts.untilUnload && g_unloading) &&
+           FindNextFileW(find, &fd)) {
+    }
+    FindClose(find);
+    return true;
+}
+
+
 
 // =============================================================================
 // APPS AND ACTIONS
 // =============================================================================
 // Enumerates shell:AppsFolder, launches apps and system actions, and runs
 // the actions the shell offers on an app.
+
+
+// ITEM NAME READER
+// Reads a shell item's name of kind `sigdn`, "" when it has none.
+std::wstring ItemName(IShellItem* item, SIGDN sigdn) {
+    std::wstring s;
+    PWSTR str = nullptr;
+    if (SUCCEEDED(item->GetDisplayName(sigdn, &str)) && str) {
+        s = str;
+    }
+    CoTaskMemFree(str);
+    return s;
+}
+
+
+// ITEM STRING READER
+// Reads a string property of a shell item, "" when it or the item is missing.
+std::wstring ItemString(IShellItem2* item, PROPERTYKEY const& key) {
+    std::wstring s;
+    PWSTR str = nullptr;
+    if (item && SUCCEEDED(item->GetString(key, &str)) && str) {
+        s = str;
+    }
+    CoTaskMemFree(str);
+    return s;
+}
+
+
+// KNOWN FOLDER PATH READER
+// Reads known folder `folder`'s path, "" when it has none.
+std::wstring KnownFolderPath(GUID const& folder) {
+    std::wstring s;
+    PWSTR str = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(folder, 0, nullptr, &str)) && str) {
+        s = str;
+    }
+    // Freed on failure too, as SHGetKnownFolderPath asks.
+    CoTaskMemFree(str);
+    return s;
+}
 
 
 // IMAGE READER
@@ -2125,15 +2224,8 @@ std::vector<AppEntry> EnumerateApps(
             break;
         }
         AppEntry app;
-        PWSTR str = nullptr;
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) {
-            app.name = str;
-            CoTaskMemFree(str);
-        }
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_PARENTRELATIVEPARSING, &str))) {
-            app.id = str;
-            CoTaskMemFree(str);
-        }
+        app.name = ItemName(item.get(), SIGDN_NORMALDISPLAY);
+        app.id = ItemName(item.get(), SIGDN_PARENTRELATIVEPARSING);
         auto bang = app.id.find(L'!');
         bool fresh = !known || !known->contains(app.id) ||
                      (bang != std::wstring::npos &&
@@ -2375,18 +2467,13 @@ bool LooksLikeApp(std::wstring const& id) {
 // Reads a packaged app's package full name, or returns "" when it has none
 // or cannot be uninstalled.
 std::wstring ReadPackageFullName(IShellItem2* item) {
-    std::wstring name;
-    PWSTR str = nullptr;
+    std::wstring name = ItemString(item, kPkeyPackageFullName);
     BOOL removable = TRUE;
-    if (item && SUCCEEDED(item->GetString(kPkeyPackageFullName, &str))) {
+    if (!name.empty()) {
         // System apps such as Settings say no; a missing value is not a no.
         item->GetBool(kPkeyIsUninstallable, &removable);
-        if (removable) {
-            name = str;
-        }
-        CoTaskMemFree(str);
     }
-    return name;
+    return removable ? name : std::wstring();
 }
 
 
@@ -2911,8 +2998,7 @@ std::wstring Lower(std::wstring s) {
 AssetContext ReadAssetContext() {
     AssetContext ctx;
     HWND wnd = FindStartWindow();
-    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
-    ctx.scale = MulDiv(dpi ? dpi : GetDpiForSystem(), 100, 96);
+    ctx.scale = MulDiv(WindowDpi(wnd), 100, 96);
     DWORD light = 1, size = sizeof(light);
     SHRegGetValueW(HKEY_CURRENT_USER,
                    L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",
@@ -3024,14 +3110,7 @@ void ScanQualified(std::wstring const& dir, std::wstring const& name,
                    std::wstring const& ext, std::wstring const& folderQuals,
                    AssetContext const& ctx, bool subfolders, std::wstring& best,
                    int& bestScore) {
-    WIN32_FIND_DATAW fd;
-    HANDLE find = FindFirstFileExW((dir + L"\\*").c_str(), FindExInfoBasic, &fd,
-                                   FindExSearchNameMatch, nullptr,
-                                   FIND_FIRST_EX_LARGE_FETCH);
-    if (find == INVALID_HANDLE_VALUE) {
-        return;
-    }
-    do {
+    ForEachEntry(dir + L"\\*", {.fast = true}, [&](WIN32_FIND_DATAW const& fd) {
         std::wstring entry = Lower(fd.cFileName);
         if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
             if (subfolders && entry != L"." && entry != L".." &&
@@ -3039,7 +3118,7 @@ void ScanQualified(std::wstring const& dir, std::wstring const& name,
                 ScanQualified(dir + L"\\" + fd.cFileName, name, ext, entry, ctx,
                               false, best, bestScore);
             }
-            continue;
+            return true;
         }
         std::wstring quals;
         if (entry == name + ext) {
@@ -3050,15 +3129,15 @@ void ScanQualified(std::wstring const& dir, std::wstring const& name,
                                  entry.size() - name.size() - 1 - ext.size());
             if (!folderQuals.empty()) quals = folderQuals + L"_" + quals;
         } else {
-            continue;
+            return true;
         }
         int score = QualifierScore(quals, ctx);
         if (score > bestScore) {
             bestScore = score;
             best = dir + L"\\" + fd.cFileName;
         }
-    } while (FindNextFileW(find, &fd));
-    FindClose(find);
+        return true;
+    });
 }
 
 
@@ -3599,21 +3678,18 @@ std::map<std::wstring, std::wstring> ListSteamCache(std::wstring const& steam,
     // characters, and queues its subfolders when `deeper`.
     auto scan = [&](std::wstring const& dir, std::wstring const& spec, size_t skip,
                     bool deeper) {
-        WIN32_FIND_DATAW fd;
-        HANDLE find = FindFirstFileW((dir + L"\\" + spec).c_str(), &fd);
-        if (find == INVALID_HANDLE_VALUE) return;
-        do {
+        ForEachEntry(dir + L"\\" + spec, {}, [&](WIN32_FIND_DATAW const& fd) {
             std::wstring name = fd.cFileName;
             std::wstring path = dir + L"\\" + name;
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                 if (deeper && name != L"." && name != L"..") subdirs.push_back(path);
-                continue;
+                return true;
             }
             auto& slot = newest[Lower(name.substr(skip))];
             uint64_t written = Ticks(fd.ftLastWriteTime);
             if (written >= slot.first) slot = {written, path};
-        } while (FindNextFileW(find, &fd));
-        FindClose(find);
+            return true;
+        });
     };
     scan(cache + L"\\" + app, L"*", 0, true);
     for (auto const& dir : std::vector(std::move(subdirs))) {
@@ -3674,12 +3750,8 @@ void AddSteamGames(std::vector<AppEntry>& apps,
     std::set<uint32_t> seen;
     size_t tools = 0, shortcuts = 0;
     for (auto const& lib : libs) {
-        WIN32_FIND_DATAW fd;
-        HANDLE find = FindFirstFileW((lib + L"\\appmanifest_*.acf").c_str(), &fd);
-        if (find == INVALID_HANDLE_VALUE) {
-            continue;
-        }
-        do {
+        WalkOptions opts{.untilUnload = true};
+        ForEachEntry(lib + L"\\appmanifest_*.acf", opts, [&](WIN32_FIND_DATAW const& fd) {
             VdfNode root = ReadVdfFile(lib + L"\\" + fd.cFileName, {"appstate"});
             VdfNode const* state = VdfChild(&root, "appstate");
             auto appid = (uint32_t)strtoul(VdfValue(state, "appid").c_str(), nullptr, 10);
@@ -3688,17 +3760,17 @@ void AddSteamGames(std::vector<AppEntry>& apps,
             // Uninstalled (1) or uninstalling (2048) can leave a manifest.
             if (!appid || name.empty() || flags == 1 || (flags & 2048) ||
                 !seen.insert(appid).second) {
-                continue;
+                return true;
             }
             if (IsSteamTool(appid, name)) {
                 tools++;
-                continue;
+                return true;
             }
             std::wstring id = SteamTileId(appid);
             if (auto it = listed.find(id); it != listed.end()) {
                 apps[it->second].steam = true;
                 shortcuts++;
-                continue;
+                return true;
             }
             AppEntry app;
             app.name = name;
@@ -3708,8 +3780,8 @@ void AddSteamGames(std::vector<AppEntry>& apps,
                 ReadSteamIcon(steam, appid, dc, app);
             }
             apps.push_back(std::move(app));
-        } while (!g_unloading && FindNextFileW(find, &fd));
-        FindClose(find);
+            return true;
+        });
     }
     // Logged on a change only, as every opening of Start enumerates again.
     static std::wstring lastLine;
@@ -3920,34 +3992,27 @@ void PruneSteamArt(std::set<std::wstring> const& keep) {
         return;
     }
     std::wstring dir = SteamArtFolder(0, false);
-    WIN32_FIND_DATAW fd;
     // With no folder, "\\*" would be the folders at the drive's root.
-    HANDLE find = dir.empty() ? INVALID_HANDLE_VALUE
-                              : FindFirstFileW((dir + L"\\*").c_str(), &fd);
-    if (find == INVALID_HANDLE_VALUE) {
+    if (dir.empty()) {
         return;
     }
-    do {
+    ForEachEntry(dir + L"\\*", {}, [&](WIN32_FIND_DATAW const& fd) {
         std::wstring name = fd.cFileName;
         if (!IsSteamArtEntry(fd) || keep.contains(name)) {
-            continue;
+            return true;
         }
         std::wstring game = dir + L"\\" + name;
-        WIN32_FIND_DATAW art;
-        HANDLE files = FindFirstFileW((game + L"\\*").c_str(), &art);
-        if (files != INVALID_HANDLE_VALUE) {
-            do {
-                if (!(art.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
-                    DeleteFileW((game + L"\\" + art.cFileName).c_str());
-                }
-            } while (FindNextFileW(files, &art));
-            FindClose(files);
-        }
+        ForEachEntry(game + L"\\*", {}, [&](WIN32_FIND_DATAW const& art) {
+            if (!(art.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) {
+                DeleteFileW((game + L"\\" + art.cFileName).c_str());
+            }
+            return true;
+        });
         if (RemoveDirectoryW(game.c_str())) {
             Log(L"[steam] %s: art cache removed, no longer pinned", name.c_str());
         }
-    } while (FindNextFileW(find, &fd));
-    FindClose(find);
+        return true;
+    });
 }
 
 
@@ -4087,17 +4152,17 @@ AppWatch WatchApps() {
         w.catalog = nullptr;
     }
     for (GUID const& folder : {FOLDERID_Programs, FOLDERID_CommonPrograms}) {
-        PWSTR path = nullptr;
-        if (SUCCEEDED(SHGetKnownFolderPath(folder, 0, nullptr, &path))) {
+        std::wstring path = KnownFolderPath(folder);
+        if (!path.empty()) {
             HANDLE h = FindFirstChangeNotificationW(
-                path, TRUE, FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
+                path.c_str(), TRUE,
+                FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME);
             if (h != INVALID_HANDLE_VALUE) {
                 w.folders.push_back(h);
             } else {
-                Log(L"[apps] cannot watch %s: %u", path, GetLastError());
+                Log(L"[apps] cannot watch %s: %u", path.c_str(), GetLastError());
             }
         }
-        CoTaskMemFree(path);
     }
     // Steam's libraries, where a game's manifest comes and goes with it.
     size_t steamLibs = 0;
@@ -4725,18 +4790,10 @@ std::wstring LoadIndirect(std::wstring const& s, std::wstring const& package) {
 // an explicit one, and the known-folder path Windows derives one from if not;
 // fills `package` with a packaged app's package full name.
 std::wstring JumpAppId(std::wstring const& id, std::wstring& package) {
-    std::wstring appId = id;
-    PWSTR str = nullptr;
     auto item = ParseAppItem(id);
-    if (item && SUCCEEDED(item->GetString(kPkeyAppUserModelId, &str))) {
-        if (*str) appId = str;
-        CoTaskMemFree(str);
-    }
-    if (item && SUCCEEDED(item->GetString(kPkeyPackageFullName, &str))) {
-        package = str;
-        CoTaskMemFree(str);
-    }
-    return appId;
+    std::wstring appId = ItemString(item.get(), kPkeyAppUserModelId);
+    package = ItemString(item.get(), kPkeyPackageFullName);
+    return appId.empty() ? id : appId;
 }
 
 
@@ -4751,10 +4808,7 @@ bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
         if (FAILED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) return false;
         entry.name = str;
         CoTaskMemFree(str);
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
-            key = Lower(str);
-            CoTaskMemFree(str);
-        }
+        key = Lower(ItemName(item.get(), SIGDN_DESKTOPABSOLUTEPARSING));
         entry.file = true;
         return true;
     }
@@ -5011,13 +5065,13 @@ std::vector<std::shared_ptr<JumpThumb const>> ReadThumbs(
     HDC dc = GetDC(nullptr);
     for (UINT i = 0; i < n && thumbs.size() < kThumbMax && !g_unloading; i++) {
         winrt::com_ptr<IShellItem> item;
-        PWSTR str = nullptr;
-        if (FAILED(list->GetAt(i, IID_PPV_ARGS(item.put()))) ||
-            FAILED(item->GetDisplayName(SIGDN_FILESYSPATH, &str))) {
+        if (FAILED(list->GetAt(i, IID_PPV_ARGS(item.put())))) {
             continue;
         }
-        std::wstring path = str;
-        CoTaskMemFree(str);
+        std::wstring path = ItemName(item.get(), SIGDN_FILESYSPATH);
+        if (path.empty()) {
+            continue;
+        }
         if (!cache.contains(path)) {
             auto t = std::make_shared<JumpThumb>();
             // The list's own items are bare paths that often make no
@@ -5025,10 +5079,7 @@ std::vector<std::shared_ptr<JumpThumb const>> ReadThumbs(
             winrt::com_ptr<IShellItem> file;
             if (SUCCEEDED(SHCreateItemFromParsingName(path.c_str(), nullptr,
                                                       IID_PPV_ARGS(file.put())))) {
-                if (SUCCEEDED(file->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) {
-                    t->name = str;
-                    CoTaskMemFree(str);
-                }
+                t->name = ItemName(file.get(), SIGDN_NORMALDISPLAY);
                 if (!ReadImage(file.get(), 256, SIIGBF_THUMBNAILONLY, dc, t->image) &&
                     IsXamlImage(path)) {
                     t->uri = FileUri(path);
@@ -5069,16 +5120,9 @@ bool OpenJumpFile(std::wstring const& id, std::wstring const& appId,
     } else {
         // The handler whose program is the app's own exe, if it registered one.
         PWSTR str = nullptr;
-        std::wstring exe, ext;
-        if (auto app = ParseAppItem(id);
-            app && SUCCEEDED(app->GetString(kPkeyLinkTarget, &str))) {
-            exe = str;
-            CoTaskMemFree(str);
-        }
-        if (SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &str))) {
-            ext = PathFindExtensionW(str);
-            CoTaskMemFree(str);
-        }
+        std::wstring exe = ItemString(ParseAppItem(id).get(), kPkeyLinkTarget);
+        std::wstring ext =
+            PathFindExtensionW(ItemName(item, SIGDN_FILESYSPATH).c_str());
         winrt::com_ptr<IEnumAssocHandlers> handlers;
         if (!exe.empty() && !ext.empty() &&
             SUCCEEDED(SHAssocEnumHandlers(ext.c_str(), ASSOC_FILTER_NONE, handlers.put()))) {
@@ -5307,47 +5351,39 @@ uint64_t Ticks(FILETIME const& ft) {
 void ReadShortcutTimes(std::map<std::wstring, uint64_t>& byId,
                        std::map<std::wstring, uint64_t>& byTarget) {
     for (GUID const& folder : {FOLDERID_Programs, FOLDERID_CommonPrograms}) {
-        PWSTR root = nullptr;
-        if (FAILED(SHGetKnownFolderPath(folder, 0, nullptr, &root))) {
-            CoTaskMemFree(root);
+        std::wstring root = KnownFolderPath(folder);
+        if (root.empty()) {
             continue;
         }
         std::vector<std::wstring> dirs{root};
-        CoTaskMemFree(root);
         while (!dirs.empty() && !g_unloading) {
             std::wstring dir = std::move(dirs.back());
             dirs.pop_back();
-            WIN32_FIND_DATAW fd;
-            HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
-            if (find == INVALID_HANDLE_VALUE) {
-                continue;
-            }
-            do {
+            ForEachEntry(dir + L"\\*", {}, [&](WIN32_FIND_DATAW const& fd) {
                 std::wstring name = fd.cFileName;
                 std::wstring file = dir + L"\\" + name;
                 if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
                     if (name != L"." && name != L"..") dirs.push_back(file);
-                    continue;
+                    return true;
                 }
                 winrt::com_ptr<IShellItem2> item;
                 if (!PathMatchSpecW(name.c_str(), L"*.lnk") ||
                     FAILED(SHCreateItemFromParsingName(file.c_str(), nullptr,
                                                        IID_PPV_ARGS(item.put())))) {
-                    continue;
+                    return true;
                 }
                 uint64_t created = Ticks(fd.ftCreationTime);
                 for (auto [key, map] : {std::pair{&kPkeyAppUserModelId, &byId},
                                         std::pair{&kPkeyLinkTarget, &byTarget}}) {
-                    PWSTR value = nullptr;
-                    if (SUCCEEDED(item->GetString(*key, &value)) && value && *value) {
+                    std::wstring value = ItemString(item.get(), *key);
+                    if (!value.empty()) {
                         auto [it, added] = map->emplace(Lower(value), created);
                         // Of several shortcuts sharing a key, the earliest wins.
                         if (!added) it->second = std::min(it->second, created);
                     }
-                    CoTaskMemFree(value);
                 }
-            } while (FindNextFileW(find, &fd));
-            FindClose(find);
+                return true;
+            });
         }
     }
 }
@@ -5383,12 +5419,9 @@ std::map<std::wstring, uint64_t> ReadInstallTimes(
         } else if (auto it = byId.find(Lower(id)); it != byId.end()) {
             created = it->second;
         } else if (auto item = ParseAppItem(id)) {
-            PWSTR target = nullptr;
-            if (SUCCEEDED(item->GetString(kPkeyLinkTarget, &target)) && target) {
-                auto hit = byTarget.find(Lower(target));
-                if (hit != byTarget.end()) created = hit->second;
-            }
-            CoTaskMemFree(target);
+            // byTarget holds no "", so a missing target finds nothing.
+            auto hit = byTarget.find(Lower(ItemString(item.get(), kPkeyLinkTarget)));
+            if (hit != byTarget.end()) created = hit->second;
         }
         if (created) {
             times[id] = created;
@@ -7899,11 +7932,8 @@ std::wstring TileExe(std::wstring const& id, MediaWatch& w) {
                 hr = SHCreateItemFromParsingName(
                     (L"shell:AppsFolder\\" + id).c_str(), nullptr,
                     IID_PPV_ARGS(item.put()));
-                PWSTR str = nullptr;
-                if (SUCCEEDED(hr) &&
-                    SUCCEEDED(item->GetString(kPkeyLinkTarget, &str))) {
-                    path = str;
-                    CoTaskMemFree(str);
+                if (SUCCEEDED(hr)) {
+                    path = ItemString(item.get(), kPkeyLinkTarget);
                 }
             });
         }
@@ -8059,20 +8089,17 @@ void PruneArt(std::set<std::wstring> const& keep) {
         return;
     }
     std::wstring dir = ArtFolder();
-    WIN32_FIND_DATAW fd;
     // With no folder, "\\*" would be the files at the drive's root.
-    HANDLE find = dir.empty() ? INVALID_HANDLE_VALUE
-                              : FindFirstFileW((dir + L"\\*").c_str(), &fd);
-    if (find == INVALID_HANDLE_VALUE) {
+    if (dir.empty()) {
         return;
     }
-    do {
+    ForEachEntry(dir + L"\\*", {}, [&](WIN32_FIND_DATAW const& fd) {
         std::wstring path = dir + L"\\" + fd.cFileName;
         if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !keep.contains(path)) {
             DeleteFileW(path.c_str());
         }
-    } while (FindNextFileW(find, &fd));
-    FindClose(find);
+        return true;
+    });
 }
 
 
@@ -8463,19 +8490,13 @@ bool ListFolder(std::wstring const& folder, wchar_t const* const (&exts)[N],
                 int depth = 0) {
     std::wstring base = folder;
     if (!base.empty() && base.back() != L'\\') base += L'\\';
-    WIN32_FIND_DATAW fd;
-    HANDLE h = FindFirstFileExW((base + L"*").c_str(), FindExInfoBasic, &fd,
-                                FindExSearchNameMatch, nullptr,
-                                FIND_FIRST_EX_LARGE_FETCH);
-    if (h == INVALID_HANDLE_VALUE) {
-        return false;
-    }
     constexpr DWORD kSkip = FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
     std::vector<std::wstring> subfolders;
-    do {
+    WalkOptions opts{.fast = true, .untilUnload = true};
+    bool listed = ForEachEntry(base + L"*", opts, [&](WIN32_FIND_DATAW const& fd) {
         DWORD attrs = fd.dwFileAttributes;
         if (attrs & kSkip) {
-            continue;
+            return true;
         }
         if (attrs & FILE_ATTRIBUTE_DIRECTORY) {
             // Dot folders, such as a vault's .obsidian, and links and
@@ -8487,20 +8508,23 @@ bool ListFolder(std::wstring const& folder, wchar_t const* const (&exts)[N],
                 !link) {
                 subfolders.push_back(base + fd.cFileName);
             }
-            continue;
+            return true;
         }
         if (!HasExtension(fd.cFileName, exts)) {
-            continue;
+            return true;
         }
         if (files.size() >= kListMax) {
-            break;
+            return false;
         }
         files.push_back({base + fd.cFileName, fd.cFileName,
                          Ticks(fd.ftLastWriteTime),
                          ((uint64_t)fd.nFileSizeHigh << 32) | fd.nFileSizeLow,
                          attrs, Ticks(fd.ftCreationTime)});
-    } while (!g_unloading && FindNextFileW(h, &fd));
-    FindClose(h);
+        return true;
+    });
+    if (!listed) {
+        return false;
+    }
     for (auto const& sub : subfolders) {
         if (g_unloading || files.size() >= kListMax) break;
         ListFolder(sub, exts, files, true, depth + 1);
@@ -11387,6 +11411,54 @@ xc::MenuFlyoutItem MenuItem(wchar_t const* text, std::function<void()> onClick,
 }
 
 
+// MENU ATTACHER
+// Attaches a context menu to `el` that fill(menu, true) refills on every
+// opening, first given fill(menu, false)'s quick items at once, or with
+// `lazy` only when a press or request could show it.
+//
+// A lazy menu is never empty when shown: the mouse and keyboard reach it
+// through ContextRequested, and touch and pen through EnableDrag's ShowAt
+// after a press.
+void AttachMenu(UIElement const& el,
+                std::function<void(xc::MenuFlyout const&, bool)> fill,
+                bool lazy) {
+    xc::MenuFlyout menu;
+    menu.Opening([fill](wf::IInspectable const& sender, auto&&) {
+        fill(sender.as<xc::MenuFlyout>(), true);
+    });
+    el.ContextFlyout(menu);
+    if (!lazy) {
+        fill(menu, false);
+        return;
+    }
+    // Weak, as the element already holds its menu.
+    auto prefill = [fill, weak = winrt::make_weak(menu)] {
+        auto menu = weak.get();
+        if (menu && menu.Items().Size() == 0) {
+            fill(menu, false);
+        }
+    };
+    // Handled ones too, as a handler before this one may mark them.
+    el.AddHandler(UIElement::ContextRequestedEvent(),
+                  winrt::box_value(wf::TypedEventHandler<
+                                   UIElement, xi::ContextRequestedEventArgs>(
+                      [prefill](auto&&, auto&&) { prefill(); })),
+                  true);
+    el.AddHandler(UIElement::PointerPressedEvent(),
+                  winrt::box_value(xi::PointerEventHandler(
+                      [prefill](wf::IInspectable const&,
+                                xi::PointerRoutedEventArgs const& e) {
+                          // A mouse shows it only through ContextRequested.
+                          if (e.Pointer().PointerDeviceType() !=
+                              winrt::Windows::Devices::Input::
+                                  PointerDeviceType::Mouse) {
+                              prefill();
+                          }
+                      })),
+                  true);
+}
+
+
 // Side of the account picture on the account button, as in Windows 10.
 constexpr double kAccountPicture = 24;
 
@@ -11609,7 +11681,7 @@ UIElement BuildRail() {
         std::wstring target = place.target;
         add(RailButton(place.glyph, place.name, [target] { Launch(target); }));
     }
-    auto powerButton = RailButton(L"", L"Power", [] {});
+    auto powerButton = RailButton(L"\uE7E8", L"Power", [] {});
     powerButton.Click([power](wf::IInspectable const& sender, auto&&) {
         ShowPowerMenu(sender.as<xc::Button>(), power);
     });
@@ -12155,12 +12227,7 @@ UIElement BuildAppRow(AppEntry const& app) {
             AddAppItems(menu, xc::MenuFlyoutSubItem(), id);
         }
     };
-    xc::MenuFlyout menu;
-    fillMenu(menu, false);
-    menu.Opening([fillMenu](wf::IInspectable const& sender, auto&&) {
-        fillMenu(sender.as<xc::MenuFlyout>(), true);
-    });
-    row.ContextFlyout(menu);
+    AttachMenu(row, fillMenu, true);
 
     EnableDrag(row);
     row.DragStarting([id](UIElement const&, DragStartingEventArgs const& e) {
@@ -12176,34 +12243,16 @@ UIElement BuildAppRow(AppEntry const& app) {
 }
 
 
-// LETTER HEADER BUILDER
-// Builds a section letter that opens the jump grid when tapped.
-FrameworkElement BuildLetterHeader(wchar_t letter) {
+// LIST HEADER BUILDER
+// Builds an All apps header that opens the jump grid when tapped: a section
+// letter at `fontSize` 16, or the Recently added or Most used title at 12.
+FrameworkElement BuildListHeader(std::wstring const& text, double fontSize) {
     xc::Grid header;
     header.Height(40);
     header.Padding(ThicknessHelper::FromLengths(12, 0, 0, 0));
     xc::TextBlock t;
-    t.Text(std::wstring(1, letter));
-    t.FontSize(16);
-    t.VerticalAlignment(VerticalAlignment::Center);
-    header.Children().Append(t);
-    header.Background(Brush(0, 0, 0, 0));
-    header.Tapped([](auto&&, auto&&) { ShowJumpOverlay(true); });
-    return header;
-}
-
-
-// SECTION HEADER BUILDER
-// Builds the title above the Recently added or Most used section, placed as
-// a letter header but smaller than the rows below it, that opens the jump
-// grid when tapped.
-FrameworkElement BuildSectionHeader(wchar_t const* title) {
-    xc::Grid header;
-    header.Height(40);
-    header.Padding(ThicknessHelper::FromLengths(12, 0, 0, 0));
-    xc::TextBlock t;
-    t.Text(title);
-    t.FontSize(12);
+    t.Text(text);
+    t.FontSize(fontSize);
     t.VerticalAlignment(VerticalAlignment::Center);
     header.Children().Append(t);
     header.Background(Brush(0, 0, 0, 0));
@@ -12267,7 +12316,7 @@ void RenderAppList() {
     ForgetReveal(g_listReveal);
     int frame = AddRevealFrame(g_listReveal, g_appList);
     // Each row's top in the list, summed from the fixed heights BuildAppRow and
-    // BuildLetterHeader give, as the StackPanel adds no spacing.
+    // BuildListHeader give, as the StackPanel adds no spacing.
     float top = 0;
     int across = AppListColumns();
     g_appColumnsRendered = across;
@@ -12331,7 +12380,7 @@ void RenderAppList() {
                 continue;
             }
             if (!headed) {
-                auto header = BuildSectionHeader(title);
+                auto header = BuildListHeader(title, 12);
                 g_letterHeaders.emplace(key, header);
                 append(header);
                 headed = true;
@@ -12352,7 +12401,7 @@ void RenderAppList() {
         wchar_t letter = LetterOf(app.name);
         if (g_filter.empty() && letter != current) {
             current = letter;
-            auto header = BuildLetterHeader(letter);
+            auto header = BuildListHeader(std::wstring(1, letter), 16);
             g_letterHeaders.emplace(letter, header);
             append(header);
         }
@@ -12784,6 +12833,17 @@ void DetachTileCallbacks() {
 }
 
 
+// IMAGE OPENING WATCHER
+// Calls `onOpened` when `source`, a tile's BitmapImage or ImageBrush, opens
+// its image, until DetachTileCallbacks revokes the handler.
+template <typename Source>
+void WatchImageOpened(Source const& source, std::function<void()> onOpened) {
+    auto opened = source.ImageOpened(
+        [onOpened = std::move(onOpened)](auto&&, auto&&) { onOpened(); });
+    g_imageRevokes.push_back([source, opened] { source.ImageOpened(opened); });
+}
+
+
 // MEDIA FINGERPRINTER
 // Fingerprints the tracks that show as faces, leaving out whether each plays
 // or is paused, so that a pause or resume alone does not redraw the tiles.
@@ -13143,6 +13203,22 @@ void StyleText(xc::TextBlock const& t, std::wstring style) {
 }
 
 
+// LINE ADDER
+// Adds `text` to `panel` in hint-style `style`, wrapped to at most
+// `maxLines` and trimmed with an ellipsis, skipping an empty text.
+void AddLine(xc::Panel const& panel, std::wstring const& text,
+             wchar_t const* style, int maxLines) {
+    if (text.empty()) return;
+    xc::TextBlock t;
+    t.Text(text);
+    StyleText(t, style);
+    if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
+    t.TextTrimming(TextTrimming::CharacterEllipsis);
+    t.MaxLines(maxLines);
+    panel.Children().Append(t);
+}
+
+
 // LIVE NODE RENDERER
 // Renders adaptive nodes into `panel`: texts and inline images at their
 // hint-align, and groups as weighted columns of subgroups at their
@@ -13257,14 +13333,11 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
         image.Opacity(0);
         g_held.push_back(image);
         g_held.push_back(appLogo);
-        auto opened = brush.ImageOpened(
-            [weakImage = winrt::make_weak(image),
-             weakLogo = winrt::make_weak(appLogo)](auto&&, auto&&) {
-                if (auto i = weakImage.get()) i.Opacity(1);
-                if (auto l = weakLogo.get()) l.Opacity(0);
-            });
-        g_imageRevokes.push_back(
-            [brush, opened] { brush.ImageOpened(opened); });
+        WatchImageOpened(brush, [weakImage = winrt::make_weak(image),
+                                 weakLogo = winrt::make_weak(appLogo)] {
+            if (auto i = weakImage.get()) i.Opacity(1);
+            if (auto l = weakLogo.get()) l.Opacity(0);
+        });
         xc::Grid box;
         box.Children().Append(appLogo);
         box.Children().Append(image);
@@ -13391,18 +13464,17 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
         g_held.push_back(shade);
         g_held.push_back(face);
         if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
-            auto opened = bitmap.ImageOpened(
-                [weak = winrt::make_weak(shade),
-                 weakFace = winrt::make_weak(face),
-                 weakChrome = chrome.weak_from_this()](auto&&, auto&&) {
-                    if (auto s = weak.get()) s.Visibility(Visibility::Visible);
-                    // White text on the darkened image, also on a Fluent
-                    // tile in the light theme.
-                    if (auto f = weakFace.get()) f.RequestedTheme(ElementTheme::Dark);
-                    if (auto c = weakChrome.lock()) MatchBadge(*c);
-                });
-            g_imageRevokes.push_back(
-                [bitmap, opened] { bitmap.ImageOpened(opened); });
+            WatchImageOpened(bitmap, [weak = winrt::make_weak(shade),
+                                      weakFace = winrt::make_weak(face),
+                                      weakChrome = chrome.weak_from_this()] {
+                if (auto s = weak.get()) s.Visibility(Visibility::Visible);
+                // White text on the darkened image, also on a Fluent tile in
+                // the light theme.
+                if (auto f = weakFace.get()) {
+                    f.RequestedTheme(ElementTheme::Dark);
+                }
+                if (auto c = weakChrome.lock()) MatchBadge(*c);
+            });
         }
     }
     AddBranding(face, chrome, name, logo, logoSrc, logoCircle);
@@ -13478,20 +13550,9 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
     // Low on the face, as on Groove's tile, so the art shows above the text.
     stack.VerticalAlignment(VerticalAlignment::Bottom);
     bool large = tile.size == 3;
-    // Adds a line of the track, skipping an empty one.
-    auto add = [&](std::wstring const& text, wchar_t const* style, int maxLines) {
-        if (text.empty()) return;
-        xc::TextBlock t;
-        t.Text(text);
-        StyleText(t, style);
-        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
-        t.TextTrimming(TextTrimming::CharacterEllipsis);
-        t.MaxLines(maxLines);
-        stack.Children().Append(t);
-    };
-    add(np.title, large ? L"largeHeading" : L"base", 2);
-    add(np.artist, L"captionSubtle", 1);
-    if (large) add(np.album, L"captionSubtle", 1);
+    AddLine(stack, np.title, large ? L"largeHeading" : L"base", 2);
+    AddLine(stack, np.artist, L"captionSubtle", 1);
+    if (large) AddLine(stack, np.album, L"captionSubtle", 1);
     face.Children().Append(stack);
     return face;
 }
@@ -13812,14 +13873,13 @@ xc::Grid SteamArtFace(xc::Grid const& iconFace, SteamInfo const& info,
             iconFace.Opacity(0);
             return face;
         }
-        auto opened = watched.ImageOpened(
-            [weakArt = winrt::make_weak(art),
-             weakIcon = winrt::make_weak(iconFace), keepIcon](auto&&, auto&&) {
-                if (auto a = weakArt.get()) a.Opacity(1);
-                if (keepIcon) return;
-                if (auto i = weakIcon.get()) i.Opacity(0);
-            });
-        g_imageRevokes.push_back([watched, opened] { watched.ImageOpened(opened); });
+        WatchImageOpened(watched, [weakArt = winrt::make_weak(art),
+                                   weakIcon = winrt::make_weak(iconFace),
+                                   keepIcon] {
+            if (auto a = weakArt.get()) a.Opacity(1);
+            if (keepIcon) return;
+            if (auto i = weakIcon.get()) i.Opacity(0);
+        });
         return face;
     } catch (...) {
         return iconFace;
@@ -13842,25 +13902,18 @@ FrameworkElement SteamStatsFace(SteamInfo const& info, Tile const& tile,
     std::wstring art = !tile.steamArt ? L"" : tile.size == 2 ? wide : square;
     auto face = FaceFrame(art, 60, chrome, true, true);
     auto stack = ContentStack(true);
-    // Adds a line of stats, up to `maxLines` long.
-    auto add = [&](std::wstring const& text, wchar_t const* style, int maxLines) {
-        xc::TextBlock t;
-        t.Text(text);
-        StyleText(t, style);
-        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
-        t.TextTrimming(TextTrimming::CharacterEllipsis);
-        t.MaxLines(maxLines);
-        stack.Children().Append(t);
-    };
-    add(info.lastPlayed ? L"Last played " + PlayAgeText(info.lastPlayed)
-                        : std::wstring(L"Not played yet"),
-        tile.size == 3 ? L"largeHeading" : L"base", 2);
+    AddLine(stack,
+            info.lastPlayed ? L"Last played " + PlayAgeText(info.lastPlayed)
+                            : std::wstring(L"Not played yet"),
+            tile.size == 3 ? L"largeHeading" : L"base", 2);
     if (info.playtime > 0) {
-        add(PlayTimeText(info.playtime) + L" played", L"captionSubtle", 1);
+        AddLine(stack, PlayTimeText(info.playtime) + L" played",
+                L"captionSubtle", 1);
     }
     if (tile.size >= 2 && info.playtime2wks > 0) {
-        add(PlayTimeText(info.playtime2wks) + L" in the last 2 weeks",
-            L"captionSubtle", 1);
+        AddLine(stack,
+                PlayTimeText(info.playtime2wks) + L" in the last 2 weeks",
+                L"captionSubtle", 1);
     }
     face.Children().Append(stack);
     return face;
@@ -13880,36 +13933,24 @@ FrameworkElement CalendarFace(
     if (events.empty()) return nullptr;
     auto face = FaceFrame({}, 0, chrome, true, true);
     auto stack = ContentStack(true);
-    // Adds a line of text, up to `maxLines` long, skipping an empty one.
-    auto add = [](xc::Panel const& panel, std::wstring const& text,
-                  wchar_t const* style, int maxLines) {
-        if (text.empty()) return;
-        xc::TextBlock t;
-        t.Text(text);
-        StyleText(t, style);
-        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
-        t.TextTrimming(TextTrimming::CharacterEllipsis);
-        t.MaxLines(maxLines);
-        panel.Children().Append(t);
-    };
     if (large) {
         for (size_t i = 0; i < events.size(); ++i) {
             auto const& e = events[i];
             xc::StackPanel entry;
             entry.Margin(ThicknessHelper::FromLengths(0, i ? 8 : 0, 0, 0));
-            add(entry, e.title, L"base", 1);
+            AddLine(entry, e.title, L"base", 1);
             // One line, so the location shows only where it fits.
-            add(entry,
-                CalTimeText(e, now) +
-                    (e.location.empty() ? L"" : L", " + e.location),
-                L"captionSubtle", 1);
+            AddLine(entry,
+                    CalTimeText(e, now) +
+                        (e.location.empty() ? L"" : L", " + e.location),
+                    L"captionSubtle", 1);
             stack.Children().Append(entry);
         }
     } else {
         auto const& e = events[0];
-        add(stack, e.title, L"base", e.location.empty() ? 2 : 1);
-        add(stack, e.location, L"captionSubtle", 1);
-        add(stack, CalTimeText(e, now), L"captionSubtle", 1);
+        AddLine(stack, e.title, L"base", e.location.empty() ? 2 : 1);
+        AddLine(stack, e.location, L"captionSubtle", 1);
+        AddLine(stack, CalTimeText(e, now), L"captionSubtle", 1);
     }
     face.Children().Append(stack);
     return face;
@@ -14038,18 +14079,6 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
     auto toasts = (sources & kSourceToasts) && tile.size != 0
                       ? RecentToasts(tile.id)
                       : std::vector<LiveToast const*>{};
-    // Adds a toast's title or body line to a stack, skipping an empty one.
-    auto addText = [](xc::Panel const& stack, std::wstring const& text,
-                      wchar_t const* style, int maxLines) {
-        if (text.empty()) return;
-        xc::TextBlock t;
-        t.Text(text);
-        StyleText(t, style);
-        if (maxLines > 1) t.TextWrapping(TextWrapping::WrapWholeWords);
-        t.TextTrimming(TextTrimming::CharacterEllipsis);
-        t.MaxLines(maxLines);
-        stack.Children().Append(t);
-    };
     // Toasts before the icon, so a look at Start within 2 to 8s of a redraw,
     // before the first flip, shows the newest rather than the icon.
     if (!toasts.empty()) {
@@ -14064,8 +14093,8 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
         for (size_t i = 0; i < toasts.size() && i < kLargeToasts; ++i) {
             xc::StackPanel entry;
             entry.Margin(ThicknessHelper::FromLengths(0, i ? 8 : 0, 0, 0));
-            addText(entry, toasts[i]->title, L"base", 1);
-            addText(entry, toasts[i]->body, L"captionSubtle", 1);
+            AddLine(entry, toasts[i]->title, L"base", 1);
+            AddLine(entry, toasts[i]->body, L"captionSubtle", 1);
             stack.Children().Append(entry);
         }
         face.Children().Append(stack);
@@ -14075,8 +14104,9 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
             auto face = FaceFrame(toast->image, 45, chrome, true, true,
                                   toast->logo, toast->logoCircle);
             auto stack = ContentStack(true);
-            addText(stack, toast->title, L"base", 1);
-            addText(stack, toast->body, L"captionSubtle", tile.size == 2 ? 3 : 2);
+            AddLine(stack, toast->title, L"base", 1);
+            AddLine(stack, toast->body, L"captionSubtle",
+                    tile.size == 2 ? 3 : 2);
             face.Children().Append(stack);
             faces.push_back(face);
         }
@@ -14178,12 +14208,12 @@ FrameworkElement MakeBadge(std::wstring const& value) {
         return nullptr;
     }
     static const std::map<std::wstring, wchar_t const*> kGlyphs = {
-        {L"newMessage", L""}, {L"alert", L""},
-        {L"attention", L""},  {L"activity", L""},
-        {L"alarm", L""},      {L"available", L""},
-        {L"away", L""},       {L"busy", L""},
-        {L"error", L""},      {L"paused", L""},
-        {L"playing", L""},    {L"unavailable", L""},
+        {L"newMessage", L"\uE715"}, {L"alert", L"\uE7BA"},
+        {L"attention", L"\uE7BA"},  {L"activity", L"\uE9D9"},
+        {L"alarm", L"\uE787"},      {L"available", L"\uE73E"},
+        {L"away", L"\uE823"},       {L"busy", L"\uE7BA"},
+        {L"error", L"\uE783"},      {L"paused", L"\uE769"},
+        {L"playing", L"\uE768"},    {L"unavailable", L"\uE711"},
     };
     FrameworkElement badge{nullptr};
     if (iswdigit(value[0])) {
@@ -14195,7 +14225,7 @@ FrameworkElement MakeBadge(std::wstring const& value) {
         badge = t;
     } else {
         auto it = kGlyphs.find(value);
-        badge = Glyph(it == kGlyphs.end() ? L"" : it->second, 12);
+        badge = Glyph(it == kGlyphs.end() ? L"\uE915" : it->second, 12);
     }
     badge.IsHitTestVisible(false);
     // Centered in a strip placed like a branding row, to line up with the name,
@@ -15053,11 +15083,6 @@ int PruneSiteFiles(std::wstring const& dir, std::set<std::wstring> const& keep,
         (attrs & FILE_ATTRIBUTE_REPARSE_POINT)) {
         return 0;
     }
-    WIN32_FIND_DATAW fd;
-    HANDLE find = FindFirstFileW((dir + L"\\*").c_str(), &fd);
-    if (find == INVALID_HANDLE_VALUE) {
-        return 0;
-    }
     // Whether a file's times are both over minAgeMs before now.
     auto old = [minAgeMs](FILETIME const& made, FILETIME const& written) {
         FILETIME now;
@@ -15070,16 +15095,16 @@ int PruneSiteFiles(std::wstring const& dir, std::set<std::wstring> const& keep,
                ticks(now) - newest > minAgeMs * 10000;
     };
     int deleted = 0;
-    do {
+    ForEachEntry(dir + L"\\*", {}, [&](WIN32_FIND_DATAW const& fd) {
         constexpr DWORD kSkip =
             FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT;
         if (g_unloading) {
-            break;
+            return false;
         }
         if ((fd.dwFileAttributes & kSkip) ||
             keep.contains(Lower(fd.cFileName)) ||
             !old(fd.ftCreationTime, fd.ftLastWriteTime)) {
-            continue;
+            return true;
         }
         std::wstring path = dir + L"\\" + fd.cFileName;
         std::lock_guard lock(g_siteIconMutex);
@@ -15091,8 +15116,8 @@ int PruneSiteFiles(std::wstring const& dir, std::set<std::wstring> const& keep,
             DeleteFileW(path.c_str())) {
             deleted++;
         }
-    } while (FindNextFileW(find, &fd));
-    FindClose(find);
+        return true;
+    });
     return deleted;
 }
 
@@ -16054,6 +16079,14 @@ void DropRepeatFeeds(Tile& t) {
 }
 
 
+// COUNT FORMATTER
+// Formats `n` of `noun` as "no notes", "1 note" or "2 notes".
+std::wstring CountText(size_t n, std::wstring const& noun) {
+    if (!n) return L"no " + noun + L"s";
+    return std::to_wstring(n) + L" " + noun + (n == 1 ? L"" : L"s");
+}
+
+
 // AGE FORMATTER
 // Formats an age in milliseconds as "just now" or minutes, hours or days ago.
 std::wstring AgeText(int64_t ms) {
@@ -16094,9 +16127,7 @@ std::wstring SourceStatus(Tile const& tile, int bit) {
         for (auto const& c : it->second.categories) {
             if (!n && c.kind == kJumpRecent) n = c.entries.size();
         }
-        return n == 0 ? std::wstring(L"none")
-               : n == 1 ? std::wstring(L"1 file")
-                        : std::to_wstring(n) + L" files";
+        return n ? CountText(n, L"file") : L"none";
     }
     auto live = FindLive(tile.id);
     if (bit == kSourceTile) {
@@ -16134,19 +16165,13 @@ std::wstring FeedStatus(std::wstring const& url, int64_t maxAge = 0) {
     if (!f.parsed) return L"failed";
     if (IsCalendar(url)) {
         size_t n = UpcomingEvents({&f.events}, UnixNow(), SIZE_MAX).size();
-        std::wstring count = std::to_wstring(n) + L" upcoming events";
-        if (n < 2) {
-            count = n ? L"1 upcoming event" : L"no upcoming events";
-        }
-        return count + L", " + AgeText((int64_t)(GetTickCount64() - f.parsed));
+        return CountText(n, L"upcoming event") + L", " +
+               AgeText((int64_t)(GetTickCount64() - f.parsed));
     }
     size_t n = std::count_if(f.items.begin(), f.items.end(),
                              [&](FeedItem const& i) { return FeedItemFresh(i, maxAge); });
-    std::wstring count = n == 0   ? std::wstring(maxAge && !f.items.empty()
-                                                     ? L"no recent items"
-                                                     : L"no items")
-                         : n == 1 ? std::wstring(L"1 item")
-                                  : std::to_wstring(n) + L" items";
+    std::wstring count = !n && maxAge && !f.items.empty() ? L"no recent items"
+                                                          : CountText(n, L"item");
     return count + L", " + AgeText((int64_t)(GetTickCount64() - f.parsed));
 }
 
@@ -16163,8 +16188,7 @@ std::wstring GalleryStatus(Gallery const* gallery) {
         return std::to_wstring(n) + L" of " + std::to_wstring(gallery->found) +
                L" pictures";
     }
-    return n == 1 ? std::wstring(L"1 picture")
-                  : std::to_wstring(n) + L" pictures";
+    return CountText(n, L"picture");
 }
 
 
@@ -16176,9 +16200,7 @@ std::wstring NotesStatus(TileNote const& source) {
     if (it == g_files.notes.end()) return L"not read yet";
     if (it->second.missing) return L"not found";
     size_t n = it->second.notes.size();
-    return n == 0   ? std::wstring(L"no notes")
-           : n == 1 ? std::wstring(L"1 note")
-                    : std::to_wstring(n) + L" notes";
+    return CountText(n, L"note");
 }
 
 
@@ -16530,12 +16552,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
             menu.Items().Append(more);
         }
     };
-    xc::MenuFlyout menu;
-    fillMenu(menu, false);
-    menu.Opening([fillMenu](wf::IInspectable const& sender, auto&&) {
-        fillMenu(sender.as<xc::MenuFlyout>(), true);
-    });
-    t.ContextFlyout(menu);
+    AttachMenu(t, fillMenu, true);
 
     EnableDrag(t);
     t.DragStarting([gi, ti, id](UIElement const& sender,
@@ -16796,7 +16813,7 @@ UIElement BuildGroup(int gi) {
     header.Children().Append(name);
 
     xc::Grid grip;
-    grip.Children().Append(Glyph(L"", 14));
+    grip.Children().Append(Glyph(L"\uE76F", 14));
     xc::ToolTipService::SetToolTip(grip, winrt::box_value(L"Drag to move group"));
     xc::Grid::SetColumn(grip, 1);
     grip.Background(Brush(0, 0, 0, 0));
@@ -17149,10 +17166,7 @@ int FitColumns(std::wstring* where = nullptr) {
     if (!GetMonitorInfoW(monitor, &info)) {
         return kMaxColumns;
     }
-    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
-    if (!dpi) {
-        dpi = GetDpiForSystem();
-    }
+    UINT dpi = WindowDpi(wnd);
     int w = info.rcWork.right - info.rcWork.left;
     int h = info.rcWork.bottom - info.rcWork.top;
     // A running slide counts at its widest, so no refit during it can add a
@@ -17217,8 +17231,7 @@ void RenderTiles() {
     g_newsDaysRendered = g_settings.steamNewsDays;
     g_animationRendered = g_settings.tileAnimation;
     HWND wnd = FindStartWindow();
-    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
-    g_iconScale = (dpi ? dpi : GetDpiForSystem()) / 96.0;
+    g_iconScale = WindowDpi(wnd) / 96.0;
     g_newGroupZones.clear();
     g_groupViews.clear();
     g_previewGroup = -1;
@@ -17350,7 +17363,7 @@ UIElement BuildTileArea() {
     // Refilled on opening, so Pin a Steam game shows only while a game is
     // not pinned, and each item keeps the group BuildGroup marked through
     // its dialog.
-    auto fillMenu = [](xc::MenuFlyout const& menu) {
+    auto fillMenu = [](xc::MenuFlyout const& menu, bool) {
         uint64_t key = std::exchange(g_menuGroupKey, 0);
         menu.Items().Clear();
         menu.Items().Append(MenuItem(L"Customize...", [] {
@@ -17386,12 +17399,8 @@ UIElement BuildTileArea() {
             }));
         }
     };
-    xc::MenuFlyout menu;
-    fillMenu(menu);
-    menu.Opening([fillMenu](wf::IInspectable const& sender, auto&&) {
-        fillMenu(sender.as<xc::MenuFlyout>());
-    });
-    scroll.ContextFlyout(menu);
+    // Not lazy, as a fill takes the key BuildGroup's ContextRequested sets.
+    AttachMenu(scroll, fillMenu, false);
     WatchReveal(scroll, g_tileReveal);
     RenderTiles();
     return scroll;
@@ -17663,11 +17672,8 @@ void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec, int kind) {
                     }
                     hr = dialog->Show(owner);
                     winrt::com_ptr<IShellItem> item;
-                    PWSTR p = nullptr;
-                    if (SUCCEEDED(hr) && SUCCEEDED(dialog->GetResult(item.put())) &&
-                        SUCCEEDED(item->GetDisplayName(SIGDN_FILESYSPATH, &p))) {
-                        path = p;
-                        CoTaskMemFree(p);
+                    if (SUCCEEDED(hr) && SUCCEEDED(dialog->GetResult(item.put()))) {
+                        path = ItemName(item.get(), SIGDN_FILESYSPATH);
                     }
                 }
             }
@@ -18689,8 +18695,8 @@ xc::CheckBox SettingsCheck(bool on, std::function<void(bool)> set) {
 
 // DROPDOWN MAKER
 // Makes a settings dropdown showing `names[selected]`, or `prompt` while
-// none is, whose list opens in the dialog's own tree (ShowDropList) and
-// hands the index picked to `set`.
+// none is, whose list opens in the dialog's own tree (ShowDropList), and
+// which shows the name picked and hands its index to `set`.
 xc::Button SettingsDropdown(std::vector<std::wstring> const& names,
                             int selected, std::function<void(int)> set,
                             std::wstring const& prompt = {}) {
@@ -18718,9 +18724,19 @@ xc::Button SettingsDropdown(std::vector<std::wstring> const& names,
     xc::Grid::SetColumn(chevron, 1);
     face.Children().Append(chevron);
     button.Content(face);
-    button.Click([names, selected, set](wf::IInspectable const& sender,
-                                        auto&&) {
-        ShowDropList(sender.as<xc::Control>(), names, selected, set);
+    // Shared, so a pick shows at once and the list next opens on it, for a
+    // caller that does not redraw the dialog.
+    auto shown = std::make_shared<int>(selected);
+    button.Click([names, shown, set, weak = winrt::make_weak(text)](
+                     wf::IInspectable const& sender, auto&&) {
+        ShowDropList(sender.as<xc::Control>(), names, *shown,
+                     [names, shown, set, weak](int v) {
+            *shown = v;
+            if (auto t = weak.get(); t && v >= 0 && v < (int)names.size()) {
+                t.Text(names[v]);
+            }
+            set(v);
+        });
     });
     return button;
 }
@@ -19467,13 +19483,12 @@ constexpr float kWebPictureFit = 4.0f / 3;
 float PictureSide() {
     HWND wnd = FindStartWindow();
     MONITORINFO mi{sizeof mi};
-    UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
     float side = 2560;
     HMONITOR monitor = MonitorFromWindow(wnd, MONITOR_DEFAULTTOPRIMARY);
     if (GetMonitorInfoW(monitor, &mi)) {
         LONG px = (std::max)(mi.rcMonitor.right - mi.rcMonitor.left,
                              mi.rcMonitor.bottom - mi.rcMonitor.top);
-        side = (float)px * 96 / (dpi ? dpi : GetDpiForSystem());
+        side = (float)px * 96 / WindowDpi(wnd);
     }
     return side;
 }
@@ -19732,11 +19747,9 @@ void RoundFrame() {
         if (tint) tint.CornerRadius(corners);
     }
     if (g_frameStroke) {
-        HWND wnd = FindStartWindow();
-        UINT dpi = wnd ? GetDpiForWindow(wnd) : 0;
         // One physical pixel, as layout rounding widens 1 DIP at 150% to 2px.
-        g_frameStroke.BorderThickness(
-            ThicknessHelper::FromUniformLength(96.0 / (dpi ? dpi : GetDpiForSystem())));
+        g_frameStroke.BorderThickness(ThicknessHelper::FromUniformLength(
+            96.0 / WindowDpi(FindStartWindow())));
         g_frameStroke.CornerRadius(corners);
         g_frameStroke.BorderBrush(g_dark ? Brush(0x33, 0xFF, 0xFF, 0xFF)
                                          : Brush(0x33, 0, 0, 0));
@@ -20561,17 +20574,10 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         });
     };
     if (steam) {
-        // Adds Show and Hide for Steam source `bit`, described by its status.
+        // Adds a switch row for Steam source `bit`, described by its status.
         auto addSteam = [&](wchar_t const* label, int bit) {
-            auto pick = SettingsDropdown(
-                {L"Show", L"Hide"}, sources & bit ? 0 : 1, [edit, bit](int v) {
-                    edit([bit, v](Tile& t) {
-                        int now = TileSources(t);
-                        t.sources = v == 0 ? now | bit : now & ~bit;
-                    });
-                });
             rows.Children().Append(RowCard(
-                label, L"", pick, 0, status([bit](Tile const& t) {
+                label, L"", sourceSwitch(bit), 0, status([bit](Tile const& t) {
                     return StatusText(SteamStatus(t, bit));
                 })));
         };
@@ -21024,7 +21030,7 @@ void CALLBACK WatchCloak(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG,
     if (idObject == OBJID_WINDOW &&
         GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId() &&
         GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
-        wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0) {
+        wcscmp(cls, kCoreWindowClass) == 0) {
         MarkHidden(L"cloak");
     }
 }
@@ -21375,8 +21381,7 @@ bool ReadStartGeometry(StartGeometry& geo) {
         return false;
     }
     geo.work = info.rcWork;
-    UINT dpi = GetDpiForWindow(geo.wnd);
-    geo.scale = 96.0 / (dpi ? dpi : GetDpiForSystem());
+    geo.scale = 96.0 / WindowDpi(geo.wnd);
     geo.width = (geo.window.right - geo.window.left) * geo.scale;
     geo.height = (geo.window.bottom - geo.window.top) * geo.scale;
     // Zero where the window stops at the work area, as the shell sizes it.
@@ -23187,7 +23192,7 @@ bool IsCoreWindowOf(HWND hwnd, DWORD pid) {
     WCHAR cls[64];
     GetWindowThreadProcessId(hwnd, &owner);
     return owner == pid && GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
-           wcscmp(cls, L"Windows.UI.Core.CoreWindow") == 0;
+           wcscmp(cls, kCoreWindowClass) == 0;
 }
 
 
@@ -23316,6 +23321,17 @@ void RunFromWindowThread(HWND hwnd, void (*proc)()) {
 // Reads the values of the settings block at the top and applies changes live.
 
 
+// STRING SETTING READER
+// Reads string setting `name` as a copy, "" when it is missing, and frees
+// Windhawk's own.
+std::wstring StringSetting(wchar_t const* name) {
+    PCWSTR value = Wh_GetStringSetting(name);
+    std::wstring s = value;
+    Wh_FreeStringSetting(value);
+    return s;
+}
+
+
 // SETTINGS LOADER
 // Loads the Windhawk settings into g_settings, clamped to their ranges, with
 // a missing value at its default; safe on any thread.
@@ -23340,23 +23356,18 @@ void LoadSettings() {
     g_settings.fullAppColumns = number(L"fullScreenAppColumns", 3, 1, 6);
     // A missing or unknown value reads as its first, default, name.
     for (auto const& spec : kChoices) {
-        PCWSTR value = Wh_GetStringSetting(spec.key);
-        g_settings.*spec.setting = ChoiceIndex(spec, value, 0);
-        Wh_FreeStringSetting(value);
+        g_settings.*spec.setting = IndexOf(spec.names, StringSetting(spec.key), 0);
     }
     // Two cells per Medium tile; a missing value reads "", which is 3.
-    PCWSTR across = Wh_GetStringSetting(L"mediumTilesAcross");
-    g_settings.groupCells = wcscmp(across, L"4") == 0 ? 8 : 6;
-    Wh_FreeStringSetting(across);
+    g_settings.groupCells = StringSetting(L"mediumTilesAcross") == L"4" ? 8 : 6;
     // Indexes a string setting's value among `names`, the default first, so a
     // missing or unknown value reads 0.
     auto option = [](wchar_t const* name, std::initializer_list<wchar_t const*> names) {
-        PCWSTR value = Wh_GetStringSetting(name);
+        std::wstring value = StringSetting(name);
         int index = 0;
         for (int i = 0; i < (int)names.size(); i++) {
-            if (wcscmp(value, names.begin()[i]) == 0) index = i;
+            if (value == names.begin()[i]) index = i;
         }
-        Wh_FreeStringSetting(value);
         return index;
     };
     g_settings.position = option(L"startPosition", {L"startButton", L"windows", L"fixed"});
@@ -23366,12 +23377,11 @@ void LoadSettings() {
         option(L"liveTileAnimation", {L"slide", L"flip"});
     // 0 is both the default and what a missing value reads.
     g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
-    PCWSTR picture = Wh_GetStringSetting(L"backgroundPicture");
+    std::wstring picture = StringSetting(L"backgroundPicture");
     std::wstring source = PictureSource(picture);
     if (source.empty() && !Trim(picture).empty()) {
-        Log(L"[settings] background picture %s names no picture", picture);
+        Log(L"[settings] background picture %s names no picture", picture.c_str());
     }
-    Wh_FreeStringSetting(picture);
     {
         std::lock_guard lock(g_settings.pictureMutex);
         g_settings.picture = source;
@@ -23450,7 +23460,6 @@ void ApplySettings() {
 constexpr wchar_t kStartTopLeftProp[] = L"MetrologyStart.TopLeft";
 constexpr wchar_t kStartBottomRightProp[] = L"MetrologyStart.BottomRight";
 constexpr LONG kCornerBias = 0x10000000;
-constexpr wchar_t kCoreWindowClass[] = L"Windows.UI.Core.CoreWindow";
 // The least width and height in pixels of a rect ReadStartRect accepts.
 constexpr LONG kStartMinPx = 100;
 
@@ -23579,8 +23588,7 @@ void PublishStartRect() {
         g_startRectPublished = {};
         g_startRectMoved = {};
     }
-    UINT dpi = GetDpiForWindow(start);
-    double px = (dpi ? dpi : 96) / 96.0;
+    double px = WindowDpi(start, 96) / 96.0;
     wf::Rect b = StartLayoutBounds();
     if (b.Width <= 0 || b.Height <= 0) return;
     auto at = [px](LONG origin, float dips) {
@@ -23657,8 +23665,7 @@ std::optional<RECT> ReadStartRect(HWND* owner = nullptr) {
 std::optional<RECT> SearchTarget(HWND hwnd, SIZE size) {
     auto start = ReadStartRect();
     if (!start) return start;
-    UINT dpi = GetDpiForWindow(hwnd);
-    double px = (dpi ? dpi : 96) / 96.0;
+    double px = WindowDpi(hwnd, 96) / 96.0;
     LONG inset = (LONG)std::lround(kSearchBottomInset * px);
     LONG x = (start->left + start->right - size.cx) / 2;
     LONG bottom = start->bottom + inset;
