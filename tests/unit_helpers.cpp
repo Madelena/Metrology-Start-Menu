@@ -237,12 +237,14 @@ TEST(GalleryAndNotesStatus_CountPicturesAndNotes) {
 
 
 // STRING SETTINGS LOAD TEST
-// Checks that LoadSettings reads string settings into g_settings, a missing
-// or unknown value as its default, and frees every one it read.
+// Checks that LoadSettings reads string settings into g_settings under their
+// nested names, a missing or unknown value as its default, and frees every
+// one it read.
 TEST(LoadSettings_ReadsAndFreesStringSettings) {
     g_testStringSettings = {
-        {L"verticalPosition", L"nonsense"},
-        {L"horizontalPosition", L"right"},
+        {L"position.verticalPosition", L"nonsense"},
+        {L"position.horizontalPosition", L"right"},
+        {L"horizontalPosition", L"center"},
     };
     g_testStringsRead = 0;
     LoadSettings();
@@ -256,6 +258,65 @@ TEST(LoadSettings_ReadsAndFreesStringSettings) {
     LoadSettings();
     CHECK_EQ(g_testStringsHeld, 0);
     CHECK_EQ(g_settings.across.load(), 0);
+}
+
+
+// SETTING NAME PICK TEST
+// Checks that PickSettingName takes the old flat name only while it alone
+// is stored, and the nested name otherwise.
+TEST(PickSettingName_PrefersNestedThenFlat) {
+    std::set<std::wstring> names;
+    auto stored = [&](std::wstring const& name) { return names.count(name) > 0; };
+    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", stored),
+             L"liveTiles.flipSeconds");
+    names = {L"flipSeconds"};
+    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", stored),
+             L"flipSeconds");
+    names = {L"flipSeconds", L"liveTiles.flipSeconds"};
+    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", stored),
+             L"liveTiles.flipSeconds");
+    names = {L"liveTiles.flipSeconds"};
+    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", stored),
+             L"liveTiles.flipSeconds");
+}
+
+
+// FLAT SETTINGS FALLBACK TEST
+// Checks that LoadSettings reads a value stored under its old flat name
+// until the nested one is stored, which then wins, and the default when
+// neither is.
+TEST(LoadSettings_FallsBackToFlatNames) {
+    ClearTestSettings();
+    StoreTestSetting(L"flipSeconds", DWORD(15));
+    StoreTestSetting(L"startPosition", L"fixed");
+    StoreTestSetting(L"horizontalPosition", L"center");
+    StoreTestSetting(L"edgePadding", DWORD(500));
+    LoadSettings();
+    CHECK_EQ(g_settings.flipSec.load(), 15);
+    CHECK_EQ(g_settings.position.load(), (int)kPosFixed);
+    CHECK_EQ(g_settings.across.load(), (int)kAcrossCenter);
+    CHECK_EQ(g_settings.upDown.load(), (int)kUpDownBottom);
+    CHECK_EQ(g_settings.edgePadding.load(), 200);
+    CHECK_EQ(g_settings.pollSec.load(), 10);
+
+    // Saving the settings page stores the nested names, read through Windhawk.
+    StoreTestSetting(L"liveTiles.flipSeconds", DWORD(7));
+    StoreTestSetting(L"position.startPosition", L"windows");
+    g_testIntSettings = {{L"liveTiles.flipSeconds", 7}};
+    g_testStringSettings = {{L"position.startPosition", L"windows"}};
+    LoadSettings();
+    CHECK_EQ(g_settings.flipSec.load(), 7);
+    CHECK_EQ(g_settings.position.load(), (int)kPosWindows);
+    CHECK_EQ(g_settings.across.load(), (int)kAcrossCenter);
+    CHECK_EQ(g_testStringsHeld, 0);
+
+    ClearTestSettings();
+    g_testIntSettings.clear();
+    g_testStringSettings.clear();
+    LoadSettings();
+    CHECK_EQ(g_settings.flipSec.load(), 6);
+    CHECK_EQ(g_settings.position.load(), (int)kPosStartButton);
+    CHECK_EQ(g_settings.edgePadding.load(), 0);
 }
 
 

@@ -47,87 +47,95 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 
 // ==WindhawkModSettings==
 /*
-- feedRefreshMinutes: 15
-  $name: RSS refresh interval (minutes)
-  $description: How often RSS tiles, and feeds and calendars added to tiles, fetch again. Default is 15.
-  #! $min: 1
-  #! $max: 1440
-- steamNewsDays: 7
-  $name: Steam news age limit (days)
-  $description: How many days a Steam game's news shows on its tile. Older news is left out, and a tile with none flips through its other faces. Default is 7.
-  #! $min: 1
-  #! $max: 365
-- notificationPollSeconds: 10
-  $name: Notification poll interval (seconds)
-  $description: How often live tiles and badges check Windows' notification database for new content. Default is 10.
-  #! $min: 2
-  #! $max: 300
-- flipSeconds: 6
-  $name: Live tile flip interval (seconds)
-  $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default is 6.
-  #! $min: 2
-  #! $max: 60
-- recentToasts: 5
-  $name: Recent toasts per live tile
-  $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
-  #! $min: 1
-  #! $max: 20
-- tileSize: 48
-  $name: Small tile size (px)
-  $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them. Default is 48.
-  #! $min: 24
-  #! $max: 120
-- tileGap: 4
-  $name: Gap between tiles (px)
-  $description: Space between neighbouring tiles in a group. Default is 4.
-  #! $min: 1
-  #! $max: 24
-- groupColumnGap: 32
-  $name: Gap between group columns (px)
-  $description: Space between one group column and the next. Default is 32.
-  #! $min: 1
-  #! $max: 160
-- groupGap: 24
-  $name: Gap between groups (px)
-  $description: Space below each group in a group column, above the next group's name. Default is 24.
-  #! $min: 8
-  #! $max: 96
-- startPosition: startButton
+- liveTiles:
+  - flipSeconds: 6
+    $name: Flip interval (seconds)
+    $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default is 6.
+    #! $min: 2
+    #! $max: 60
+  - notificationPollSeconds: 10
+    $name: Notification poll interval (seconds)
+    $description: How often live tiles and badges check Windows' notification database for new content. Default is 10.
+    #! $min: 2
+    #! $max: 300
+  - recentToasts: 5
+    $name: Recent toasts per tile
+    $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
+    #! $min: 1
+    #! $max: 20
+  - feedRefreshMinutes: 15
+    $name: RSS refresh interval (minutes)
+    $description: How often RSS tiles, and feeds and calendars added to tiles, fetch again. Default is 15.
+    #! $min: 1
+    #! $max: 1440
+  - steamNewsDays: 7
+    $name: Steam news age limit (days)
+    $description: How many days a Steam game's news shows on its tile. Older news is left out, and a tile with none flips through its other faces. Default is 7.
+    #! $min: 1
+    #! $max: 365
+  $name: Live tiles
+- tiles:
+  - tileSize: 48
+    $name: Small tile size (px)
+    $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them. Default is 48.
+    #! $min: 24
+    #! $max: 120
+  - tileGap: 4
+    $name: Gap between tiles (px)
+    $description: Space between neighbouring tiles in a group. Default is 4.
+    #! $min: 1
+    #! $max: 24
+  - groupColumnGap: 32
+    $name: Gap between group columns (px)
+    $description: Space between one group column and the next. Default is 32.
+    #! $min: 1
+    #! $max: 160
+  - groupGap: 24
+    $name: Gap between groups (px)
+    $description: Space below each group in a group column, above the next group's name. Default is 24.
+    #! $min: 8
+    #! $max: 96
+  $name: Tiles and groups
+- position:
+  - startPosition: startButton
+    $name: Position
+    $description: Where Start opens on the screen whose taskbar opened it. Start button puts Start's left edge at the Start button, wherever the taskbar alignment puts it, as Windows 10 did. Windows default leaves Start where Windows 11 puts its own. Fixed position uses the two settings below. Default is Start button.
+    $options:
+      - startButton: Start button
+      - windows: Windows default
+      - fixed: Fixed position
+  - horizontalPosition: left
+    $name: Fixed position across
+    $description: Where Start sits across the screen when Position is Fixed position. Default is Left.
+    $options:
+      - left: Left
+      - center: Center
+      - right: Right
+  - verticalPosition: bottom
+    $name: Fixed position up and down
+    $description: Where Start sits up and down the screen when Position is Fixed position. Default is Bottom.
+    $options:
+      - bottom: Bottom
+      - middle: Middle
+      - top: Top
+  - edgePadding: 0
+    $name: Edge padding (px)
+    $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
+    #! $min: 0
+    #! $max: 200
   $name: Start position
-  $description: Where Start opens on the screen whose taskbar opened it. Start button puts Start's left edge at the Start button, wherever the taskbar alignment puts it, as Windows 10 did. Windows default leaves Start where Windows 11 puts its own. Fixed position uses the two settings below. Default is Start button.
-  $options:
-    - startButton: Start button
-    - windows: Windows default
-    - fixed: Fixed position
-- horizontalPosition: left
-  $name: Fixed position across
-  $description: Where Start sits across the screen when Start position is Fixed position. Default is Left.
-  $options:
-    - left: Left
-    - center: Center
-    - right: Right
-- verticalPosition: bottom
-  $name: Fixed position up and down
-  $description: Where Start sits up and down the screen when Start position is Fixed position. Default is Bottom.
-  $options:
-    - bottom: Bottom
-    - middle: Middle
-    - top: Top
-- edgePadding: 0
-  $name: Edge padding (px)
-  $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
-  #! $min: 0
-  #! $max: 200
-- fullScreenTileScale: 125
-  $name: Full screen tile scale (%)
-  $description: How much larger tiles and the gaps between them are in full screen mode. Icons and names keep their size. Default is 125.
-  #! $min: 100
-  #! $max: 200
-- fullScreenAppColumns: 3
-  $name: Full screen All apps columns
-  $description: Columns of apps in full screen mode's All apps view, as many as fit on the screen. Each letter still starts a new row. Default is 3.
-  #! $min: 1
-  #! $max: 6
+- fullScreenMode:
+  - fullScreenTileScale: 125
+    $name: Tile scale (%)
+    $description: How much larger tiles and the gaps between them are in full screen mode. Icons and names keep their size. Default is 125.
+    #! $min: 100
+    #! $max: 200
+  - fullScreenAppColumns: 3
+    $name: All apps columns
+    $description: Columns of apps in full screen mode's All apps view, as many as fit on the screen. Each letter still starts a new row. Default is 3.
+    #! $min: 1
+    #! $max: 6
+  $name: Full screen mode
 */
 // ==/WindhawkModSettings==
 
@@ -23555,42 +23563,77 @@ std::wstring StringSetting(wchar_t const* name) {
 }
 
 
+// SETTING NAME PICKER
+// Picks the name to read setting `key` of `section` under: the old flat
+// `key` while Windhawk stores only that, else the nested "section.key";
+// `stored` tells whether Windhawk stores a name (StoredSetting).
+//
+// Example: with only flipSeconds stored, flipSeconds; once the settings page
+// is saved and liveTiles.flipSeconds is stored too, liveTiles.flipSeconds.
+template <class Stored>
+std::wstring PickSettingName(wchar_t const* section, wchar_t const* key,
+                             Stored const& stored) {
+    std::wstring nested = std::wstring(section) + L"." + key;
+    if (!stored(nested) && stored(std::wstring(key))) {
+        return key;
+    }
+    return nested;
+}
+
+
 // SETTINGS LOADER
 // Loads the Windhawk settings into g_settings, clamped to their ranges, with
 // a missing value at its default; safe on any thread.
 void LoadSettings() {
-    // Windhawk stores only values changed on its settings page, and a missing
-    // number reads 0, which is outside every range here.
-    auto number = [](wchar_t const* name, int fallback, int lo, int hi) {
-        int v = Wh_GetIntSetting(name);
+    // Reads setting `key` of `section` as text, an old flat value from
+    // storage, as Windhawk may not read a name its block no longer has.
+    auto text = [](wchar_t const* section, wchar_t const* key) {
+        std::wstring name = PickSettingName(section, key, StoredSetting);
+        return name == key ? StoredSetting(name).value_or(L"")
+                           : StringSetting(name.c_str());
+    };
+    // Reads it as a number likewise, a missing one reading 0, which is
+    // outside every range here or, for edgePadding, its default.
+    auto number = [](wchar_t const* section, wchar_t const* key, int fallback,
+                     int lo, int hi) {
+        std::wstring name = PickSettingName(section, key, StoredSetting);
+        int v = name == key ? _wtoi(StoredSetting(name).value_or(L"").c_str())
+                            : Wh_GetIntSetting(name.c_str());
         return v ? std::clamp(v, lo, hi) : fallback;
     };
-    g_settings.feedRefreshMin = number(L"feedRefreshMinutes", 15, 1, 1440);
-    g_settings.steamNewsDays = number(L"steamNewsDays", 7, 1, 365);
-    g_settings.pollSec = number(L"notificationPollSeconds", 10, 2, 300);
-    g_settings.flipSec = number(L"flipSeconds", 6, 2, 60);
-    g_settings.toasts = number(L"recentToasts", 5, 1, 20);
-    g_settings.tileSize = number(L"tileSize", 48, 24, 120);
-    g_settings.tileGap = number(L"tileGap", 4, 1, 24);
-    g_settings.columnGap = number(L"groupColumnGap", 32, 1, 160);
-    g_settings.groupGap = number(L"groupGap", 24, 8, 96);
-    g_settings.fullScreenScale = number(L"fullScreenTileScale", 125, 100, 200);
-    g_settings.fullAppColumns = number(L"fullScreenAppColumns", 3, 1, 6);
+    g_settings.flipSec = number(L"liveTiles", L"flipSeconds", 6, 2, 60);
+    g_settings.pollSec =
+        number(L"liveTiles", L"notificationPollSeconds", 10, 2, 300);
+    g_settings.toasts = number(L"liveTiles", L"recentToasts", 5, 1, 20);
+    g_settings.feedRefreshMin =
+        number(L"liveTiles", L"feedRefreshMinutes", 15, 1, 1440);
+    g_settings.steamNewsDays = number(L"liveTiles", L"steamNewsDays", 7, 1, 365);
+    g_settings.tileSize = number(L"tiles", L"tileSize", 48, 24, 120);
+    g_settings.tileGap = number(L"tiles", L"tileGap", 4, 1, 24);
+    g_settings.columnGap = number(L"tiles", L"groupColumnGap", 32, 1, 160);
+    g_settings.groupGap = number(L"tiles", L"groupGap", 24, 8, 96);
+    g_settings.edgePadding = number(L"position", L"edgePadding", 0, 0, 200);
+    g_settings.fullScreenScale =
+        number(L"fullScreenMode", L"fullScreenTileScale", 125, 100, 200);
+    g_settings.fullAppColumns =
+        number(L"fullScreenMode", L"fullScreenAppColumns", 3, 1, 6);
     // Indexes a string setting's value among `names`, the default first, so a
     // missing or unknown value reads 0.
-    auto option = [](wchar_t const* name, std::initializer_list<wchar_t const*> names) {
-        std::wstring value = StringSetting(name);
+    auto option = [&](wchar_t const* section, wchar_t const* key,
+                      std::initializer_list<wchar_t const*> names) {
+        std::wstring value = text(section, key);
         int index = 0;
         for (int i = 0; i < (int)names.size(); i++) {
             if (value == names.begin()[i]) index = i;
         }
         return index;
     };
-    g_settings.position = option(L"startPosition", {L"startButton", L"windows", L"fixed"});
-    g_settings.across = option(L"horizontalPosition", {L"left", L"center", L"right"});
-    g_settings.upDown = option(L"verticalPosition", {L"bottom", L"middle", L"top"});
-    // 0 is both the default and what a missing value reads.
-    g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
+    g_settings.position = option(L"position", L"startPosition",
+                                 {L"startButton", L"windows", L"fixed"});
+    g_settings.across = option(L"position", L"horizontalPosition",
+                               {L"left", L"center", L"right"});
+    g_settings.upDown = option(L"position", L"verticalPosition",
+                               {L"bottom", L"middle", L"top"});
     Log(L"[settings] feeds every %dmin, poll every %ds, flip every %ds, "
         L"%d toasts, %dpx tiles %dpx apart, columns %dpx apart, groups %dpx "
         L"apart",
