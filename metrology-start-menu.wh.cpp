@@ -27,17 +27,19 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   hidden there, the All apps list follows its option there both ways, and
   Show recently added apps and Show most used apps add those sections at
   the top of the list, as in Windows 10. Start policies are ignored.
-- Theme, tile style, background, icon style and group columns are set in
-  Start itself: right-click an empty part of the tile area and choose
-  Customize... Right-click a tile and choose Customize... for its name,
-  icon, size and live tile content. Any live tile can also show RSS feeds,
-  ICS calendars, Markdown notes and pictures, added there.
-- The refresh, poll and flip intervals, the live tile animation (Windows
-  10's slide or Windows Phone's 3D flip), recent toasts and the tile grid's
-  sizes and gaps are on this mod's Settings tab.
-- Start opens at the Start button by default, as in Windows 10. The Settings
-  tab can leave it where Windows 11 puts its own Start, or fix it to a side
-  or corner of the screen, with padding from the edges.
+- Theme, tile style, background, icon style, the live tile animation
+  (Windows 10's slide or Windows Phone's 3D flip), group columns and tiles
+  per group are set in Start itself: right-click an empty part of the tile
+  area and choose Customize... Right-click a tile and choose Customize...
+  for its name, icon, size and live tile content. Any live tile can also
+  show RSS feeds, ICS calendars, Markdown notes and pictures, added there.
+- This mod's Settings tab has four sections: Live tiles (the flip, poll and
+  refresh intervals, recent toasts and Steam news), Tiles and groups (the
+  tile grid's sizes and gaps), Start position and Full screen mode.
+- Start opens at the Start button by default, as in Windows 10. Start
+  position on the Settings tab can leave it where Windows 11 puts its own
+  Start, or fix it to a side or corner of the screen, with padding from the
+  edges.
 - Drag Start's top or side edge to resize it, as in Windows 10. The height
   is free; the width stops at whole group columns.
 - Full screen mode, turned on and off with Full screen in the tile area's
@@ -47,99 +49,95 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 
 // ==WindhawkModSettings==
 /*
-- feedRefreshMinutes: 15
-  $name: RSS refresh interval (minutes)
-  $description: How often RSS tiles, and feeds and calendars added to tiles, fetch again. Default is 15.
-  #! $min: 1
-  #! $max: 1440
-- steamNewsDays: 7
-  $name: Steam news age limit (days)
-  $description: How many days a Steam game's news shows on its tile. Older news is left out, and a tile with none flips through its other faces. Default is 7.
-  #! $min: 1
-  #! $max: 365
-- notificationPollSeconds: 10
-  $name: Notification poll interval (seconds)
-  $description: How often live tiles and badges check Windows' notification database for new content. Default is 10.
-  #! $min: 2
-  #! $max: 300
-- flipSeconds: 6
-  $name: Live tile flip interval (seconds)
-  $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default is 6.
-  #! $min: 2
-  #! $max: 60
-- liveTileAnimation: slide
-  $name: Live tile animation
-  $description: How a live tile moves to its next face. Slide pushes the next face up into place, as Windows 10 did. 3D flip turns the tile over like a card, as Windows Phone did. Default is Slide.
-  $options:
-    - slide: Slide
-    - flip: 3D flip
-- recentToasts: 5
-  $name: Recent toasts per live tile
-  $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
-  #! $min: 1
-  #! $max: 20
-- mediumTilesAcross: "3"
-  $name: Tiles per group
-  $description: How many Medium tiles fit across a group. Changing it keeps every tile, flowing them in reading order into the wider or narrower groups. Default is 3 Medium tiles.
-  $options:
-    - "3": "3 Medium tiles (6 cells)"
-    - "4": "4 Medium tiles (8 cells)"
-- tileSize: 48
-  $name: Small tile size (px)
-  $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them. Default is 48.
-  #! $min: 24
-  #! $max: 120
-- tileGap: 4
-  $name: Gap between tiles (px)
-  $description: Space between neighbouring tiles in a group. Default is 4.
-  #! $min: 1
-  #! $max: 24
-- groupColumnGap: 32
-  $name: Gap between group columns (px)
-  $description: Space between one group column and the next. Default is 32.
-  #! $min: 1
-  #! $max: 160
-- groupGap: 24
-  $name: Gap between groups (px)
-  $description: Space below each group in a group column, above the next group's name. Default is 24.
-  #! $min: 8
-  #! $max: 96
-- startPosition: startButton
+- liveTiles:
+  - flipSeconds: 6
+    $name: Flip interval (seconds)
+    $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default is 6.
+    #! $min: 2
+    #! $max: 60
+  - notificationPollSeconds: 10
+    $name: Notification poll interval (seconds)
+    $description: How often live tiles and badges check Windows' notification database for new content. Default is 10.
+    #! $min: 2
+    #! $max: 300
+  - recentToasts: 5
+    $name: Recent toasts per tile
+    $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
+    #! $min: 1
+    #! $max: 20
+  - feedRefreshMinutes: 15
+    $name: RSS refresh interval (minutes)
+    $description: How often RSS tiles, and feeds and calendars added to tiles, fetch again. Default is 15.
+    #! $min: 1
+    #! $max: 1440
+  - steamNewsDays: 7
+    $name: Steam news age limit (days)
+    $description: How many days a Steam game's news shows on its tile. Older news is left out, and a tile with none flips through its other faces. Default is 7.
+    #! $min: 1
+    #! $max: 365
+  $name: Live tiles
+- tiles:
+  - tileSize: 48
+    $name: Small tile size (px)
+    $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them. Default is 48.
+    #! $min: 24
+    #! $max: 120
+  - tileGap: 4
+    $name: Gap between tiles (px)
+    $description: Space between neighbouring tiles in a group. Default is 4.
+    #! $min: 1
+    #! $max: 24
+  - groupColumnGap: 32
+    $name: Gap between group columns (px)
+    $description: Space between one group column and the next. Default is 32.
+    #! $min: 1
+    #! $max: 160
+  - groupGap: 24
+    $name: Gap between groups (px)
+    $description: Space below each group in a group column, above the next group's name. Default is 24.
+    #! $min: 8
+    #! $max: 96
+  $name: Tiles and groups
+- position:
+  - startPosition: startButton
+    $name: Position
+    $description: Where Start opens on the screen whose taskbar opened it. Start button puts Start's left edge at the Start button, wherever the taskbar alignment puts it, as Windows 10 did. Windows default leaves Start where Windows 11 puts its own. Fixed position uses the two settings below. Default is Start button.
+    $options:
+      - startButton: Start button
+      - windows: Windows default
+      - fixed: Fixed position
+  - horizontalPosition: left
+    $name: Fixed position across
+    $description: Where Start sits across the screen when Position is Fixed position. Default is Left.
+    $options:
+      - left: Left
+      - center: Center
+      - right: Right
+  - verticalPosition: bottom
+    $name: Fixed position up and down
+    $description: Where Start sits up and down the screen when Position is Fixed position. Default is Bottom.
+    $options:
+      - bottom: Bottom
+      - middle: Middle
+      - top: Top
+  - edgePadding: 0
+    $name: Edge padding (px)
+    $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
+    #! $min: 0
+    #! $max: 200
   $name: Start position
-  $description: Where Start opens on the screen whose taskbar opened it. Start button puts Start's left edge at the Start button, wherever the taskbar alignment puts it, as Windows 10 did. Windows default leaves Start where Windows 11 puts its own. Fixed position uses the two settings below. Default is Start button.
-  $options:
-    - startButton: Start button
-    - windows: Windows default
-    - fixed: Fixed position
-- horizontalPosition: left
-  $name: Fixed position across
-  $description: Where Start sits across the screen when Start position is Fixed position. Default is Left.
-  $options:
-    - left: Left
-    - center: Center
-    - right: Right
-- verticalPosition: bottom
-  $name: Fixed position up and down
-  $description: Where Start sits up and down the screen when Start position is Fixed position. Default is Bottom.
-  $options:
-    - bottom: Bottom
-    - middle: Middle
-    - top: Top
-- edgePadding: 0
-  $name: Edge padding (px)
-  $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
-  #! $min: 0
-  #! $max: 200
-- fullScreenTileScale: 125
-  $name: Full screen tile scale (%)
-  $description: How much larger tiles and the gaps between them are in full screen mode. Icons and names keep their size. Default is 125.
-  #! $min: 100
-  #! $max: 200
-- fullScreenAppColumns: 3
-  $name: Full screen All apps columns
-  $description: Columns of apps in full screen mode's All apps view, as many as fit on the screen. Each letter still starts a new row. Default is 3.
-  #! $min: 1
-  #! $max: 6
+- fullScreenMode:
+  - fullScreenTileScale: 125
+    $name: Tile scale (%)
+    $description: How much larger tiles and the gaps between them are in full screen mode. Icons and names keep their size. Default is 125.
+    #! $min: 100
+    #! $max: 200
+  - fullScreenAppColumns: 3
+    $name: All apps columns
+    $description: Columns of apps in full screen mode's All apps view, as many as fit on the screen. Each letter still starts a new row. Default is 3.
+    #! $min: 1
+    #! $max: 6
+  $name: Full screen mode
 */
 // ==/WindhawkModSettings==
 
@@ -439,10 +437,13 @@ enum TileStyle { kMetro, kFluent };
 enum Backdrop { kAcrylic, kMica, kFlat, kPicture };
 enum FullScreen { kWindowed, kFullScreen };
 enum IconStyle { kColorIcons, kGlassIcons };
-// Bits of Layout::unset: one per kChoices entry, by index, then these two.
-constexpr int kUnsetColumns = 1 << 5;
-constexpr int kUnsetPicture = 1 << 6;
-constexpr int kUnsetAll = (1 << 7) - 1;
+// How a live tile moves to its next face (Flip).
+enum TileAnimation { kAnimSlide, kAnimFlip };
+// Bits of Layout::unset: one per kChoices entry, by index, then these three.
+constexpr int kUnsetColumns = 1 << 6;
+constexpr int kUnsetPicture = 1 << 7;
+constexpr int kUnsetCells = 1 << 8;
+constexpr int kUnsetAll = (1 << 9) - 1;
 
 struct Layout {
     int columns = 2;
@@ -459,6 +460,9 @@ struct Layout {
     int background = 0;
     int fullScreen = 0;
     int iconStyle = 0;
+    int tileAnimation = kAnimSlide;
+    // Tiles per group, in cells across a group: 6 or 8, two per Medium tile.
+    int groupCells = 6;
     // The background picture, a full path or http(s) URL (PictureSource).
     std::wstring picture;
     // Not saved: the kUnset bits of the choices layout.json held no value
@@ -474,11 +478,9 @@ struct Settings {
     std::atomic<int> steamNewsDays;
     std::atomic<int> pollSec;
     std::atomic<int> flipSec;
-    std::atomic<int> tileAnimation;  // a TileAnimation
     std::atomic<int> toasts;
     std::atomic<int> fullScreenScale; // percent
     std::atomic<int> fullAppColumns;
-    std::atomic<int> groupCells;
     std::atomic<int> tileSize;
     std::atomic<int> tileGap;
     std::atomic<int> columnGap;
@@ -493,8 +495,6 @@ struct Settings {
 enum StartPosition { kPosStartButton, kPosWindows, kPosFixed };
 enum FixedAcross { kAcrossLeft, kAcrossCenter, kAcrossRight };
 enum FixedUpDown { kUpDownBottom, kUpDownMiddle, kUpDownTop };
-// Values of the Live tile animation setting (Flip).
-enum TileAnimation { kAnimSlide, kAnimFlip };
 
 // One appearance choice: its layout.json key, also the old Windhawk
 // setting's (ReadOldSettings); the names of its values in both, default
@@ -517,20 +517,25 @@ const ChoiceSpec kChoices[] = {
      {L"Off", L"On", nullptr}, &Layout::fullScreen},
     {L"iconStyle", L"Icon style", {L"color", L"glass", nullptr},
      {L"Color", L"Glass", nullptr}, &Layout::iconStyle},
+    {L"liveTileAnimation", L"Live tile animation", {L"slide", L"flip", nullptr},
+     {L"Slide", L"3D flip", nullptr}, &Layout::tileAnimation},
 };
 // The kChoices entry of the Background row, whose Picture value has a
 // Background picture child row (ShowCustomizeStart).
 constexpr int kBackgroundChoice = 2;
 // The kChoices entries for full screen mode, which the tile area menu sets
-// (ChooseAppearance) and Customize Start leaves out, and for icon style.
+// (ChooseAppearance) and Customize Start leaves out, for icon style and for
+// live tile animation.
 constexpr int kFullScreenChoice = 3;
 constexpr int kIconStyleChoice = 4;
-static_assert(std::size(kChoices) == 5, "kUnsetColumns follows their bits");
+constexpr int kAnimationChoice = 5;
+static_assert(std::size(kChoices) == 6, "kUnsetColumns follows their bits");
 
 // The Windhawk settings that Customize Start replaced, as ReadOldSettings
-// found them: 0 columns, choice -1 or a blank picture for none.
+// found them: 0 columns or cells, choice -1 or a blank picture for none.
 struct OldSettings {
     int columns = 0;
+    int cells = 0;
     std::array<int, std::size(kChoices)> choices;
     std::wstring picture;
     OldSettings() { choices.fill(-1); }
@@ -817,7 +822,7 @@ void RunFromWindowThread(HWND hwnd, void (*proc)());
 void FinishUnload();
 std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
-bool SyncGrid();
+bool SyncGrid(bool reflow = true);
 double FullScreenPadding();
 uint32_t SteamAppId(std::wstring const& id);
 double GroupSpacing();
@@ -1210,6 +1215,66 @@ void ReflowTiles(std::vector<Tile>& tiles) {
 }
 
 
+// Each group's tiles' cells by group key and tile id, in the order the
+// group holds them, as RecordTileCells took them for RestoreTileCells.
+using TileCells = std::map<std::pair<uint64_t, std::wstring>,
+                           std::vector<std::pair<int, int>>>;
+
+
+// TILE CELL RECORDER
+// Records the cells of every tile of `groups`, missing ones included, for
+// RestoreTileCells.
+TileCells RecordTileCells(std::vector<Group> const& groups) {
+    TileCells cells;
+    for (auto const& g : groups) {
+        for (auto const* list : {&g.tiles, &g.missing}) {
+            for (auto const& t : *list) {
+                cells[{g.key, t.id}].push_back({t.row, t.col});
+            }
+        }
+    }
+    return cells;
+}
+
+
+// TILE CELL RESTORER
+// Restores the cells `cells` recorded onto the tiles of `groups` still in the
+// same group, keeping every other change to them, and places the rest in
+// g_grid.cells across: a new tile in its group's first free cell
+// (ArrangeTiles), a new group's tiles by ReflowTiles.
+void RestoreTileCells(std::vector<Group>& groups, TileCells cells) {
+    // Takes the next recorded cells of tile `t` of group `g`, false for none.
+    auto take = [&](Group const& g, Tile& t) {
+        auto it = cells.find({g.key, t.id});
+        if (it == cells.end() || it->second.empty()) {
+            return false;
+        }
+        std::tie(t.row, t.col) = it->second.front();
+        it->second.erase(it->second.begin());
+        return true;
+    };
+    for (auto& g : groups) {
+        bool known = false, added = false;
+        for (auto& t : g.tiles) {
+            if (take(g, t)) {
+                known = true;
+            } else {
+                t.row = t.col = -1;
+                added = true;
+            }
+        }
+        for (auto& t : g.missing) take(g, t);
+        if (!known) {
+            ReflowTiles(g.tiles);
+        }
+        // Not on an unchanged group, which is already arranged as recorded.
+        if (added) {
+            ArrangeTiles(g.tiles, -1);
+        }
+    }
+}
+
+
 
 // =============================================================================
 // LOGGING AND PERSISTENCE
@@ -1543,6 +1608,7 @@ std::string LayoutToJson(Layout const& layout, int cells) {
     // Written even when blank, so MigrateSettings never copies it again.
     root.SetNamedValue(L"backgroundPicture",
                        wj::JsonValue::CreateStringValue(layout.picture));
+    // LayoutFromJson reads it back as Tiles per group too.
     root.SetNamedValue(L"cells", wj::JsonValue::CreateNumberValue(cells));
     wj::JsonArray jgroups;
     for (auto const& g : groups) {
@@ -1781,6 +1847,9 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
     }
     // Layouts saved before the tiles per group setting are 6 cells across.
     cells = (int)root.GetNamedNumber(L"cells", 6);
+    // The cells its tiles were arranged for are also its Tiles per group.
+    layout.groupCells = cells == 8 ? 8 : 6;
+    if (!root.HasKey(L"cells")) layout.unset |= kUnsetCells;
     for (auto const& gv : root.GetNamedArray(L"groups", wj::JsonArray())) {
         auto jg = gv.GetObject();
         Group g;
@@ -1796,36 +1865,60 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
 }
 
 
+// Where Windhawk stores this mod's settings, read directly by StoredSetting;
+// the tests point it at a key of their own.
+HKEY g_settingsRoot = HKEY_LOCAL_MACHINE;
+std::wstring g_settingsKey =
+    L"SOFTWARE\\Windhawk\\Engine\\Mods\\" WH_MOD_ID L"\\Settings";
+
+
+// STORED SETTING READER
+// Reads value `name` from Windhawk's registry storage, a number as its
+// decimal digits; nullopt when Windhawk stores none, which Wh_Get*Setting
+// cannot tell from 0 or "" and may not read once its entry has left the
+// settings block.
+std::optional<std::wstring> StoredSetting(std::wstring const& name) {
+    HKEY root = g_settingsRoot;
+    wchar_t const* key = g_settingsKey.c_str();
+    DWORD type = 0, size = 0;
+    if (RegGetValueW(root, key, name.c_str(), RRF_RT_REG_SZ | RRF_RT_REG_DWORD,
+                     &type, nullptr, &size) != ERROR_SUCCESS) {
+        return std::nullopt;
+    }
+    if (type == REG_DWORD) {
+        DWORD number = 0;
+        size = sizeof(number);
+        if (RegGetValueW(root, key, name.c_str(), RRF_RT_REG_DWORD, nullptr,
+                         &number, &size) != ERROR_SUCCESS) {
+            return std::nullopt;
+        }
+        return std::to_wstring(number);
+    }
+    std::wstring value(size / sizeof(wchar_t) + 1, L'\0');
+    size = (DWORD)(value.size() * sizeof(wchar_t));
+    if (RegGetValueW(root, key, name.c_str(), RRF_RT_REG_SZ, nullptr,
+                     value.data(), &size) != ERROR_SUCCESS) {
+        return std::nullopt;
+    }
+    value.resize(wcsnlen(value.c_str(), value.size()));
+    return value;
+}
+
+
 // OLD SETTINGS READER
 // Reads the Windhawk settings that Customize Start replaced, values left in
-// Windhawk's own registry storage after their entries left the settings
-// block; each is unset (0, -1 or blank) where Windhawk holds none.
+// Windhawk's storage after their entries left the settings block
+// (StoredSetting); each is unset (0, -1 or blank) where Windhawk holds none.
 OldSettings ReadOldSettings() {
-    // Windhawk's storage, not an API: Wh_Get*Setting may not read a value
-    // whose entry is no longer in the settings block.
-    static constexpr wchar_t kKey[] =
-        L"SOFTWARE\\Windhawk\\Engine\\Mods\\" WH_MOD_ID L"\\Settings";
     OldSettings old;
-    // Reads string value `name`, "" when it is missing or not a string.
+    // Reads value `name` as text, "" when Windhawk stores none.
     auto text = [](wchar_t const* name) {
-        DWORD size = 0;
-        if (RegGetValueW(HKEY_LOCAL_MACHINE, kKey, name, RRF_RT_REG_SZ, nullptr,
-                         nullptr, &size) != ERROR_SUCCESS || size == 0) {
-            return std::wstring();
-        }
-        std::wstring value(size / sizeof(wchar_t), L'\0');
-        if (RegGetValueW(HKEY_LOCAL_MACHINE, kKey, name, RRF_RT_REG_SZ, nullptr,
-                         value.data(), &size) != ERROR_SUCCESS) {
-            return std::wstring();
-        }
-        value.resize(wcsnlen(value.c_str(), value.size()));
-        return value;
+        return StoredSetting(name).value_or(L"");
     };
-    DWORD columns = 0, size = sizeof(columns);
-    if (RegGetValueW(HKEY_LOCAL_MACHINE, kKey, L"columnCount", RRF_RT_REG_DWORD,
-                     nullptr, &columns, &size) == ERROR_SUCCESS) {
-        old.columns = (int)std::min<DWORD>(columns, kMaxColumns);
-    }
+    old.columns = std::clamp(_wtoi(text(L"columnCount").c_str()), 0, kMaxColumns);
+    // Two cells per Medium tile, as the old setting counted them.
+    std::wstring across = text(L"mediumTilesAcross");
+    old.cells = across == L"4" ? 8 : across == L"3" ? 6 : 0;
     for (size_t i = 0; i < std::size(kChoices); i++) {
         old.choices[i] = IndexOf(kChoices[i].names, text(kChoices[i].key), -1);
     }
@@ -1843,6 +1936,12 @@ bool CopyOldSettings(Layout& layout, OldSettings const& old) {
     if ((layout.unset & kUnsetColumns) && old.columns > 0) {
         layout.columns = old.columns;
         Log(L"[layout] group columns copied from Windhawk: %d", old.columns);
+        copied = true;
+    }
+    if ((layout.unset & kUnsetCells) && old.cells > 0) {
+        layout.groupCells = old.cells;
+        Log(L"[layout] tiles per group copied from Windhawk: %d cells",
+            old.cells);
         copied = true;
     }
     for (size_t i = 0; i < std::size(kChoices); i++) {
@@ -1882,18 +1981,15 @@ enum class LayoutLoad {
 
 
 // LAYOUT LOADER
-// Loads the layout file (LayoutFromJson) into g_layout, first syncing the
-// tile grid to the settings (SyncGrid, which can reflow the layout kept
-// otherwise), migrating old Windhawk settings (MigrateSettings), reconciling
-// its All apps choice, and giving cells to tiles saved without them.
+// Loads the layout file (LayoutFromJson) into g_layout, migrating old
+// Windhawk settings (MigrateSettings), syncing the tile grid to its Tiles per
+// group (SyncGrid), reflowing tiles saved for another, reconciling its All
+// apps choice, and giving cells to tiles saved without them.
 // - Absent: there is no file, or it did not parse, an empty one included,
 //   and was moved aside to layout.json.bad.
 // - Unreadable: it could not be opened, read or moved aside now, so it is
 //   left alone, g_layoutLoaded unchanged, for a later call to try again.
 LayoutLoad LoadLayout() {
-    // First, so the groups below, or SeedLayout's after Absent, are arranged
-    // for the group width the settings ask for.
-    SyncGrid();
     // Whether the file's trouble is logged, as callers retry every 2s.
     static bool logged = false;
     std::wstring path = LayoutPath();
@@ -1942,16 +2038,18 @@ LayoutLoad LoadLayout() {
         return LayoutLoad::Absent;
     }
     logged = false;
+    g_layout = std::move(*layout);
+    g_layoutLoaded = true;
+    bool save = MigrateSettings();
+    // Not reflowed there: the tiles are arranged for `cells`, not the old grid.
+    SyncGrid(false);
     bool reflow = cells != g_grid.cells;
     bool unplaced = false;
-    for (auto& g : layout->groups) {
+    for (auto& g : g_layout.groups) {
         for (auto const& t : g.tiles) unplaced |= t.row < 0 || t.col < 0;
         if (reflow) ReflowTiles(g.tiles);
         ArrangeTiles(g.tiles, -1);
     }
-    g_layout = std::move(*layout);
-    g_layoutLoaded = true;
-    bool save = MigrateSettings();
     save |= ReconcileAllApps();
     if (unplaced) {
         Log(L"[layout] gave cells to tiles saved without them");
@@ -1991,8 +2089,9 @@ void SeedLayout() {
     for (size_t i = 0; g.tiles.size() < 6 && i < g_apps.size(); i++) {
         g.tiles.push_back(NewTile(g_apps[i].id));
     }
-    // Keeps a hamburger click, a resize, the appearance and columns, which
-    // came from Inject or a menu choice before the first layout existed.
+    // Keeps a hamburger click, a resize, the appearance, columns and tiles
+    // per group, which came from Inject or a menu choice before the first
+    // layout existed.
     Layout seeded;
     seeded.allApps = g_layout.allApps;
     seeded.allAppsSeen = g_layout.allAppsSeen;
@@ -2003,6 +2102,8 @@ void SeedLayout() {
     seeded.picture = g_layout.picture;
     seeded.fullScreen = g_layout.fullScreen;
     seeded.iconStyle = g_layout.iconStyle;
+    seeded.tileAnimation = g_layout.tileAnimation;
+    seeded.groupCells = g_layout.groupCells;
     seeded.columns = g_layout.columns;
     g_layout = std::move(seeded);
     g_layout.groups.push_back(std::move(g));
@@ -2027,8 +2128,10 @@ bool EnsureLayout() {
     if (g_names.empty()) {
         return false;
     }
-    // Before the first save, so old Windhawk settings are kept.
+    // Before the first save, so old Windhawk settings are kept, and the
+    // tiles are arranged for the Tiles per group they ask for.
     MigrateSettings();
+    SyncGrid();
     if (g_layout.groups.empty()) {
         SeedLayout();
     } else {
@@ -12797,8 +12900,6 @@ NowPlayingMap g_nowPlaying;
 int g_toastsRendered = 0;
 // The steamNewsDays setting the tiles last rendered with, likewise.
 int g_newsDaysRendered = 0;
-// The liveTileAnimation setting the tiles last rendered with, likewise.
-int g_animationRendered = kAnimSlide;
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 // Tile elements that only an image-load handler reaches, held strongly (see
@@ -14621,7 +14722,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         host.Children().Append(iconFace);
     } else {
         flip = std::make_shared<FlipState>();
-        flip->turn = g_animationRendered == kAnimFlip;
+        flip->turn = g_layout.tileAnimation == kAnimFlip;
         namespace wfn = winrt::Windows::Foundation::Numerics;
         wfn::float3 centre{(float)w / 2, (float)h / 2, 0};
         // From 3 tile heights away: steep enough to read as 3D, and a turning
@@ -17105,7 +17206,8 @@ UIElement BuildNewGroupZone(int column) {
 
 
 // GRID READER
-// Reads the tile grid the settings ask for, in px, zoomed in full screen mode.
+// Reads the tile grid the settings and the layout's Tiles per group ask for,
+// in px, zoomed in full screen mode.
 TileGrid GridFromSettings() {
     TileGrid grid;
     // Windows 10 drew larger tiles in full screen, with icons and names as is.
@@ -17113,7 +17215,7 @@ TileGrid GridFromSettings() {
     grid.small = g_settings.tileSize * grid.zoom;
     grid.gap = g_settings.tileGap * grid.zoom;
     grid.cell = grid.small + grid.gap;
-    grid.cells = g_settings.groupCells;
+    grid.cells = g_layout.groupCells;
     grid.groupWidth = grid.cell * grid.cells;
     grid.columnGap = g_settings.columnGap * grid.zoom;
     grid.groupGap = g_settings.groupGap * grid.zoom;
@@ -17122,10 +17224,11 @@ TileGrid GridFromSettings() {
 
 
 // GRID SYNCER
-// Syncs g_grid to the settings, or during a drag marks the tiles to redraw
-// once it ends instead; returns true when the cells across a group changed,
-// after reflowing every group in g_layout (ReflowTiles) for the caller to save.
-bool SyncGrid() {
+// Syncs g_grid to GridFromSettings, or during a drag marks the tiles to
+// redraw once it ends instead; returns true when the cells across a group
+// changed, after reflowing every group in g_layout (ReflowTiles) unless not
+// asked to `reflow`, for the caller to save.
+bool SyncGrid(bool reflow) {
     TileGrid next = GridFromSettings();
     if (next == g_grid) {
         return false;
@@ -17140,7 +17243,7 @@ bool SyncGrid() {
     Log(L"[grid] %.0fpx tiles, %.0fpx apart, %d cells a group, columns %.0fpx "
         L"apart, groups %.0fpx apart",
         g_grid.small, g_grid.gap, g_grid.cells, g_grid.columnGap, g_grid.groupGap);
-    if (regroup) {
+    if (regroup && reflow) {
         for (auto& g : g_layout.groups) ReflowTiles(g.tiles);
     }
     return regroup;
@@ -17299,7 +17402,6 @@ void RenderTiles() {
     g_chromes.clear();
     g_toastsRendered = g_settings.toasts;
     g_newsDaysRendered = g_settings.steamNewsDays;
-    g_animationRendered = g_settings.tileAnimation;
     HWND wnd = FindStartWindow();
     g_iconScale = WindowDpi(wnd) / 96.0;
     g_newGroupZones.clear();
@@ -20006,17 +20108,18 @@ void ApplyScreenMode() {
 
 
 // APPEARANCE APPLIER
-// Applies a theme, tile style, background, full screen or icon style change
-// at once, without restarting Start: re-themes the root and redraws the
-// tiles, and the list where glass icons change it.
+// Applies a theme, tile style, background, full screen, icon style or live
+// tile animation change at once, without restarting Start: re-themes the
+// root and redraws the tiles, and the list where glass icons change it.
 void ApplyAppearance() {
     Log(L"[theme] theme %s, tiles %s, background %s, full screen %s, "
-        L"icons %s",
+        L"icons %s, live tiles %s",
         kChoices[0].names[g_layout.theme],
         kChoices[1].names[g_layout.tileStyle],
         kChoices[2].names[g_layout.background],
         kChoices[kFullScreenChoice].names[g_layout.fullScreen],
-        kChoices[kIconStyleChoice].names[g_layout.iconStyle]);
+        kChoices[kIconStyleChoice].names[g_layout.iconStyle],
+        kChoices[kAnimationChoice].names[g_layout.tileAnimation]);
     // First, as the frame's corners follow it (RoundFrame).
     ApplyScreenMode();
     ApplyTheme();
@@ -20133,24 +20236,48 @@ void PreviewAppearance(int choice, int value) {
 }
 
 
+// TILES PER GROUP PREVIEWER
+// Previews Tiles per group as `cells` across a group without saving it:
+// reflows the tiles into it, or on a return to `opening`, the cells on the
+// dialog's opening, restores `tileCells`, the tiles' cells then.
+void PreviewGroupCells(int cells, int opening, TileCells const& tileCells) {
+    if (cells == g_layout.groupCells) {
+        return;
+    }
+    g_layout.groupCells = cells;
+    // Synced here rather than by RenderTiles, which would save the reflow.
+    SyncGrid(cells != opening);
+    // Reflowing back would not undo the first reflow exactly, and only the
+    // cells go back, so a tile pinned or unpinned meanwhile stays so.
+    if (cells == opening) {
+        RestoreTileCells(g_layout.groups, tileCells);
+    }
+    RedrawTiles();
+}
+
+
 // CUSTOMIZE START SHOWER
-// Shows the Customize Start dialog: Theme, Tile style, Background, Icon
-// style and Group columns, each previewed at once, then Open buttons for
-// Windows' Start and Colors settings pages; OK saves the choices, and Cancel
-// puts them back as they were on opening.
+// Shows the Customize Start dialog: Appearance, Layout and More settings
+// sections whose choices are previewed at once, the last holding Open
+// buttons for Windows' Start and Colors settings pages; OK saves the
+// choices, and Cancel puts them back as they were on opening.
 void ShowCustomizeStart() {
-    // Each choice's value on opening, then the columns and picture.
+    // Each choice's value on opening, then the columns, tiles per group,
+    // the tiles' cells for those and the picture.
     std::vector<int> before;
     for (auto const& spec : kChoices) {
         before.push_back(g_layout.*spec.field);
     }
     int columns = g_layout.columns;
+    int cells = g_layout.groupCells;
+    auto tileCells =
+        std::make_shared<TileCells>(RecordTileCells(g_layout.groups));
     std::wstring picture = g_layout.picture;
     // Set once OK or Cancel ends the dialog, as the picture box can still
     // commit after that, as it loses focus.
     auto done = std::make_shared<bool>(false);
     auto page = std::make_shared<SettingsPage>();
-    page->fill = [done](xc::StackPanel const& rows) {
+    page->fill = [done, cells, tileCells](xc::StackPanel const& rows) {
         // Makes kChoices[`ci`]'s dropdown, which previews each pick.
         auto choice = [](int ci) {
             std::vector<std::wstring> names;
@@ -20160,6 +20287,7 @@ void ShowCustomizeStart() {
             return SettingsDropdown(names, g_layout.*kChoices[ci].field,
                                     [ci](int v) { PreviewAppearance(ci, v); });
         };
+        rows.Children().Append(SettingsHeading(L"Appearance", true));
         rows.Children().Append(RowCard(
             L"Theme", L"Light or dark. Automatic follows Windows' app mode.",
             choice(0)));
@@ -20206,6 +20334,13 @@ void ShowCustomizeStart() {
             L"turns them white, so the tile's color shows through.",
             choice(kIconStyleChoice)));
         rows.Children().Append(RowCard(
+            L"Live tile animation",
+            L"How a live tile moves to its next face. Slide pushes the next "
+            L"face up into place, as Windows 10 did. 3D flip turns the tile "
+            L"over like a card, as Windows Phone did.",
+            choice(kAnimationChoice)));
+        rows.Children().Append(SettingsHeading(L"Layout"));
+        rows.Children().Append(RowCard(
             L"Group columns",
             L"How many group columns the tile area asks for. Start shows as "
             L"many as fit on the screen.",
@@ -20213,6 +20348,17 @@ void ShowCustomizeStart() {
                 g_layout.columns = n;
                 RedrawTiles();
             })));
+        rows.Children().Append(RowCard(
+            L"Tiles per group",
+            L"How many Medium tiles fit across a group. Changing it keeps "
+            L"every tile, flowing them in reading order into the wider or "
+            L"narrower groups.",
+            SettingsDropdown({L"3 Medium tiles", L"4 Medium tiles"},
+                             g_layout.groupCells == 8 ? 1 : 0,
+                             [cells, tileCells](int v) {
+                PreviewGroupCells(v ? 8 : 6, cells, *tileCells);
+            })));
+        rows.Children().Append(SettingsHeading(L"More settings"));
         // Each label names the toggle ReadStartSettings, TrackDocsOn,
         // UpdateCompanionButton or OnColorValuesChanged follows; Launch
         // closes Start, as a folder button does, and leaves the dialog open
@@ -20247,7 +20393,7 @@ void ShowCustomizeStart() {
         *done = true;
         if (g_layoutLoaded) SaveLayout();
     };
-    page->cancel = [done, before, columns, picture] {
+    page->cancel = [done, before, columns, cells, tileCells, picture] {
         *done = true;
         bool appearance = false;
         if (g_layout.picture != picture) {
@@ -20263,8 +20409,11 @@ void ShowCustomizeStart() {
             appearance |= c != before[ci];
             c = before[ci];
         }
-        bool regroup = g_layout.columns != columns;
+        bool regroup = g_layout.columns != columns ||
+                       g_layout.groupCells != cells;
         g_layout.columns = columns;
+        // The tiles' cells on opening, not a reflow back (PreviewGroupCells).
+        PreviewGroupCells(cells, cells, *tileCells);
         if (appearance) {
             ApplyAppearance();
         } else if (regroup) {
@@ -23479,53 +23628,113 @@ std::wstring StringSetting(wchar_t const* name) {
 }
 
 
+// SECTIONED SETTINGS DETECTOR
+// Detects whether Windhawk stores any nested "section.key" name, which only
+// a save of the settings page writes (StoredSetting's key).
+bool SectionedSettingsStored() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(g_settingsRoot, g_settingsKey.c_str(), 0,
+                      KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    bool found = false;
+    wchar_t name[256];
+    for (DWORD i = 0; !found; i++) {
+        DWORD length = (DWORD)std::size(name);
+        LONG result = RegEnumValueW(key, i, name, &length, nullptr, nullptr,
+                                    nullptr, nullptr);
+        if (result == ERROR_NO_MORE_ITEMS) {
+            break;
+        }
+        found = result == ERROR_SUCCESS && wcschr(name, L'.') != nullptr;
+    }
+    RegCloseKey(key);
+    return found;
+}
+
+
+// SETTING NAME PICKER
+// Picks the name to read setting `key` of `section` under: the old flat
+// `key` while no nested name is stored at all (`sectioned` false) and
+// Windhawk stores `key` (`stored`, StoredSetting), else "section.key".
+//
+// The page may store only values that differ from their defaults, so once
+// it has been saved it alone decides, and a flat value it never showed
+// cannot outlive a default picked there.
+//
+// Example: with only flipSeconds stored, flipSeconds; once the page saved
+// position.startPosition, liveTiles.flipSeconds, read as its default.
+template <class Stored>
+std::wstring PickSettingName(wchar_t const* section, wchar_t const* key,
+                             bool sectioned, Stored const& stored) {
+    if (!sectioned && stored(std::wstring(key))) {
+        return key;
+    }
+    return std::wstring(section) + L"." + key;
+}
+
+
 // SETTINGS LOADER
 // Loads the Windhawk settings into g_settings, clamped to their ranges, with
 // a missing value at its default; safe on any thread.
 void LoadSettings() {
-    // Windhawk stores only values changed on its settings page, and a missing
-    // number reads 0, which is outside every range here.
-    auto number = [](wchar_t const* name, int fallback, int lo, int hi) {
-        int v = Wh_GetIntSetting(name);
+    bool sectioned = SectionedSettingsStored();
+    // Reads setting `key` of `section` as text, an old flat value from
+    // storage, as Windhawk may not read a name its block no longer has.
+    auto text = [sectioned](wchar_t const* section, wchar_t const* key) {
+        std::wstring name =
+            PickSettingName(section, key, sectioned, StoredSetting);
+        return name == key ? StoredSetting(name).value_or(L"")
+                           : StringSetting(name.c_str());
+    };
+    // Reads it as a number likewise, a missing one reading 0, which is
+    // outside every range here or, for edgePadding, its default.
+    auto number = [sectioned](wchar_t const* section, wchar_t const* key,
+                              int fallback, int lo, int hi) {
+        std::wstring name =
+            PickSettingName(section, key, sectioned, StoredSetting);
+        int v = name == key ? _wtoi(StoredSetting(name).value_or(L"").c_str())
+                            : Wh_GetIntSetting(name.c_str());
         return v ? std::clamp(v, lo, hi) : fallback;
     };
-    g_settings.feedRefreshMin = number(L"feedRefreshMinutes", 15, 1, 1440);
-    g_settings.steamNewsDays = number(L"steamNewsDays", 7, 1, 365);
-    g_settings.pollSec = number(L"notificationPollSeconds", 10, 2, 300);
-    g_settings.flipSec = number(L"flipSeconds", 6, 2, 60);
-    g_settings.toasts = number(L"recentToasts", 5, 1, 20);
-    g_settings.tileSize = number(L"tileSize", 48, 24, 120);
-    g_settings.tileGap = number(L"tileGap", 4, 1, 24);
-    g_settings.columnGap = number(L"groupColumnGap", 32, 1, 160);
-    g_settings.groupGap = number(L"groupGap", 24, 8, 96);
-    g_settings.fullScreenScale = number(L"fullScreenTileScale", 125, 100, 200);
-    g_settings.fullAppColumns = number(L"fullScreenAppColumns", 3, 1, 6);
-    // Two cells per Medium tile; a missing value reads "", which is 3.
-    g_settings.groupCells = StringSetting(L"mediumTilesAcross") == L"4" ? 8 : 6;
+    g_settings.flipSec = number(L"liveTiles", L"flipSeconds", 6, 2, 60);
+    g_settings.pollSec =
+        number(L"liveTiles", L"notificationPollSeconds", 10, 2, 300);
+    g_settings.toasts = number(L"liveTiles", L"recentToasts", 5, 1, 20);
+    g_settings.feedRefreshMin =
+        number(L"liveTiles", L"feedRefreshMinutes", 15, 1, 1440);
+    g_settings.steamNewsDays = number(L"liveTiles", L"steamNewsDays", 7, 1, 365);
+    g_settings.tileSize = number(L"tiles", L"tileSize", 48, 24, 120);
+    g_settings.tileGap = number(L"tiles", L"tileGap", 4, 1, 24);
+    g_settings.columnGap = number(L"tiles", L"groupColumnGap", 32, 1, 160);
+    g_settings.groupGap = number(L"tiles", L"groupGap", 24, 8, 96);
+    g_settings.edgePadding = number(L"position", L"edgePadding", 0, 0, 200);
+    g_settings.fullScreenScale =
+        number(L"fullScreenMode", L"fullScreenTileScale", 125, 100, 200);
+    g_settings.fullAppColumns =
+        number(L"fullScreenMode", L"fullScreenAppColumns", 3, 1, 6);
     // Indexes a string setting's value among `names`, the default first, so a
     // missing or unknown value reads 0.
-    auto option = [](wchar_t const* name, std::initializer_list<wchar_t const*> names) {
-        std::wstring value = StringSetting(name);
+    auto option = [&](wchar_t const* section, wchar_t const* key,
+                      std::initializer_list<wchar_t const*> names) {
+        std::wstring value = text(section, key);
         int index = 0;
         for (int i = 0; i < (int)names.size(); i++) {
             if (value == names.begin()[i]) index = i;
         }
         return index;
     };
-    g_settings.position = option(L"startPosition", {L"startButton", L"windows", L"fixed"});
-    g_settings.across = option(L"horizontalPosition", {L"left", L"center", L"right"});
-    g_settings.upDown = option(L"verticalPosition", {L"bottom", L"middle", L"top"});
-    g_settings.tileAnimation =
-        option(L"liveTileAnimation", {L"slide", L"flip"});
-    // 0 is both the default and what a missing value reads.
-    g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
-    Log(L"[settings] feeds every %dmin, poll every %ds, flip every %ds by %s, "
-        L"%d toasts, %d cells a group, %dpx tiles %dpx apart, columns %dpx "
-        L"apart, groups %dpx apart",
+    g_settings.position = option(L"position", L"startPosition",
+                                 {L"startButton", L"windows", L"fixed"});
+    g_settings.across = option(L"position", L"horizontalPosition",
+                               {L"left", L"center", L"right"});
+    g_settings.upDown = option(L"position", L"verticalPosition",
+                               {L"bottom", L"middle", L"top"});
+    Log(L"[settings] feeds every %dmin, poll every %ds, flip every %ds, "
+        L"%d toasts, %dpx tiles %dpx apart, columns %dpx apart, groups %dpx "
+        L"apart",
         g_settings.feedRefreshMin.load(), g_settings.pollSec.load(),
-        g_settings.flipSec.load(),
-        g_settings.tileAnimation == kAnimFlip ? L"3D flip" : L"slide",
-        g_settings.toasts.load(), g_settings.groupCells.load(),
+        g_settings.flipSec.load(), g_settings.toasts.load(),
         g_settings.tileSize.load(), g_settings.tileGap.load(),
         g_settings.columnGap.load(), g_settings.groupGap.load());
     Log(L"[settings] position %d (across %d, up and down %d), edge padding "
@@ -23538,9 +23747,8 @@ void LoadSettings() {
 
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: redraws the tiles for a new
-// tile grid, toast count, Steam news age or live tile animation, pulls each
-// live tile's next flip within the new interval, and places Start again
-// (ApplyPlacement).
+// tile grid, toast count or Steam news age, pulls each live tile's next flip
+// within the new interval, and places Start again (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
@@ -23548,7 +23756,6 @@ void ApplySettings() {
     }
     if (g_settings.toasts != g_toastsRendered ||
         g_settings.steamNewsDays != g_newsDaysRendered ||
-        g_settings.tileAnimation != g_animationRendered ||
         GridFromSettings() != g_grid) {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();

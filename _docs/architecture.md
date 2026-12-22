@@ -122,7 +122,7 @@ FrameRoot and build the UI if the mod's root is not there. So:
 | `g_fileSources`, `g_pendingFiles` | UI to files, back | `g_filesMutex` | Sources to read, what was read |
 | `g_jumpQueue`, `g_jumpCache`, `g_thumbIds` | both ways | `g_jumpMutex` | Read requests and Jump Lists |
 | `g_taskbarQueue`, `g_taskbarStates` | both ways | `g_taskbarMutex` | Pin tasks and states |
-| `g_settings` | any | atomics | Windhawk settings (`LoadSettings`) |
+| `g_settings` | any | atomics | Windhawk settings (`LoadSettings`, nested names with a flat-name fallback) |
 
 The pending slots hold a `shared_ptr` that the UI thread swaps out, so no
 thread waits on the UI. Pixels cross as bytes in an `AppEntry` or
@@ -217,7 +217,8 @@ picture (`ShowFallbackPicture`).
 
 Two functions draw everything that changes:
 
-- `RenderTiles` syncs the grid to the settings (`SyncGrid`), then rebuilds
+- `RenderTiles` syncs the grid to the settings and Tiles per group
+  (`SyncGrid`), then rebuilds
   every group column, group and tile from `g_layout` and the live data. It
   also tells the other threads what to read: `g_feedUrls` and `g_tileApps`,
   `g_thumbIds`, `PublishFileSources` and `RequestWebsites`. Last, it
@@ -310,8 +311,9 @@ differ from their default:
   It writes `layout.json.part` and renames it over the file
   (`WriteFileAtomic`), so an interrupted or failed save leaves the old
   file whole.
-- `LoadLayout` syncs the grid first, clamps values, reflows groups saved at
-  another `cells`, and answers one of three ways. Loaded sets
+- `LoadLayout` clamps values, migrates old settings, syncs the grid to the
+  layout's Tiles per group, reflows groups saved at another `cells`, and
+  answers one of three ways. Loaded sets
   `g_layoutLoaded`. Absent means there is no file, or one that did not
   parse (an empty one, or a value of the wrong type), which it has moved
   aside to `layout.json.bad`. Unreadable means the file could not be
@@ -327,8 +329,9 @@ differ from their default:
   well-known ids, topped up to 6 tiles.
 
 **Settings that Start sets.** The appearance choices are plain values in
-`Layout`, described in `kChoices`, and with the column count and
-background picture they live in layout.json alone (CLAUDE.md, "Settings
+`Layout`, described in `kChoices`, and with the column count, tiles per
+group (`groupCells`, saved as `cells`) and background picture they live in
+layout.json alone (CLAUDE.md, "Settings
 that Start also changes"). `LayoutFromJson` marks each one the file lacks
 in `unset`, ignoring the `*Setting` last-seen keys older versions wrote,
 and `MigrateSettings` fills those once from the old Windhawk values
@@ -547,8 +550,8 @@ tile's in place.
 `AttachLiveFaces` stacks the faces in a clipped host and registers a
 `FlipState` in `g_flips`. `OnFlipTick` runs every second and flips each
 tile whose time has come, next after `FlipDelay`. The Live tile animation
-setting is read when tiles render (`g_animationRendered`), since each
-animation builds the faces differently:
+(`Layout::tileAnimation`) is read when tiles render, since each animation
+builds the faces differently, so a change redraws them (`ApplyAppearance`):
 
 - **Slide.** `Flip` runs a Storyboard moving the old face's
   `TranslateTransform` up and out and the new one into place, in 700ms.
@@ -606,11 +609,17 @@ The settings controls:
 Every control edits `g_layout` directly, so changes show at once. OK keeps
 them (`SubmitSettings`); Cancel runs the page's `cancel`.
 
-- **Customize Start** (`ShowCustomizeStart`): a choice calls
-  `PreviewAppearance`, which sets its value and runs `ApplyAppearance`; a
-  picture goes through `ChooseBackgroundPicture`. Cancel restores every
-  value as it was on opening. Its last two rows only `Launch`
-  `ms-settings:personalization-start` and `ms-settings:colors`.
+- **Customize Start** (`ShowCustomizeStart`): Appearance, Layout and More
+  settings sections. A choice calls `PreviewAppearance`, which sets its
+  value and runs `ApplyAppearance`; a picture goes through
+  `ChooseBackgroundPicture`. Tiles per group goes through
+  `PreviewGroupCells`, which syncs the grid and reflows the tiles itself, so
+  that `RenderTiles` saves nothing, and on a return to the opening value
+  puts back the cells each tile had on opening (`RestoreTileCells`), so a
+  tile pinned, unpinned or gone missing meanwhile stays so. Cancel restores
+  every value as it was on opening, the cells included. More settings'
+  two rows only `Launch` `ms-settings:personalization-start` and
+  `ms-settings:colors`.
 - **Customize tile** (`ShowCustomizeTile`) keeps a `TileEdit`, with a copy
   of the tile's group from before. `FillTileRows` builds the rows for that
   tile: Website (Link) on a website tile, Appearance, the sources it
@@ -685,7 +694,7 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
-| `TileGrid` | 48px tiles, 4px gaps, 6 cells | Grid sizes, all Windhawk settings |
+| `TileGrid` | 48px tiles, 4px gaps, 6 cells | Grid sizes, Windhawk settings but the cells, which are Tiles per group (`Layout::groupCells`) |
 | `kSpanCols`, `kSpanRows` | 1x1, 2x2, 4x2, 4x4 | Small, Medium, Wide, Large |
 | `kRailWidth`, `kListWidth` | 48px, 280px | Left rail, All apps list |
 | `kStartHeight`, `kMinStartHeight` | 680px, 400px | Default and least height |

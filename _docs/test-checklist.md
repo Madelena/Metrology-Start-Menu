@@ -90,8 +90,23 @@ below damages the layout, close Start, copy the backup over
       inset 4px from the rail's sides, and the account picture is whole; in
       Metro it fills the rail's width.
       Press Cancel: everything goes back.
+- [ ] Customize Start shows Appearance (Theme, Tile style, Background,
+      Icon style, Live tile animation), Layout (Group columns, Tiles per
+      group) and More settings (the two Windows settings rows) headings.
 - [ ] Open Customize Start again, move the Group columns slider, press OK.
       The column count stays after Start is closed and opened.
+- [ ] Customize Start, Live tile animation: pick the other one; live tiles
+      flip the new way at once. Press Cancel: they flip the old way again.
+- [ ] Customize Start, Tiles per group: pick 4 Medium tiles; the groups
+      widen and their tiles reflow at once. Pick 3 again: every tile is back
+      exactly where it was. Pick 4 and press Cancel: same. Pick 4 and press
+      OK: groups stay 8 cells after Start is closed and opened.
+- [ ] After updating from 0.18.0 or earlier: live tiles keep the animation
+      and groups keep the width the old Windhawk settings had.
+- [ ] Windhawk's Settings tab shows the Live tiles, Tiles and groups, Start
+      position and Full screen mode sections, and no Live tile animation or
+      Tiles per group. Values set before the sections existed, such as a
+      fixed Start position, still apply before the page is saved.
 - [ ] In Customize Start, change Theme, then press Open on Windows Start
       settings: Settings > Personalization > Start opens and Start closes.
       Open Start: Customize Start is still open with the new Theme showing.
