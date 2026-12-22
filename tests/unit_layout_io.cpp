@@ -480,6 +480,26 @@ TEST(LayoutFromJson_AllAppsKeys) {
 }
 
 
+// TILE BLUR KEY TEST
+// Checks that Tile blur reads off when absent and round-trips when on, and
+// that LayoutToJson writes it only when on.
+TEST(LayoutJson_TileBlurKey) {
+    int cells = 0;
+    std::optional<Layout> off = LayoutFromJson(OneGroupJson(""), cells);
+    CHECK(off && !off->tileBlur);
+    if (off) {
+        CHECK(LayoutToJson(*off, cells).find("tileBlur") == std::string::npos);
+        off->tileBlur = true;
+        std::string out = LayoutToJson(*off, cells);
+        CHECK(out.find("\"tileBlur\":true") != std::string::npos);
+        std::optional<Layout> on = LayoutFromJson(out, cells);
+        CHECK(on && on->tileBlur && LayoutToJson(*on, cells) == out);
+    }
+    std::optional<Layout> wrong = LayoutFromJson("{\"tileBlur\":false}", cells);
+    CHECK(wrong && !wrong->tileBlur);
+}
+
+
 // OLD SETTINGS MIGRATION TEST
 // Checks that LayoutFromJson marks each choice layout.json lacks, older
 // layouts' last-seen *Setting keys ignored, and that CopyOldSettings copies

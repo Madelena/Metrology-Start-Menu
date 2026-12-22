@@ -462,6 +462,8 @@ struct Layout {
     int fullScreen = 0;
     int iconStyle = 0;
     int tileAnimation = kAnimSlide;
+    // Tile blur: Fluent tiles blur what lies behind them (AddTileBlur).
+    bool tileBlur = false;
     // Tiles per group, in cells across a group: 6 or 8, two per Medium tile.
     int groupCells = 6;
     // The background picture, a full path or http(s) URL (PictureSource).
@@ -863,6 +865,7 @@ void ApplyTheme(bool dialog = true);
 void ApplyAppearance();
 bool ChooseBackgroundPicture(std::wstring const& text);
 std::wstring PictureSource(std::wstring const& text);
+void AddTileBlur(xc::Grid const& card, double w, double h);
 
 
 // START DISPATCHER READER
@@ -1606,6 +1609,10 @@ std::string LayoutToJson(Layout const& layout, int cells) {
         root.SetNamedValue(
             spec.key, wj::JsonValue::CreateStringValue(spec.names[layout.*spec.field]));
     }
+    // Written only when on, so a layout without it saves as it always has.
+    if (layout.tileBlur) {
+        root.SetNamedValue(L"tileBlur", wj::JsonValue::CreateBooleanValue(true));
+    }
     // Written even when blank, so MigrateSettings never copies it again.
     root.SetNamedValue(L"backgroundPicture",
                        wj::JsonValue::CreateStringValue(layout.picture));
@@ -1841,6 +1848,7 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
             IndexOf(spec.names, root.GetNamedString(spec.key, L""), 0);
         if (!root.HasKey(spec.key)) layout.unset |= 1 << i;
     }
+    layout.tileBlur = root.GetNamedBoolean(L"tileBlur", false);
     layout.picture = root.GetNamedString(L"backgroundPicture", L"");
     if (!root.HasKey(L"backgroundPicture") &&
         !root.HasKey(L"backgroundPictureSetting")) {
@@ -2104,6 +2112,7 @@ void SeedLayout() {
     seeded.fullScreen = g_layout.fullScreen;
     seeded.iconStyle = g_layout.iconStyle;
     seeded.tileAnimation = g_layout.tileAnimation;
+    seeded.tileBlur = g_layout.tileBlur;
     seeded.groupCells = g_layout.groupCells;
     seeded.columns = g_layout.columns;
     g_layout = std::move(seeded);
@@ -16527,9 +16536,9 @@ void ShowSteamPicker(uint64_t key) {
 
 // TILE BUILDER
 // Builds one tile at its cell on the group canvas: the tile style's fill,
-// corners and elevation (TileFill, AddElevation), Reveal (AddReveal), icon,
-// label or a Steam game's art (SteamArtFace), tap to launch, drag to move,
-// and the tile menu on right-click;
+// corners, elevation and blur (TileFill, AddElevation, AddTileBlur), Reveal
+// (AddReveal), icon, label or a Steam game's art (SteamArtFace), tap to
+// launch, drag to move, and the tile menu on right-click;
 // `revealFrame` is the group canvas's frame in the tile area's Reveal, and a
 // `preview`, Customize Tile's (BuildTilePreview), is only looked at, so it
 // has no Reveal, tooltip, tap, menu or drag.
@@ -16610,6 +16619,17 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     auto staticFace = steam ? SteamArtFace(iconFace, *steam, tile, *chrome, w, h)
                             : iconFace;
     auto flip = AttachLiveFaces(t, tile, chrome, staticFace);
+    // Off while SwitchBackdrop shows Flat color, as Windows' blur is.
+    if (fluent && g_layout.tileBlur && g_backdropTransparency) {
+        // A 3D flip's cards hold the fill and turn, so each gets the blur.
+        if (flip && flip->turn) {
+            for (auto const& card : flip->faces) {
+                AddTileBlur(card.as<xc::Grid>(), w, h);
+            }
+        } else {
+            AddTileBlur(t, w, h);
+        }
+    }
     if (fluent) {
         // A 3D flip's cards carry the stroke, and its turn fades the shadow.
         bool turns = flip && flip->turn;
@@ -19405,12 +19425,11 @@ constexpr float kAcrylicBlur = 30;
 constexpr float kAcrylicSaturation = 1.25f;
 
 
-// BACKDROP EFFECT BRUSH MAKER
-// Makes acrylic's brush: what lies behind Start, from a backdrop brush,
-// blurred and saturated (kAcrylicBlur, kAcrylicSaturation).
-// A host backdrop brush showed only the tint in Start, while the Windows 11
-// Start Menu Styler's blur, a backdrop brush with the same effects, works.
-wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
+// BACKDROP EFFECT FACTORY MAKER
+// Makes the effect factory of acrylic's recipe, a blur then a saturation
+// (kAcrylicBlur, kAcrylicSaturation), whose brushes take what to blur as
+// their "backdrop" source.
+wc::CompositionEffectFactory BackdropEffectFactory(wc::Compositor const& compositor) {
     using wf::PropertyValue;
     wc::CompositionEffectSourceParameter backdrop(L"backdrop");
     // Optimization 1 is balanced; border mode 1 is hard, so edges stay opaque.
@@ -19436,11 +19455,64 @@ wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
                                 PropertyValue::CreateUInt32(1),
                                 PropertyValue::CreateBoolean(true)},
                                blur);
-    auto factory = compositor.CreateEffectFactory(
+    return compositor.CreateEffectFactory(
         saturate.as<winrt::Windows::Graphics::Effects::IGraphicsEffect>());
-    auto brush = factory.CreateBrush();
+}
+
+
+// BACKDROP EFFECT BRUSH MAKER
+// Makes acrylic's brush: what lies behind Start, from a backdrop brush,
+// blurred and saturated (BackdropEffectFactory).
+// A host backdrop brush showed only the tint in Start, while the Windows 11
+// Start Menu Styler's blur, a backdrop brush with the same effects, works.
+wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
+    auto brush = BackdropEffectFactory(compositor).CreateBrush();
     brush.SetSourceParameter(L"backdrop", compositor.CreateBackdropBrush());
     return brush;
+}
+
+
+// Tile blur's effect factory, compiled once for every tile's brush, and
+// whether a tile's blur has failed since, logged only the first time.
+wc::CompositionEffectFactory g_tileBlurFactory{nullptr};
+bool g_tileBlurFailed = false;
+
+
+// TILE BLUR ADDER
+// Adds Tile blur to `card`, a Fluent tile or a 3D flip's card `w` by `h` px:
+// moves its fill onto a rounded Border over a sprite that blurs what lies
+// behind it, both under its children; on failure it logs and leaves `card`.
+void AddTileBlur(xc::Grid const& card, double w, double h) {
+    try {
+        auto compositor =
+            Hosting::ElementCompositionPreview::GetElementVisual(card).Compositor();
+        if (!g_tileBlurFactory) {
+            g_tileBlurFactory = BackdropEffectFactory(compositor);
+        }
+        auto brush = g_tileBlurFactory.CreateBrush();
+        brush.SetSourceParameter(L"backdrop", compositor.CreateBackdropBrush());
+        auto sprite = compositor.CreateSpriteVisual();
+        sprite.Brush(brush);
+        sprite.Size({(float)w, (float)h});
+        RoundCorners(sprite, kTileRadius, {(float)w, (float)h});
+        xc::Grid blurHost;
+        blurHost.IsHitTestVisible(false);
+        Hosting::ElementCompositionPreview::SetElementChildVisual(blurHost, sprite);
+        xc::Border fill;
+        fill.Background(card.Background());
+        fill.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
+        fill.IsHitTestVisible(false);
+        // Clear, not null, so the card is still hit where its faces are not.
+        card.Background(Brush(0, 0, 0, 0));
+        card.Children().InsertAt(0, fill);
+        card.Children().InsertAt(0, blurHost);
+    } catch (winrt::hresult_error const& e) {
+        if (!g_tileBlurFailed) {
+            Log(L"[tiles] tile blur failed, tiles left unblurred: %08X",
+                e.code().value);
+        }
+        g_tileBlurFailed = true;
+    }
 }
 
 
@@ -20264,7 +20336,7 @@ void PreviewGroupCells(int cells, int opening, TileCells const& tileCells) {
 // choices, and Cancel puts them back as they were on opening.
 void ShowCustomizeStart() {
     // Each choice's value on opening, then the columns, tiles per group,
-    // the tiles' cells for those and the picture.
+    // the tiles' cells for those, the picture and Tile blur.
     std::vector<int> before;
     for (auto const& spec : kChoices) {
         before.push_back(g_layout.*spec.field);
@@ -20274,6 +20346,7 @@ void ShowCustomizeStart() {
     auto tileCells =
         std::make_shared<TileCells>(RecordTileCells(g_layout.groups));
     std::wstring picture = g_layout.picture;
+    bool blur = g_layout.tileBlur;
     // Set once OK or Cancel ends the dialog, as the picture box can still
     // commit after that, as it loses focus.
     auto done = std::make_shared<bool>(false);
@@ -20297,6 +20370,22 @@ void ShowCustomizeStart() {
             L"Metro fills tiles with the accent color, with square corners. "
             L"Fluent uses the theme's surface color, with rounded corners.",
             choice(1)));
+        auto blurRow = RowCard(
+            L"Tile blur",
+            L"Fluent tiles blur what lies behind them, like frosted glass. "
+            L"Off while Transparency effects is off, unless Background is "
+            L"Picture.",
+            SettingsSwitch(g_layout.tileBlur, [](bool on) {
+                g_layout.tileBlur = on;
+                Log(L"[theme] tile blur %s", on ? L"on" : L"off");
+                RedrawTiles();
+            }));
+        // Usable only while Tile style is Fluent, which redraws the dialog.
+        if (g_layout.tileStyle != kFluent) {
+            blurRow.Opacity(0.4);
+            blurRow.IsHitTestVisible(false);
+        }
+        rows.Children().Append(blurRow);
         SettingsGroup(rows, L"background", L"Background",
                       L"The material behind Start. Mica needs Windows 11, and "
                       L"both it and Acrylic show as flat color while "
@@ -20394,9 +20483,10 @@ void ShowCustomizeStart() {
         *done = true;
         if (g_layoutLoaded) SaveLayout();
     };
-    page->cancel = [done, before, columns, cells, tileCells, picture] {
+    page->cancel = [done, before, columns, cells, tileCells, picture, blur] {
         *done = true;
-        bool appearance = false;
+        bool appearance = g_layout.tileBlur != blur;
+        g_layout.tileBlur = blur;
         if (g_layout.picture != picture) {
             g_layout.picture = picture;
             g_pictureFailed.clear();
@@ -23451,6 +23541,7 @@ void DropInjection(bool keepDialog) {
     g_companionButton = nullptr;
     g_blurHost = nullptr;
     g_backdropSprite = nullptr;
+    g_tileBlurFactory = nullptr;
     g_backdropAsked = -1;
     g_backdropPicture.clear();
     g_pictureTint = nullptr;

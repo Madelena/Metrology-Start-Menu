@@ -90,11 +90,19 @@ below damages the layout, close Start, copy the backup over
       inset 4px from the rail's sides, and the account picture is whole; in
       Metro it fills the rail's width.
       Press Cancel: everything goes back.
-- [ ] Customize Start shows Appearance (Theme, Tile style, Background,
-      Icon style, Live tile animation), Layout (Group columns, Tiles per
+- [ ] Customize Start shows Appearance (Theme, Tile style, Tile blur,
+      Background, Icon style, Live tile animation), Layout (Group columns, Tiles per
       group) and More settings (the two Windows settings rows) headings.
 - [ ] Open Customize Start again, move the Group columns slider, press OK.
       The column count stays after Start is closed and opened.
+- [ ] Customize Start, Tile blur: dimmed and untouchable in Metro. In
+      Fluent, with Background Picture, turn it on: the picture behind every
+      tile blurs at once, inside its rounded corners, and Start still opens
+      quickly. Press a tile: it tilts with its blur. Drag a tile: it moves
+      with its blur and drops cleanly. With 3D flip, a turning live tile's
+      card carries the blur, leaving no flat square behind. Press Cancel:
+      the tiles are sharp again. Turn it on and press OK: it stays after
+      Start is closed and opened.
 - [ ] Customize Start, Live tile animation: pick the other one; live tiles
       flip the new way at once. Press Cancel: they flip the old way again.
 - [ ] Customize Start, Tiles per group: pick 4 Medium tiles; the groups
