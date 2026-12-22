@@ -46,7 +46,7 @@ The narrow column of buttons on Start's far left.
 | **Account button** | Opens the account menu: Lock, Sign out. It shows the account picture in a circle, with the account name as its tooltip, or a person glyph while Windows' Start settings hide the account name and picture, or when the account has no picture. |
 | **Folder buttons** | The folders chosen under Folders in Windows' Start settings, in Windows' order, between the account button and the power button: any of File Explorer, Settings, Documents, Downloads, Music, Pictures, Videos, Network and Personal folder. None when none are chosen. |
 | **Settings button** | The folder button that opens Windows Settings. |
-| **Power button** | Opens the power menu: Sleep, Shut down, Restart. |
+| **Power button** | Opens the power menu (see Power menu). |
 | **Mobile device button** | Above the Account button, shown only while Windows offers its own mobile device toggle, which the mod hides with the rest of Windows' Start. It shows or hides the mobile device panel through that toggle, so Windows keeps the choice. |
 | **Hamburger button** | Top of the rail. It shows and hides the All apps list, and its tooltip says which a click will do. Hidden in full screen mode, where the Pinned tiles and All apps buttons take its place. |
 | **Pinned tiles and All apps buttons** | Top of the rail in full screen mode only, as in Windows 10: they show the tiles or the All apps view. |
@@ -135,7 +135,7 @@ All are right-click menus, also called context menus. With touch or a pen, a hol
 | **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More (Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location, and Uninstall last) |
 | **Tile area menu** | empty tile area, a group name, or a group's empty cells | Customize... (Customize Start), Full screen (checked while full screen mode is on), Add RSS feed tile, Add website tile, Add gallery tile, and Pin a Steam game while an installed Steam game is not pinned. A tile they add goes to the end of the group the menu was opened in, or of the first group when it was opened outside every group or that group is gone by the time the dialog closes |
 | **Account menu** | Account button (left click) | Lock, Sign out |
-| **Power menu** | Power button (left click) | Sleep, Shut down, Restart |
+| **Power menu** | Power button (left click) | Windows 11's own power menu where Start's tree holds it; otherwise the mod's, with Windows' choices: Sleep, Hibernate when Control Panel shows it, Update and shut down, Shut down, Update and restart, Restart, the Update and ones only while an update waits. The log says, under `[rail]`, why Windows' menu was not used |
 
 #3 extends the tile menu and the app menu to match Windows.
 

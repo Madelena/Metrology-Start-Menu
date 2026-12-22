@@ -368,6 +368,11 @@ Windows' `ShowAllAppsSection`, run by `LoadLayout` and
   registry keys; the worker reads them (`ReadStartSettings`), and
   `ApplyPendingStart` rebuilds the rail (`RebuildRail`) and reconciles the
   All apps list. A hamburger click writes back (`WriteAllAppsSetting`).
+- **Power menu.** `ShowPowerMenu` looks for Windows' own in Start's hidden
+  tree (`FindStartFlyout`, `SearchStartTree`), logging a survey of the tree
+  when it is not there (`SurveyStartTree`), and otherwise fills the mod's
+  own with the same choices (`ReadPowerState`, `PowerChoices`,
+  `FillPowerMenu`).
 - **Recently added and Most used.** `PickAppSections` uses
   `ReadInstallTimes` and `ReadLaunchCounts`. `ApplyPendingSections`
   applies a pick only while Start is hidden.

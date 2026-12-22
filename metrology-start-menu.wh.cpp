@@ -11736,52 +11736,281 @@ void TrackRailMenu(xc::Primitives::FlyoutBase const& menu, wchar_t const* name,
 }
 
 
-// START FLYOUT FINDER
-// Finds the flyout on a button inside Start's own view of runtime class `cls`,
-// such as StartDocked.PowerOptionsView, in Start's hidden tree beside g_root;
-// returns null when this Windows has no such view or button.
-xc::Primitives::FlyoutBase FindStartFlyout(wchar_t const* cls) {
-    if (!g_frameRoot) {
-        return nullptr;
+// START TREE SEARCHER
+// Searches Start's own tree breadth first from `from`, skipping the mod's
+// (g_root), for the first element `match` accepts, calling it on every
+// element until then; returns null when none does within 20000 elements.
+template <typename Match>
+DependencyObject SearchStartTree(DependencyObject const& from, Match&& match) {
+    std::vector<DependencyObject> queue{from};
+    for (size_t i = 0; i < queue.size() && i < 20000; i++) {
+        if (match(queue[i])) return queue[i];
+        if (g_root && queue[i] == g_root) continue;
+        int n = xm::VisualTreeHelper::GetChildrenCount(queue[i]);
+        for (int c = 0; c < n; c++) {
+            queue.push_back(xm::VisualTreeHelper::GetChild(queue[i], c));
+        }
     }
-    // Breadth first, skipping the mod's own tree.
-    auto search = [](DependencyObject const& from, auto&& match) -> DependencyObject {
-        std::vector<DependencyObject> queue{from};
-        for (size_t i = 0; i < queue.size() && i < 20000; i++) {
-            if (match(queue[i])) return queue[i];
-            if (g_root && queue[i] == g_root) continue;
-            int n = xm::VisualTreeHelper::GetChildrenCount(queue[i]);
-            for (int c = 0; c < n; c++) {
-                queue.push_back(xm::VisualTreeHelper::GetChild(queue[i], c));
+    return nullptr;
+}
+
+
+// START TREE SURVEYOR
+// Surveys Start's own tree under g_frameRoot, logging under `tag` how many
+// elements it holds and each runtime class or x:Name containing any of
+// `words`, case ignored, with its count; for finding Windows' own parts on a
+// build where the names the mod expects are gone.
+void SurveyStartTree(wchar_t const* tag,
+                     std::initializer_list<wchar_t const*> words) {
+    if (!g_frameRoot) {
+        Log(L"[%s] survey: no FrameRoot", tag);
+        return;
+    }
+    std::map<std::wstring, int> found;
+    int walked = 0;
+    SearchStartTree(g_frameRoot, [&](DependencyObject const& d) {
+        walked++;
+        std::wstring cls(winrt::get_class_name(d));
+        auto fe = d.try_as<FrameworkElement>();
+        std::wstring name = fe ? std::wstring(fe.Name()) : std::wstring();
+        for (auto word : words) {
+            if (Lower(cls).find(word) != std::wstring::npos ||
+                Lower(name).find(word) != std::wstring::npos) {
+                found[name.empty() ? cls : cls + L"#" + name]++;
+                break;
             }
         }
+        return false;
+    });
+    std::wstring list;
+    for (auto const& [what, count] : found) {
+        list += (list.empty() ? L"" : L", ") + what +
+                (count > 1 ? L" x" + std::to_wstring(count) : L"");
+    }
+    Log(L"[%s] survey of Start's tree: %d elements, matching: %s", tag, walked,
+        list.empty() ? L"none" : list.c_str());
+}
+
+
+// START FLYOUT FINDER
+// Finds the flyout on a button inside Start's own view of runtime class `cls`,
+// such as StartDocked.PowerOptionsView, in Start's hidden tree beside g_root,
+// a class of that name in any namespace counting; returns null when this
+// Windows has no such view or button, logging which and why.
+xc::Primitives::FlyoutBase FindStartFlyout(wchar_t const* cls) {
+    if (!g_frameRoot) {
+        Log(L"[rail] %s not searched: no FrameRoot", cls);
         return nullptr;
-    };
-    auto view = search(g_frameRoot, [cls](DependencyObject const& d) {
-        return winrt::get_class_name(d) == cls;
+    }
+    // A newer Start may keep the view under another namespace.
+    std::wstring_view full(cls);
+    std::wstring tail(full.substr(full.rfind(L'.') + 1));
+    auto view = SearchStartTree(g_frameRoot, [&](DependencyObject const& d) {
+        std::wstring name(winrt::get_class_name(d));
+        return name == full || name.ends_with(L"." + tail);
     });
     if (!view) {
         Log(L"[rail] no %s in Start's tree", cls);
+        SurveyStartTree(L"rail", {L"power", L"shutdown"});
         return nullptr;
     }
     xc::Primitives::FlyoutBase flyout{nullptr};
-    search(view, [&flyout](DependencyObject const& d) {
-        if (auto b = d.try_as<xc::Button>(); b && b.Flyout()) {
+    // Every button met on the way, described for the log should none have one.
+    std::wstring buttons;
+    SearchStartTree(view, [&](DependencyObject const& d) {
+        if (auto b = d.try_as<xc::Button>()) {
             flyout = b.Flyout();
-        } else if (auto fe = d.try_as<FrameworkElement>()) {
+            buttons += (buttons.empty() ? L"" : L"; ") +
+                       std::wstring(winrt::get_class_name(b)) + L"#" +
+                       std::wstring(b.Name()) +
+                       (b.Command() ? L" with a command" : L"") +
+                       (b.ContextFlyout() ? L" with a context flyout" : L"") +
+                       L", " + std::to_wstring((int)b.ActualWidth()) + L" wide";
+        }
+        if (auto fe = d.try_as<FrameworkElement>(); fe && !flyout) {
             flyout = xc::Primitives::FlyoutBase::GetAttachedFlyout(fe);
         }
         return flyout != nullptr;
     });
-    Log(L"[rail] %s flyout %s", cls,
-        flyout ? winrt::get_class_name(flyout).c_str() : L"not found");
+    if (flyout) {
+        Log(L"[rail] %s flyout found: %s", std::wstring(
+            winrt::get_class_name(view)).c_str(),
+            winrt::get_class_name(flyout).c_str());
+    } else {
+        // A width of 0 means its tree was never laid out, as AnimationRoot is
+        // collapsed, so a menu made on click has nothing to show at.
+        Log(L"[rail] %s flyout not found; its buttons: %s",
+            std::wstring(winrt::get_class_name(view)).c_str(),
+            buttons.empty() ? L"none" : buttons.c_str());
+    }
     return flyout;
+}
+
+
+// What Windows' power menu offers now (ReadPowerState).
+struct PowerState {
+    bool sleep = true;       // the machine sleeps and Sleep is chosen to show
+    bool hibernate = false;  // it hibernates and Hibernate is chosen to show
+    bool update = false;     // an update waits to install on shut down
+};
+
+// The power menu's choices, in Windows 11's order (PowerChoices).
+enum PowerChoice {
+    kPowerSleep,
+    kPowerHibernate,
+    kPowerUpdateShutDown,
+    kPowerShutDown,
+    kPowerUpdateRestart,
+    kPowerRestart,
+};
+
+
+// POWER CHOICE LISTER
+// Lists the PowerChoices Windows 11's power menu shows in `state`, in its
+// order: Sleep, Hibernate, then Shut down and Restart, each after its Update
+// and variant while an update waits.
+std::vector<int> PowerChoices(PowerState const& state) {
+    std::vector<int> choices;
+    if (state.sleep) choices.push_back(kPowerSleep);
+    if (state.hibernate) choices.push_back(kPowerHibernate);
+    if (state.update) choices.push_back(kPowerUpdateShutDown);
+    choices.push_back(kPowerShutDown);
+    if (state.update) choices.push_back(kPowerUpdateRestart);
+    choices.push_back(kPowerRestart);
+    return choices;
+}
+
+
+// POWER STATE READER
+// Reads what Windows' power menu would offer now: Sleep and Hibernate as the
+// machine supports them and Control Panel's "Show in Power menu" boxes
+// choose, and the Update and choices while Windows Update waits on one.
+PowerState ReadPowerState() {
+    // Reads DWORD `name` of HKLM `key`, `fallback` when it is not there.
+    auto dword = [](wchar_t const* key, wchar_t const* name, DWORD fallback) {
+        DWORD value = 0, size = sizeof value;
+        return RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_DWORD,
+                            nullptr, &value, &size) == ERROR_SUCCESS
+                   ? value
+                   : fallback;
+    };
+    constexpr wchar_t kFlyout[] =
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings";
+    SYSTEM_POWER_CAPABILITIES caps{};
+    bool known = GetPwrCapabilities(&caps);
+    PowerState state;
+    // Modern Standby machines report no S3 but still sleep; MinGW names
+    // the SDK's AoAc flag spare2[2].
+    state.sleep = dword(kFlyout, L"ShowSleepOption", 1) &&
+                  (!known || caps.SystemS3 || caps.spare2[2]);
+    state.hibernate = dword(kFlyout, L"ShowHibernateOption", 0) && known &&
+                      caps.SystemS4 && caps.HiberFilePresent;
+    // Read by Windows' own shutdown choices, nonzero while an update waits.
+    DWORD flyout = dword(L"SOFTWARE\\Microsoft\\WindowsUpdate\\Orchestrator",
+                         L"ShutdownFlyoutOptions", 0);
+    HKEY reboot = nullptr;
+    bool required =
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate"
+                      L"\\Auto Update\\RebootRequired",
+                      0, KEY_READ, &reboot) == ERROR_SUCCESS;
+    if (reboot) RegCloseKey(reboot);
+    state.update = flyout != 0 || required;
+    Log(L"[rail] power state: sleep %d, hibernate %d (S4 %d, file %d), "
+        L"update %d (ShutdownFlyoutOptions %u, RebootRequired %d)",
+        state.sleep, state.hibernate, known && caps.SystemS4,
+        known && caps.HiberFilePresent, state.update, flyout, required);
+    return state;
+}
+
+
+// SHUTDOWN STARTER
+// Starts a shut down, or a restart with `restart`, installing the waiting
+// updates first, as Update and shut down does, then closes Start; false when
+// Windows refuses.
+bool StartUpdateShutdown(bool restart) {
+    // Start's token holds the shutdown privilege, disabled until asked for.
+    HANDLE token = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(),
+                         TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+        TOKEN_PRIVILEGES tp{1};
+        if (LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME,
+                                  &tp.Privileges[0].Luid)) {
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            AdjustTokenPrivileges(token, FALSE, &tp, 0, nullptr, nullptr);
+        }
+        CloseHandle(token);
+    }
+#ifndef SHUTDOWN_INSTALL_UPDATES
+#define SHUTDOWN_INSTALL_UPDATES 0x40
+#endif
+    DWORD flags = SHUTDOWN_INSTALL_UPDATES |
+                  (restart ? SHUTDOWN_RESTART : SHUTDOWN_POWEROFF);
+    DWORD error = InitiateShutdownW(
+        nullptr, nullptr, 0, flags,
+        SHTDN_REASON_MAJOR_OPERATINGSYSTEM | SHTDN_REASON_MINOR_UPGRADE |
+            SHTDN_REASON_FLAG_PLANNED);
+    Log(L"[rail] update and %s: %u", restart ? L"restart" : L"shut down",
+        error);
+    if (error != ERROR_SUCCESS) {
+        return false;
+    }
+    CloseStart();
+    return true;
+}
+
+
+// POWER MENU FILLER
+// Fills `menu`, the mod's own power menu, with the choices Windows' would
+// show now (ReadPowerState, PowerChoices), each doing what Windows' does.
+void FillPowerMenu(xc::MenuFlyout const& menu) {
+    menu.Items().Clear();
+    for (int choice : PowerChoices(ReadPowerState())) {
+        switch (choice) {
+            case kPowerSleep:
+                menu.Items().Append(MenuItem(L"Sleep", [] {
+                    SetSuspendState(FALSE, FALSE, FALSE);
+                }));
+                break;
+            case kPowerHibernate:
+                menu.Items().Append(MenuItem(L"Hibernate", [] {
+                    SetSuspendState(TRUE, FALSE, FALSE);
+                }));
+                break;
+            case kPowerUpdateShutDown:
+                menu.Items().Append(MenuItem(L"Update and shut down", [] {
+                    // Plain shut down rather than nothing, should it refuse.
+                    if (!StartUpdateShutdown(false)) {
+                        RunCommand(L"shutdown.exe", L"/s /t 0");
+                    }
+                }));
+                break;
+            case kPowerShutDown:
+                menu.Items().Append(MenuItem(L"Shut down", [] {
+                    RunCommand(L"shutdown.exe", L"/s /hybrid /t 0");
+                }));
+                break;
+            case kPowerUpdateRestart:
+                menu.Items().Append(MenuItem(L"Update and restart", [] {
+                    if (!StartUpdateShutdown(true)) {
+                        RunCommand(L"shutdown.exe", L"/r /t 0");
+                    }
+                }));
+                break;
+            case kPowerRestart:
+                menu.Items().Append(MenuItem(L"Restart", [] {
+                    RunCommand(L"shutdown.exe", L"/r /t 0");
+                }));
+                break;
+        }
+    }
 }
 
 
 // POWER MENU SHOWER
 // Shows Windows 11's own power menu at the rail's power button, with its
-// Update and shut down choices, or else `fallback`, the mod's own.
+// Update and shut down choices, or else `fallback`, the mod's own, filled
+// with the same choices (FillPowerMenu); the log says why it fell back.
 void ShowPowerMenu(xc::Button const& button, xc::MenuFlyout const& fallback) {
     if (auto flyout = FindStartFlyout(L"StartDocked.PowerOptionsView")) {
         try {
@@ -11792,6 +12021,8 @@ void ShowPowerMenu(xc::Button const& button, xc::MenuFlyout const& fallback) {
             Log(L"[rail] Windows' power menu failed: %08X", e.code().value);
         }
     }
+    Log(L"[rail] showing the mod's own power menu");
+    FillPowerMenu(fallback);
     fallback.ShowAt(button);
 }
 
@@ -11864,13 +12095,8 @@ UIElement BuildRail() {
     user.Items().Append(
         MenuItem(L"Sign out", [] { RunCommand(L"shutdown.exe", L"/l"); }));
 
+    // Filled on each opening, as an update may come to wait (FillPowerMenu).
     xc::MenuFlyout power;
-    power.Items().Append(
-        MenuItem(L"Sleep", [] { SetSuspendState(FALSE, FALSE, FALSE); }));
-    power.Items().Append(MenuItem(
-        L"Shut down", [] { RunCommand(L"shutdown.exe", L"/s /hybrid /t 0"); }));
-    power.Items().Append(
-        MenuItem(L"Restart", [] { RunCommand(L"shutdown.exe", L"/r /t 0"); }));
     TrackRailMenu(user, L"account", false);
     TrackRailMenu(power, L"power", false);
 

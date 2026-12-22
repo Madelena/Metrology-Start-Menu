@@ -82,6 +82,10 @@ below damages the layout, close Start, copy the backup over
 - [ ] Click the account button and the power button on the rail, once each.
       Each menu opens on a single click and stays open until you pick an item
       or click away. Do not pick Sign out, Shut down or Restart.
+- [ ] The power menu lists Sleep, Shut down and Restart, with Hibernate when
+      Control Panel's "Show in Power menu" has it, and Update and shut down
+      and Update and restart while Windows Update waits on a restart. The log's
+      `[rail]` lines say whether it is Windows' own menu and, if not, why.
 - [ ] Click a folder button on the rail, such as Settings. It opens and Start
       closes.
 

@@ -143,6 +143,15 @@ update breaks something.
   `TaskbarPinHelper::SetTaskbarPin`, resolved by symbol, with an AppsFolder
   item that must be made on an STA: AppsFolder answers E_NOINTERFACE on
   the taskbar thread's MTA.
+- **Power menu:** Windows' own power menu was never reached from the mod
+  (#97); `FindStartFlyout` and `SurveyStartTree` log what Start's tree holds.
+  The mod's own menu reads Sleep and Hibernate from
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FlyoutMenuSettings`
+  and `GetPwrCapabilities`, and an update waiting from
+  `HKLM\SOFTWARE\Microsoft\WindowsUpdate\Orchestrator\ShutdownFlyoutOptions`
+  (nonzero, inferred, 0 seen with none waiting) or WindowsUpdate's
+  `RebootRequired` key; its Update and choices call `InitiateShutdownW`
+  with `SHUTDOWN_INSTALL_UPDATES`.
 - **Settings links:** `ms-settings:appsfeatures-app?<family name>` opens
   Installed apps and ignores the app, even with Settings closed, and no
   other link reaches an app's Advanced options, so the menus have no App
