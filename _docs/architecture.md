@@ -706,6 +706,18 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   Start button (`StartButtonRect`). `ApplyPlacement` writes it into
   FrameRoot's properties with `OverrideProperty`, which saves Windows'
   value and writes the mod's back when Windows changes it.
+- **Overrides that do not hold.** A local value loses to an animation or a
+  visual state setter, so `ApplyPlacement` ends with `CheckOverrides`,
+  which compares each property's effective value with the mod's. On the
+  first check, and on any loss, `ScanStates` walks up from every overridden
+  element, watches each visual state group (`WatchStateGroup`) and takes
+  the setters and storyboard animations of a held property out of every
+  state (`NeutralizeState`); a lost property is also pinned by an animation
+  of the mod's own (`PinOverrides`), which, begun last, outranks Windows'.
+  `RestoreOverrides` stops the pins and puts the states back
+  (`ReleaseStates`). As a safety net `FitHeight` keeps Start within
+  FrameRoot's effective height (`FrameHeightLimit`), so Start is smaller
+  rather than cropped.
 - **Resize grips.** `BuildGrips` adds eight strips; `UpdateGrips` shows
   those on free edges. `ResizeTo` takes the height freely and the width in
   whole group columns.

@@ -217,6 +217,16 @@ update breaks something.
 - **Rebuilding during a drag:** rebuilding tiles mid-drag destroys the drag
   source, and the drag never ends. `Commit` defers `RenderTiles` until
   `FinishDrag`.
+- **Overrides outranked:** after a deploy Start was cropped top and bottom
+  to about 890 DIPs: FrameRoot's effective MaxHeight was Windows' though
+  the mod's local value was infinity, so something with animation
+  precedence, an animation or a visual state setter, held it, and the
+  property-changed callback saw the local value still the mod's and
+  ignored it. `CheckOverrides` compares effective values after every
+  placement, removes matching setters and animations from Windows' visual
+  states and pins the rest with the mod's own animation (`PinOverrides`);
+  `FitHeight` never lets Start outgrow FrameRoot. Which state or
+  animation it was is unconfirmed: the `[states]` log lines name it.
 - **Unloading:** XAML releases a removed tree's event handlers on a later
   tick, as late as Start's next opening, and each release calls into the DLL
   that made them. Unmapping the DLL first crashed Start on every deploy, so
