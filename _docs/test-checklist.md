@@ -155,6 +155,18 @@ below damages the layout, close Start, copy the backup over
       opens.
 - [ ] Play music or a video in any app with a tile. Its tile shows the track
       (Now playing) and goes back when playback stops.
+- [ ] Customize the RSS tile and step its Shade through every choice: the
+      preview's headline faces darken, take the tile's fill color, fade
+      dark toward the bottom, blur with no darkening, and show the picture
+      bare. Press Cancel: the tile is back on Auto, looking as before.
+- [ ] On Gradient, check headlines at the top of a face (RSS, toasts,
+      Recent files' names) are still readable over the clear top.
+- [ ] On Blur, compare a Medium Steam tile's play stats face with the game's
+      `library_hero_blur.jpg`: the face is blurred, not blank or black, and
+      about as strong.
+- [ ] Set an RSS tile's Size to Fit tile with no custom icon and pick
+      Darken: the globe is not shaded. Give it a custom icon from a URL:
+      the shade shows only once the icon has loaded.
 - [ ] Unpin the tiles you added.
 
 

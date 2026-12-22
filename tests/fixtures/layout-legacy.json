@@ -11,12 +11,12 @@
     {
       "name": "Saved without cells",
       "tiles": [
-        {"id": "MSEdge"},
+        {"id": "MSEdge", "recentShade": true},
         {
           "id": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
           "size": 9, "live": false, "row": 1, "col": 3,
           "sources": 255,
-          "iconSize": "huge", "iconFace": "always",
+          "iconSize": "huge", "iconFace": "always", "recentShade": false,
           "recentFiles": 0,
           "galleryOrder": "random",
           "feedLook": {"headlineLines": 99},
@@ -25,7 +25,7 @@
           "galleries": [{"path": "C:\\Pics", "order": "date"}, {"on": true}]
         },
         {"id": "rss:https://example.com/feed.xml", "size": -1, "sources": 8, "nowPlaying": false},
-        {"id": "steam://rungameid/440", "showName": false},
+        {"id": "steam://rungameid/440", "showName": false, "shade": "murky"},
         {"id": "", "size": 0}
       ]
     },
