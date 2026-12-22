@@ -11967,7 +11967,7 @@ void OpenJumpEntry(std::wstring const& id, int gen, size_t category, size_t entr
 
 // JUMP ROW BUDGETER
 // Budgets the Jump List rows a menu shows, headers included: what Start's
-// height holds less the tile menu's own 5 items, the separator and the
+// height holds less the tile menu's own 4 items, its 2 separators and the
 // flyout's padding, as menus are clipped at Start's frame.
 size_t JumpRows() {
     return (size_t)std::max(3.0, std::floor(g_height / kMenuRowPx) - 7);
@@ -12033,9 +12033,9 @@ void AddTaskbarItem(xc::MenuFlyoutSubItem const& more, std::wstring const& id,
 
 
 // APP ITEM ADDER
-// Adds More, holding whatever the caller put in `more` plus the app actions
-// that apply, then Uninstall; a tile with no app (IsAppless) gets only the
-// caller's items.
+// Adds More, holding whatever the caller put in `more`, the app actions that
+// apply and Uninstall last, or nothing when that is empty; a tile with no app
+// (IsAppless) gets only the caller's items.
 void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
                  std::wstring const& id) {
     more.Text(L"More");
@@ -12057,34 +12057,30 @@ void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
             InvokeAppVerb(id, "OpenFileLocation");
         }, L"\uE838"));
     }
-    if (more.Items().Size() > 0) {
-        menu.Items().Append(more);
-    }
-    if (!a.uninstall) {
-        return;
-    }
-
-    if (!a.packaged) {
+    if (a.uninstall && !a.packaged) {
         // Windows 11 sends desktop apps to Settings, which runs their uninstaller.
-        menu.Items().Append(MenuItem(L"Uninstall", [] {
+        more.Items().Append(MenuItem(L"Uninstall", [] {
             AllowSetForegroundWindow(ASFW_ANY);
             Launch(L"ms-settings:appsfeatures");
         }, L"\uE74D"));
-        return;
+    } else if (a.uninstall) {
+        // A submenu holds the confirmation, since popups and dialogs are
+        // clipped at Start's frame edge.
+        xc::MenuFlyoutSubItem confirm;
+        confirm.Text(L"Uninstall");
+        confirm.Icon(Glyph(L"\uE74D"));
+        xc::MenuFlyoutItem note;
+        note.Text(L"This app and its related info will be uninstalled.");
+        note.IsEnabled(false);
+        confirm.Items().Append(note);
+        confirm.Items().Append(MenuItem(L"Uninstall", [id] {
+            UninstallPackage(id);
+        }));
+        more.Items().Append(confirm);
     }
-    // A submenu holds the confirmation, since popups and dialogs are clipped
-    // at Start's frame edge.
-    xc::MenuFlyoutSubItem confirm;
-    confirm.Text(L"Uninstall");
-    confirm.Icon(Glyph(L"\uE74D"));
-    xc::MenuFlyoutItem note;
-    note.Text(L"This app and its related info will be uninstalled.");
-    note.IsEnabled(false);
-    confirm.Items().Append(note);
-    confirm.Items().Append(MenuItem(L"Uninstall", [id] {
-        UninstallPackage(id);
-    }));
-    menu.Items().Append(confirm);
+    if (more.Items().Size() > 0) {
+        menu.Items().Append(more);
+    }
 }
 
 
@@ -16547,13 +16543,6 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         if (withApp) {
             AddJumpItems(menu, id);
         }
-        menu.Items().Append(MenuItem(L"Unpin from Start", [gi, ti, id] {
-            if (TileAt(gi, ti, id)) {
-                auto& tiles = g_layout.groups[gi].tiles;
-                tiles.erase(tiles.begin() + ti);
-                Commit();
-            }
-        }, L"\uE77A"));
         xc::MenuFlyoutSubItem resize;
         resize.Text(L"Resize");
         resize.Icon(Glyph(L"\uE740"));
@@ -16575,12 +16564,20 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         menu.Items().Append(MenuItem(L"Customize...", [gi, ti, id] {
             ShowCustomizeTile(gi, ti, id);
         }, L"\uE771"));
+        menu.Items().Append(xc::MenuFlyoutSeparator());
+        menu.Items().Append(MenuItem(L"Unpin from Start", [gi, ti, id] {
+            if (TileAt(gi, ti, id)) {
+                auto& tiles = g_layout.groups[gi].tiles;
+                tiles.erase(tiles.begin() + ti);
+                Commit();
+            }
+        }, L"\uE77A"));
+        xc::MenuFlyoutSubItem more;
         if (std::wstring url = SiteUrl(id); !url.empty()) {
-            menu.Items().Append(MenuItem(L"Copy link", [url] {
+            more.Items().Append(MenuItem(L"Copy link", [url] {
                 CopyText(url);
             }, L"\uE71B"));
         }
-        xc::MenuFlyoutSubItem more;
         if (uint32_t appid = SteamAppId(id)) {
             more.Items().Append(MenuItem(L"Open in Steam", [appid] {
                 Launch(L"steam://nav/games/details/" + std::to_wstring(appid));
