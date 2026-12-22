@@ -69,6 +69,14 @@ Run tests, Tail mod log.
   an on-by-default switch is a string with `$options`, not a boolean, which
   could not tell missing from off. Windhawk here is
   1.7.3, so 2.0-only annotations such as `$min` go behind `#! ` markers.
+- The settings are in sections, Windhawk's nested settings: `liveTiles`,
+  `tiles`, `position` and `fullScreenMode`, each value stored as
+  `section.key`, such as `liveTiles.flipSeconds`. Values set before the
+  sections existed are stored under the bare key. `LoadSettings` reads the
+  bare key while Windhawk stores only that (`PickSettingName`), straight from
+  the registry (`StoredSetting`), until a save of the settings page stores
+  the nested name. The full screen section is not `fullScreen`, which is
+  still stored as an old string value.
 
 ## Settings that Start also changes
 
@@ -76,10 +84,13 @@ A mod cannot write its own Windhawk settings, so a setting that Start's own
 UI also changes would disagree with it. Each such setting therefore has one
 home: what Start sets lives only in layout.json, never also on the Windhawk
 settings page. The group column count, theme, tile style, background,
-background picture, icon style and full screen mode left the settings page
-for this reason (#103); give a new one the same treatment. A layout.json
-missing any of them takes the old Windhawk value once (`MigrateSettings`),
-read straight from Windhawk's registry storage (`ReadOldSettings`).
+background picture, icon style, full screen mode, live tile animation and
+tiles per group left the settings page for this reason (#103); give a new
+one the same treatment. A layout.json missing any of them takes the old
+Windhawk value once (`MigrateSettings`), read straight from Windhawk's
+registry storage (`ReadOldSettings`). Tiles per group is layout.json's
+`cells`, which always held the old setting's value, so only a layout saved
+before `cells` existed takes it.
 
 Windows' own All apps option is the one setting kept in two places:
 `ReconcileAllApps` keeps the hamburger button in step with it, and the

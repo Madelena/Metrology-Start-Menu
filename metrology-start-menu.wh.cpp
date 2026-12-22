@@ -27,17 +27,19 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   hidden there, the All apps list follows its option there both ways, and
   Show recently added apps and Show most used apps add those sections at
   the top of the list, as in Windows 10. Start policies are ignored.
-- Theme, tile style, background, icon style and group columns are set in
-  Start itself: right-click an empty part of the tile area and choose
-  Customize... Right-click a tile and choose Customize... for its name,
-  icon, size and live tile content. Any live tile can also show RSS feeds,
-  ICS calendars, Markdown notes and pictures, added there.
-- The refresh, poll and flip intervals, the live tile animation (Windows
-  10's slide or Windows Phone's 3D flip), recent toasts and the tile grid's
-  sizes and gaps are on this mod's Settings tab.
-- Start opens at the Start button by default, as in Windows 10. The Settings
-  tab can leave it where Windows 11 puts its own Start, or fix it to a side
-  or corner of the screen, with padding from the edges.
+- Theme, tile style, background, icon style, the live tile animation
+  (Windows 10's slide or Windows Phone's 3D flip), group columns and tiles
+  per group are set in Start itself: right-click an empty part of the tile
+  area and choose Customize... Right-click a tile and choose Customize...
+  for its name, icon, size and live tile content. Any live tile can also
+  show RSS feeds, ICS calendars, Markdown notes and pictures, added there.
+- This mod's Settings tab has four sections: Live tiles (the flip, poll and
+  refresh intervals, recent toasts and Steam news), Tiles and groups (the
+  tile grid's sizes and gaps), Start position and Full screen mode.
+- Start opens at the Start button by default, as in Windows 10. Start
+  position on the Settings tab can leave it where Windows 11 puts its own
+  Start, or fix it to a side or corner of the screen, with padding from the
+  edges.
 - Drag Start's top or side edge to resize it, as in Windows 10. The height
   is free; the width stops at whole group columns.
 - Full screen mode, turned on and off with Full screen in the tile area's
