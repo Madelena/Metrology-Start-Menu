@@ -170,6 +170,15 @@ asks for fresh apps, Jump Lists, taskbar states and files, settles the
 flips (`SettleFlips`) and refits Start. Actions close Start with
 `CloseStart`, which presses the Windows key for the user.
 
+**Open animation.** With Fade and zoom, `MarkHidden` poses Start at the
+animation's start values as it hides (`PrimeOpenAnimation`), and an
+opening plays it (`PlayOpenAnimation`): composition `Opacity` on `g_root`'s
+visual and `Scale` on the tile area's and the All apps list's. Any other
+activation of a shown Start, or `ArmOpenRest` 1s after it shows, rests the
+visuals, so a missed opening never leaves Start invisible.
+`LogOpenMotion` traces the first two openings under `[openanim]`, to find
+which layer plays Windows' slide up.
+
 
 
 ## UI tree

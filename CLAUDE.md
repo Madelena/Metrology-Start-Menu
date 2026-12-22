@@ -244,6 +244,10 @@ update breaks something.
 
 ## Known gaps
 
+- Fade and zoom (Open animation) plays over Windows' own slide up, and Start
+  closes without it: the slide plays on a layer above the mod's root that
+  is not known yet, and Start is cloaked before any hide signal arrives,
+  too late to delay its close (#112).
 - Package images are matched against files on disk only. Names that exist
   only in `resources.pri` are not resolved, and `lang-` qualified variants are
   not matched to the display language.

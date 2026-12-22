@@ -455,6 +455,9 @@ enum FullScreen { kWindowed, kFullScreen };
 enum IconStyle { kColorIcons, kGlassIcons };
 // How a live tile moves to its next face (Flip).
 enum TileAnimation { kAnimSlide, kAnimFlip };
+// How Start opens (PlayOpenAnimation), and its layout.json names.
+enum OpenAnimation { kOpenSlide, kOpenFadeZoom };
+constexpr wchar_t const* kOpenAnimationKeys[] = {L"slide", L"fadeZoom"};
 // Bits of Layout::unset: one per kChoices entry, by index, then these three.
 constexpr int kUnsetColumns = 1 << 6;
 constexpr int kUnsetPicture = 1 << 7;
@@ -481,6 +484,8 @@ struct Layout {
     bool tileBlur = false;
     // Tile backplate: a theme-colored layer under Fluent tiles' fill (TileFill).
     bool tileBackplate = false;
+    // An OpenAnimation, Slide up being Windows' own.
+    int openAnimation = kOpenSlide;
     // Tiles per group, in cells across a group: 6 or 8, two per Medium tile.
     int groupCells = 6;
     // The background picture, a full path or http(s) URL (PictureSource).
@@ -1664,6 +1669,11 @@ std::string LayoutToJson(Layout const& layout, int cells) {
         root.SetNamedValue(L"tileBackplate",
                            wj::JsonValue::CreateBooleanValue(true));
     }
+    if (layout.openAnimation != kOpenSlide) {
+        root.SetNamedValue(L"openAnimation",
+                           wj::JsonValue::CreateStringValue(
+                               kOpenAnimationKeys[layout.openAnimation]));
+    }
     // Written even when blank, so MigrateSettings never copies it again.
     root.SetNamedValue(L"backgroundPicture",
                        wj::JsonValue::CreateStringValue(layout.picture));
@@ -1910,6 +1920,8 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
     }
     layout.tileBlur = root.GetNamedBoolean(L"tileBlur", false);
     layout.tileBackplate = root.GetNamedBoolean(L"tileBackplate", false);
+    layout.openAnimation = IndexOf(
+        kOpenAnimationKeys, root.GetNamedString(L"openAnimation", L""), kOpenSlide);
     layout.picture = root.GetNamedString(L"backgroundPicture", L"");
     layout.shade = root.GetNamedBoolean(L"backgroundShade", true);
     if (!root.HasKey(L"backgroundPicture") &&
@@ -2176,6 +2188,7 @@ void SeedLayout() {
     seeded.tileAnimation = g_layout.tileAnimation;
     seeded.tileBlur = g_layout.tileBlur;
     seeded.tileBackplate = g_layout.tileBackplate;
+    seeded.openAnimation = g_layout.openAnimation;
     seeded.groupCells = g_layout.groupCells;
     seeded.columns = g_layout.columns;
     g_layout = std::move(seeded);
@@ -21227,8 +21240,8 @@ void PreviewGroupCells(int cells, int opening, TileCells const& tileCells) {
 // choices, and Cancel puts them back as they were on opening.
 void ShowCustomizeStart() {
     // Each choice's value on opening, then the columns, tiles per group,
-    // the tiles' cells for those, the picture, Shade, Tile blur and Tile
-    // backplate.
+    // the tiles' cells for those, the picture, Shade, Tile blur, Tile
+    // backplate and Open animation.
     std::vector<int> before;
     for (auto const& spec : kChoices) {
         before.push_back(g_layout.*spec.field);
@@ -21241,6 +21254,7 @@ void ShowCustomizeStart() {
     bool shade = g_layout.shade;
     bool blur = g_layout.tileBlur;
     bool plate = g_layout.tileBackplate;
+    int opening = g_layout.openAnimation;
     // Set once OK or Cancel ends the dialog, as the picture box can still
     // commit after that, as it loses focus.
     auto done = std::make_shared<bool>(false);
@@ -21351,6 +21365,16 @@ void ShowCustomizeStart() {
             L"face up into place, as Windows 10 did. 3D flip turns the tile "
             L"over like a card, as Windows Phone did.",
             choice(kAnimationChoice)));
+        rows.Children().Append(RowCard(
+            L"Open animation",
+            L"How Start opens. Slide up is Windows' own. Fade and zoom fades "
+            L"the background in as the tiles zoom in. "
+            L"Neither plays while Windows' Animation effects is off.",
+            SettingsDropdown({L"Slide up", L"Fade and zoom"},
+                             g_layout.openAnimation, [](int v) {
+                g_layout.openAnimation = v;
+                Log(L"[openanim] %s chosen", kOpenAnimationKeys[v]);
+            })));
         rows.Children().Append(SettingsHeading(L"Layout"));
         rows.Children().Append(RowCard(
             L"Group columns",
@@ -21406,8 +21430,10 @@ void ShowCustomizeStart() {
         if (g_layoutLoaded) SaveLayout();
     };
     page->cancel = [done, before, columns, cells, tileCells, picture, shade,
-                    blur, plate] {
+                    blur, plate, opening] {
         *done = true;
+        // Seen only at the next opening, so it needs nothing redrawn.
+        g_layout.openAnimation = opening;
         bool appearance = g_layout.shade != shade || g_layout.tileBlur != blur ||
                           g_layout.tileBackplate != plate;
         g_layout.shade = shade;
@@ -22280,16 +22306,224 @@ HWINEVENTHOOK g_cloakHook = nullptr;
 winrt::event_token g_visibilityToken{};
 
 
+// Set while Start's visuals wait at the open animation's start values for
+// the opening, and the timer that rests them if no opening comes.
+bool g_openPrimed = false;
+DispatcherTimer g_openRestTimer{nullptr};
+// Openings LogOpenMotion has traced since injecting, and its frame handler.
+int g_motionTraces = 0;
+winrt::event_token g_motionToken{};
+
+
+// OPEN ANIMATION DECIDER
+// Decides whether Start opens with Fade and zoom: chosen in Customize Start
+// and Windows' Animation effects on.
+bool DecideOpenAnimation() {
+    if (g_layout.openAnimation != kOpenFadeZoom || !g_root) {
+        return false;
+    }
+    try {
+        auto settings =
+            g_uiSettings ? g_uiSettings : wui::ViewManagement::UISettings();
+        return settings.AnimationsEnabled();
+    } catch (winrt::hresult_error const&) {
+        return false;
+    }
+}
+
+
+// OPENING POSER
+// Poses Start's root and its zooming parts at the open animation's start
+// values, or with `start` false at rest, stopping any animation running;
+// returns the zooming parts' visuals, the tile area's and the All apps
+// list's, centered on their parts.
+std::vector<wc::Visual> PoseOpening(bool start) {
+    std::vector<wc::Visual> zooms;
+    try {
+        if (!g_root) {
+            return zooms;
+        }
+        using Hosting::ElementCompositionPreview;
+        auto root = ElementCompositionPreview::GetElementVisual(g_root);
+        root.StopAnimation(L"Opacity");
+        root.Opacity(start ? 0.0f : 1.0f);
+        float scale = start ? 0.9f : 1.0f;
+        std::vector<FrameworkElement> parts;
+        if (g_tileScroll) parts.push_back(g_tileScroll);
+        if (g_appColumn) parts.push_back(g_appColumn);
+        for (auto const& el : parts) {
+            auto v = ElementCompositionPreview::GetElementVisual(el);
+            v.StopAnimation(L"Scale");
+            v.Scale({scale, scale, 1});
+            // From the element, as XAML leaves a handout visual's Size at 0.
+            v.CenterPoint({(float)el.ActualWidth() / 2,
+                           (float)el.ActualHeight() / 2, 0});
+            zooms.push_back(v);
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[openanim] posing failed: %08X", e.code().value);
+    }
+    g_openPrimed = start;
+    return zooms;
+}
+
+
+// OPEN ANIMATION PRIMER
+// Primes Fade and zoom as Start hides, posing it at its start values so the
+// next opening never shows a frame at rest first.
+void PrimeOpenAnimation() {
+    if (DecideOpenAnimation()) {
+        PoseOpening(true);
+    } else if (g_openPrimed) {
+        PoseOpening(false);
+    }
+}
+
+
+// OPEN REST ARMER
+// Arms a 1s check, as Start shows, that rests a primed Start no opening
+// animated, so a missed opening never leaves it invisible.
+void ArmOpenRest() {
+    if (!g_openPrimed) {
+        return;
+    }
+    if (!g_openRestTimer) {
+        g_openRestTimer = DispatcherTimer();
+        g_openRestTimer.Interval(std::chrono::seconds(1));
+        g_openRestTimer.Tick([](auto&&, auto&&) {
+            g_openRestTimer.Stop();
+            if (g_openPrimed && !g_unloading) {
+                Log(L"[openanim] shown without an opening, resting");
+                PoseOpening(false);
+            }
+        });
+    }
+    g_openRestTimer.Stop();
+    g_openRestTimer.Start();
+}
+
+
+// OPEN ANIMATION PLAYER
+// Plays Fade and zoom on an opening DetectOpening found: Start's root fades
+// in while the tile area and All apps list zoom from 0.9 to full size, in
+// 250ms, easing out; rests Start instead when Fade and zoom is off.
+// Composition only, so layout and hit-testing are untouched and a click
+// during it lands where the tiles will be.
+void PlayOpenAnimation() {
+    if (!DecideOpenAnimation()) {
+        if (g_openPrimed) PoseOpening(false);
+        return;
+    }
+    try {
+        auto zooms = PoseOpening(true);
+        g_openPrimed = false;
+        auto root =
+            Hosting::ElementCompositionPreview::GetElementVisual(g_root);
+        auto compositor = root.Compositor();
+        auto ease = compositor.CreateCubicBezierEasingFunction({0.1f, 0.9f},
+                                                               {0.2f, 1});
+        auto fade = compositor.CreateScalarKeyFrameAnimation();
+        fade.InsertKeyFrame(0, 0);
+        fade.InsertKeyFrame(1, 1, ease);
+        fade.Duration(std::chrono::milliseconds(250));
+        root.StartAnimation(L"Opacity", fade);
+        auto zoom = compositor.CreateVector3KeyFrameAnimation();
+        zoom.InsertKeyFrame(0, {0.9f, 0.9f, 1});
+        zoom.InsertKeyFrame(1, {1, 1, 1}, ease);
+        zoom.Duration(std::chrono::milliseconds(250));
+        for (auto const& v : zooms) {
+            v.StartAnimation(L"Scale", zoom);
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[openanim] playing failed: %08X", e.code().value);
+        PoseOpening(false);
+    }
+}
+
+
+// OPEN MOTION LOGGER
+// Logs, for the first two openings after injecting, the transforms of
+// FrameRoot and its ancestors, then on each frame for 400ms where FrameRoot
+// sits in the window and where the window sits, to tell which layer plays
+// Windows' slide up (#112).
+void LogOpenMotion() {
+    if (!g_frameRoot || g_motionTraces >= 2 || g_motionToken) {
+        return;
+    }
+    g_motionTraces++;
+    try {
+        DependencyObject el = g_frameRoot;
+        for (int up = 0; el && up < 16; up++) {
+            auto ue = el.try_as<UIElement>();
+            auto fe = el.try_as<FrameworkElement>();
+            std::wstring transform = L"none";
+            if (auto rt = ue ? ue.RenderTransform() : nullptr) {
+                wchar_t s[96];
+                if (auto t = rt.try_as<xm::TranslateTransform>()) {
+                    swprintf_s(s, L"translate %.1f,%.1f", t.X(), t.Y());
+                } else if (auto c = rt.try_as<xm::CompositeTransform>()) {
+                    swprintf_s(s, L"composite %.1f,%.1f scale %.2f,%.2f",
+                               c.TranslateX(), c.TranslateY(), c.ScaleX(),
+                               c.ScaleY());
+                } else {
+                    swprintf_s(s, L"%s", winrt::get_class_name(rt).c_str());
+                }
+                transform = s;
+            }
+            auto move = ue ? ue.Translation() : wf::Numerics::float3{};
+            auto transitions = ue ? ue.Transitions() : nullptr;
+            Log(L"[openanim] up %d: %s#%s opacity %.2f, transform %s, "
+                L"translation %.1f,%.1f,%.1f, transitions %u",
+                up, winrt::get_class_name(el).c_str(),
+                fe ? fe.Name().c_str() : L"", ue ? ue.Opacity() : 1.0,
+                transform.c_str(), move.x, move.y, move.z,
+                transitions ? transitions.Size() : 0u);
+            el = xm::VisualTreeHelper::GetParent(el);
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[openanim] ancestors failed: %08X", e.code().value);
+    }
+    ULONGLONG start = GetTickCount64();
+    HWND wnd = FindStartWindow();
+    auto last = std::make_shared<std::wstring>();
+    g_motionToken = xm::CompositionTarget::Rendering([start, wnd, last](
+                                                         auto&&, auto&&) {
+        ULONGLONG ms = GetTickCount64() - start;
+        if (ms > 400 || !g_frameRoot || g_unloading) {
+            xm::CompositionTarget::Rendering(g_motionToken);
+            g_motionToken = {};
+            Log(L"[openanim] traced %llums", ms);
+            return;
+        }
+        try {
+            auto at = g_frameRoot.TransformToVisual(nullptr).TransformPoint({0, 0});
+            RECT r{};
+            if (wnd) GetWindowRect(wnd, &r);
+            wchar_t line[160];
+            swprintf_s(line, L"FrameRoot at %.1f,%.1f, window at %ld,%ld, cloak %s",
+                       at.X, at.Y, r.left, r.top, ReadCloak());
+            // Logged only when it moves, so a still frame logs once.
+            if (*last != line) {
+                *last = line;
+                Log(L"[openanim] +%llums: %s", ms, line);
+            }
+        } catch (winrt::hresult_error const&) {
+        }
+    });
+}
+
+
 // HIDDEN MARKER
 // Marks Start as hidden by `signal`, so its next activation is an opening,
-// dims the Reveal lights so it opens dark, and asks for the Start buttons and
-// a new Recently added and Most used pick.
+// dims the Reveal lights so it opens dark, primes Fade and zoom, and asks for
+// the Start buttons and a new Recently added and Most used pick.
 void MarkHidden(wchar_t const* signal) {
     g_hiddenBy = signal;
     g_hiddenAt = GetTickCount64();
     g_sawHide = true;
     Log(L"[visibility] hidden, by %s", signal);
     DimReveal(false);
+    PrimeOpenAnimation();
     // Taskbar buttons come and go while Start is hidden, moving a centered
     // taskbar's Start button.
     RequestButtonRead();
@@ -22336,6 +22570,7 @@ void WatchOpenings() {
                 // The shell has moved the window to the opening monitor by now.
                 ApplyPlacement();
                 RequestButtonRead();
+                ArmOpenRest();
             });
     }
     // Not a hide signal, so it leaves the focus timing fallback on.
@@ -24698,6 +24933,9 @@ void Inject() {
                     g_hiddenAt ? (long long)(now - g_hiddenAt) : -1LL);
                 deactivatedAt = 0;
                 if (opened) {
+                    // First, so the fade starts before the refits below.
+                    PlayOpenAnimation();
+                    LogOpenMotion();
                     // The fallback for app changes no watcher reported.
                     RequestAppsRefresh(kAskOpen);
                     PrefetchJumpLists();
@@ -24716,6 +24954,10 @@ void Inject() {
                     if (g_layout.background == kWallpaper && g_backdropSprite) {
                         RequestWallpaper();
                     }
+                } else if (g_openPrimed && Window::Current().Visible() &&
+                           wcscmp(ReadCloak(), L"clear") == 0) {
+                    // Showing without an opening, so it must not stay faded.
+                    PoseOpening(false);
                 }
             });
 
@@ -24872,6 +25114,17 @@ void DropInjection(bool keepDialog) {
     } catch (...) {
     }
     g_slideToken = {};
+    try {
+        if (g_motionToken) xm::CompositionTarget::Rendering(g_motionToken);
+    } catch (...) {
+    }
+    g_motionToken = {};
+    g_motionTraces = 0;
+    if (g_openRestTimer) {
+        g_openRestTimer.Stop();
+        g_openRestTimer = nullptr;
+    }
+    g_openPrimed = false;
     g_uiSettings = nullptr;
     g_activatedToken = {};
     g_windowSizeToken = {};
