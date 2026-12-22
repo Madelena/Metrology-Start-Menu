@@ -214,8 +214,16 @@ below damages the layout, close Start, copy the backup over
 
 ## 7. All apps and search (1 min)
 
-- [ ] Scroll the All apps list. Click a letter header: the jump grid opens;
-      pick a letter and the list jumps to it.
+- [ ] Scroll the All apps list. Click a letter header: the jump grid opens,
+      the list shrinking slightly as it fades and the grid growing into
+      place as it fades in; pick a letter and the grid zooms away as the
+      list zooms back in, already at that letter, with no jump or flicker.
+- [ ] Open the jump grid and click its background: it zooms back the same
+      way. Open it, click inside the search box, and press Escape: it
+      closes. Open and close it fast: a click during the zoom lands on the
+      view opening.
+- [ ] With Windows' Animation effects off (Settings > Accessibility >
+      Visual effects), the jump grid only fades, with no zoom.
 - [ ] Click the hamburger button. The list slides away and Start narrows;
       click it again and the list slides back.
 - [ ] Type in the "Type here to search" box. The list filters as you type,
@@ -238,6 +246,12 @@ below damages the layout, close Start, copy the backup over
       screen above the taskbar; the rail starts with its Pinned tiles and All
       apps buttons, with no hamburger button, and they switch views; there
       are no resize grips.
+- [ ] In full screen, click All apps: the tiles slide up and out of the top
+      as All apps slides up from below, with no gap between them, nothing
+      over the rail and no flash. Click Pinned tiles: the reverse. Click
+      the other button mid-slide: it reverses from where it is. After each
+      slide, scroll, click and drag on the page shown: all work. With
+      Animation effects off, the switch is instant.
 - [ ] Close and open Start: it is still full screen. Right-click an empty
       part of the tile area: Full screen is checked. Choose it again. Start
       returns to its window and size, and the hamburger button is back and

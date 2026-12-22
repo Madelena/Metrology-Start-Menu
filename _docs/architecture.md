@@ -189,7 +189,7 @@ Grid Win10StartTilesRoot                                    Inject
 ├─ column 0, 48px: left rail                                BuildRail
 ├─ column 1, 0 to 280px: clipped Canvas                     BuildAppColumn
 │  └─ search box, ScrollViewer > g_appList, jump grid       RenderAppList
-├─ column 2: tile area ScrollViewer                         BuildTileArea
+├─ column 2, or 1 and 2 in full screen: tile area           BuildTileArea
 │  └─ horizontal StackPanel g_tileColumns                   RenderTiles
 │     └─ group column, one per column shown
 │        ├─ group: insert bar, header, Canvas, gap strip    BuildGroup
@@ -212,6 +212,21 @@ Grid Win10StartTilesRoot                                    Inject
 - **All apps slide.** The list sits in a Canvas, so narrowing its column
   moves it rather than squashing it. `SlideAllApps` steps `SetListWidth`
   on `CompositionTarget::Rendering` (`StepSlide`).
+- **Page slide.** In full screen mode the tile area spans columns 1 and 2
+  (`EndSlide`), so it covers the same area as the All apps view. While
+  `SlidePages` runs, `EndSlide` keeps both laid out, and composition
+  `Translation` animations on `g_tileColumns` and `g_appColumn` move them,
+  clipped by the tile area's ScrollViewer and the list's Canvas; the page
+  leaving is not hit-testable. A timer then rests both (`EndPageSlide`),
+  as does `MarkHidden`. `EstimatePageProgress` finds where a reversed
+  slide starts.
+- **Jump grid zoom.** `ShowJumpOverlay` animates composition `Scale` on
+  `g_appScroll` and `Scale` and `Opacity` on `g_jumpOverlay`
+  (`ZoomJumpGrid`), each from its value now, so a reversal is smooth; the
+  list's 5% fade stays its XAML `OpacityTransition`. A closing grid stops
+  taking clicks at once and collapses on a timer.
+- **Animation effects.** `AnimationsOn` reads Windows' setting for the open
+  animation, the page slide and the jump grid's zoom.
 - **Folded columns.** `CountShownColumns` cuts `g_layout.columns` to what
   fits (`FitColumns`), and `StackColumns` stacks the rest at the end of the
   last column shown.

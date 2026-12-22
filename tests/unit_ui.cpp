@@ -168,3 +168,28 @@ TEST(LayerColors_DrawsAsTheTwoStacked) {
     CHECK_EQ(argb(LayerColors(color(0xB3, 0xFF, 0xFF, 0xFF), BackplateColor(false))),
              0xE8F9F9F9u);
 }
+
+
+// EASE SAMPLE TEST
+// Checks that SampleEase pins its ends, follows a straight curve exactly and
+// plays the page slide's ease-out well ahead of time midway.
+TEST(SampleEase_FollowsTheCurve) {
+    CHECK_EQ(SampleEase(0.1, 0.9, 0.2, 1, -1), 0.0);
+    CHECK_EQ(SampleEase(0.1, 0.9, 0.2, 1, 2), 1.0);
+    CHECK(std::abs(SampleEase(0, 0, 1, 1, 0.3) - 0.3) < 1e-6);
+    CHECK(std::abs(SampleEase(0.1, 0.9, 0.2, 1, 0.5) - 0.96624) < 1e-4);
+    CHECK(std::abs(SampleEase(0.1, 0.9, 0.2, 1, 0.1) - 0.58527) < 1e-4);
+}
+
+
+// PAGE PROGRESS TEST
+// Checks that EstimatePageProgress runs from `from` to `to` either way, and
+// that a zero-length slide reads as done.
+TEST(EstimatePageProgress_FollowsTheSlide) {
+    CHECK_EQ(EstimatePageProgress(0, 1, 0, 250), 0.0);
+    CHECK_EQ(EstimatePageProgress(0, 1, 300, 250), 1.0);
+    CHECK(std::abs(EstimatePageProgress(0, 1, 125, 250) - 0.96624) < 1e-4);
+    // Example: a reversal from 0.6 back to the tiles, halfway through.
+    CHECK(std::abs(EstimatePageProgress(0.6, 0, 50, 100) - 0.6 * 0.03376) < 1e-4);
+    CHECK_EQ(EstimatePageProgress(0.4, 1, 0, 0), 1.0);
+}
