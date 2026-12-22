@@ -127,8 +127,8 @@ All are right-click menus, also called context menus. With touch or a pen, a hol
 
 | Term | Opens on | Holds today |
 | --- | --- | --- |
-| **Tile menu** | a tile | The Jump List, then Unpin from Start, Resize, Customize... (Customize tile), Copy link for a website tile, More (Open in Steam for a Steam tile, then for an app tile Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location; left out when empty), Uninstall |
-| **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More (Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location), Uninstall |
+| **Tile menu** | a tile | The Jump List and a separator, then Resize, Customize... (Customize tile), a separator, Unpin from Start, More (Copy link for a website tile, Open in Steam for a Steam tile, then for an app tile Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location, and Uninstall last; left out when empty) |
+| **App menu** | an app row | The Jump List, then Pin to Start or Unpin from Start, More (Pin to taskbar or Unpin from taskbar, Run as administrator, Open file location, and Uninstall last) |
 | **Tile area menu** | empty tile area, a group name, or a group's empty cells | Customize... (Customize Start), Add RSS feed tile, Add website tile, Add gallery tile, and Pin a Steam game while an installed Steam game is not pinned. A tile they add goes to the end of the group the menu was opened in, or of the first group when it was opened outside every group or that group is gone by the time the dialog closes |
 | **Account menu** | Account button (left click) | Lock, Sign out |
 | **Power menu** | Power button (left click) | Sleep, Shut down, Restart |

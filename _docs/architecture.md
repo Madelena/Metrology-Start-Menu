@@ -351,7 +351,7 @@ Customize Start choice sets `Choice::value` and leaves `seen` alone.
   `GetJumpList`, which waits up to `kJumpWait` for a fresh read;
   `OpenJumpEntry` launches on the jump thread, which holds the entries'
   COM objects. `AddAppItems` adds More from the shell's verbs
-  (`ReadAppActions`) and Uninstall. `AddTaskbarItem` reads
+  (`ReadAppActions`), with Uninstall last inside it. `AddTaskbarItem` reads
   `GetTaskbarState`, and `RequestTaskbarPin` queues a change (see
   CLAUDE.md, "Taskbar pinning").
 - **Start settings.** `WatchStartSettings` arms notifications on the
