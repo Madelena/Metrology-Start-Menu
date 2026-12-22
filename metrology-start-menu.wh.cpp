@@ -320,6 +320,9 @@ constexpr int kIconPx = 96;
 constexpr int kBigIconPx[] = {128, 192, 256};
 // Sides a custom icon is decoded at in glass (GlassCustomIcon), likewise.
 constexpr int kGlassUriPx[] = {32, 64, 128, 256, 512};
+// The longest a custom icon decoded to cover (DecodeIconBytes) may be, in
+// multiples of its side, so that a panorama's short side need not reach it.
+constexpr int kCoverMaxAspect = 4;
 // How long a custom icon that may load later waits to be tried again in glass.
 constexpr ULONGLONG kGlassRetryMs = 60000;
 // The glass custom icons kept without a prune (PruneGlassUris): a toast
@@ -664,13 +667,13 @@ std::set<std::wstring> g_glassAsked;
 std::vector<std::pair<std::wstring, xm::Imaging::WriteableBitmap>> g_glassQueue;
 std::vector<std::pair<std::wstring, xc::Image>> g_glassWaiting;
 int g_glassGeneration = 0;
-// Custom icons decoded in glass, keyed "uri@side" (BigIconKey), null for one
-// that failed; the keys asked; and the queue of URIs and sides.
+// Custom icons decoded in glass, keyed "uri@side" (GlassUriKey), null for
+// one that failed; the keys asked; and the queue of URIs, sides and covers.
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_glassUris;
 std::set<std::wstring> g_glassUrisAsked;
 // The keys asked for or decoded since the last prune (PruneGlassUris).
 std::set<std::wstring> g_glassUrisUsed;
-std::vector<std::pair<std::wstring, int>> g_glassUriQueue;
+std::vector<std::tuple<std::wstring, int, bool>> g_glassUriQueue;
 // Keys that failed in a way that may pass, by the tick they are tried again.
 std::map<std::wstring, ULONGLONG> g_glassUriRetry;
 // GlassIcons as the app list last rendered (ApplyAppearance).
@@ -9551,10 +9554,12 @@ bool IconSizeOk(uint32_t w, uint32_t h) {
 
 // ICON BYTES DECODER
 // Decodes image `bytes` into `icon` as premultiplied BGRA within `px`
-// square, from an .ico the largest of its first kIcoMaxFrames frames, or
-// returns false when it cannot or the image is too large (IconSizeOk);
-// blocks, so never call it on the UI thread.
-bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
+// square, or with `cover` its shorter side at `px` (up to kCoverMaxAspect),
+// from an .ico the largest of its first kIcoMaxFrames frames, or returns
+// false when it cannot or the image is too large (IconSizeOk); blocks, so
+// never call it on the UI thread.
+bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon,
+                     bool cover = false) {
     if (bytes.empty()) {
         return false;
     }
@@ -9582,7 +9587,11 @@ bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
     if (!IconSizeOk(w, h)) {
         return false;
     }
-    double scale = std::min(1.0, (double)px / std::max(w, h));
+    double scale =
+        cover ? std::min((double)px / std::min(w, h),
+                         (double)px * kCoverMaxAspect / std::max(w, h))
+              : (double)px / std::max(w, h);
+    scale = std::min(1.0, scale);
     wgi::BitmapTransform transform;
     transform.ScaledWidth(std::max(1u, (uint32_t)std::lround(w * scale)));
     transform.ScaledHeight(std::max(1u, (uint32_t)std::lround(h * scale)));
@@ -9605,10 +9614,12 @@ bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
 
 
 // ICON DECODER
-// Decodes the image at web or file URI `uri` into `icon` (DecodeIconBytes);
-// false when it cannot, with `retry` set when that may pass, as with no
-// network or a file not there. Blocks, so never call it on the UI thread.
-bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
+// Decodes the image at web or file URI `uri` into `icon` (DecodeIconBytes,
+// which `px` and `cover` go to); false when it cannot, with `retry` set when
+// that may pass, as with no network or a file not there. Blocks, so never
+// call it on the UI thread.
+bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry,
+                bool cover = false) {
     retry = false;
     std::string bytes;
     if (IsWebUrl(uri)) {
@@ -9639,7 +9650,15 @@ bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
         }
         CloseHandle(h);
     }
-    return DecodeIconBytes(bytes, px, icon);
+    return DecodeIconBytes(bytes, px, icon, cover);
+}
+
+
+// GLASS URI KEY BUILDER
+// Builds the g_glassUris key of custom icon `uri` decoded at `px`, marked
+// apart when decoded to `cover`, since that bitmap is larger.
+std::wstring GlassUriKey(std::wstring const& uri, int px, bool cover) {
+    return BigIconKey(uri, px) + (cover ? L"c" : L"");
 }
 
 
@@ -9657,13 +9676,13 @@ void DecodeGlassUris() {
     auto retry = std::make_shared<std::set<std::wstring>>();
     RunInBackground(
         [queue, icons, retry] {
-            for (auto const& [uri, px] : queue) {
+            for (auto const& [uri, px, cover] : queue) {
                 if (g_unloading) break;
                 AppEntry icon;
-                icon.id = BigIconKey(uri, px);
+                icon.id = GlassUriKey(uri, px, cover);
                 bool again = false;
                 try {
-                    if (DecodeIcon(uri, px, icon, again)) {
+                    if (DecodeIcon(uri, px, icon, again, cover)) {
                         GlazePixels(icon.bgra.data(), icon.bgra.size());
                     }
                 } catch (...) {
@@ -9726,16 +9745,17 @@ void PruneGlassUris() {
 
 // GLASS BITMAP GETTER
 // Gets custom icon `uri` decoded in glass for `side` XAML pixels square, or
-// null while it decodes (DecodeGlassUris) and when it cannot, then with
-// `failed` set.
+// with `cover` for its shorter side to cover `side`, or null while it
+// decodes (DecodeGlassUris) and when it cannot, then with `failed` set.
 xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
                                             double side,
-                                            bool* failed = nullptr) {
+                                            bool* failed = nullptr,
+                                            bool cover = false) {
     if (failed) {
         *failed = false;
     }
     int px = PickSide((int)std::ceil(side * g_iconScale), kGlassUriPx);
-    std::wstring key = BigIconKey(uri, px);
+    std::wstring key = GlassUriKey(uri, px, cover);
     g_glassUrisUsed.insert(key);
     if (auto it = g_glassUris.find(key); it != g_glassUris.end()) {
         if (failed) *failed = !it->second;
@@ -9753,7 +9773,7 @@ xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
             g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low,
                                   [] { DecodeGlassUris(); });
         }
-        g_glassUriQueue.emplace_back(uri, px);
+        g_glassUriQueue.emplace_back(uri, px, cover);
     }
     return nullptr;
 }
@@ -9771,7 +9791,7 @@ FrameworkElement GlassCustomIcon(FrameworkElement const& appIcon,
     if (!IsLoadableImageUri(uri, network)) {
         return appIcon;
     }
-    auto bitmap = GlassUriBitmap(uri, std::max(w, h));
+    auto bitmap = GlassUriBitmap(uri, std::max(w, h), nullptr, fill);
     if (!bitmap) {
         return appIcon;
     }
@@ -13338,31 +13358,37 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 // LOGO OVERLAYER
 // Overlays `appLogo` with a notification's logo or a custom icon from web or
 // file URI `src` once it loads, `size` wide and `height` (0 for `size`) tall,
-// cropped to fill (to a circle when `circle`) or fitted whole when `fit`;
-// else, or when `src` may not be loaded (IsLoadableImageUri, a file on a
-// network path only with `network`), returns `appLogo` alone.
+// cropped to fill (to a circle when `circle`), or with `custom` decoded at
+// that size and fitted whole unless `cover`, then decoded for its shorter
+// side to fill; else, or when `src` may not be loaded (IsLoadableImageUri,
+// a file on a network path only with `network`), returns `appLogo` alone.
 FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
                              std::wstring const& src, bool circle,
-                             double size = kBrandLogo, bool fit = false,
-                             double height = 0, bool network = false) {
+                             double size = kBrandLogo, bool custom = false,
+                             double height = 0, bool network = false,
+                             bool cover = false) {
     if (!IsLoadableImageUri(src, network)) {
         return appLogo;
     }
+    double boxH = height > 0 ? height : size;
+    bool refit = custom && cover;
     try {
         xm::Imaging::BitmapImage bitmap;
-        if (fit) {
-            // A custom icon may be a full-size photo; decode it at icon size.
+        if (custom) {
+            // A custom icon may be a full-size photo; decode it at icon size,
+            // to cover by the box's width first, and by its height below.
             bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
-            bitmap.DecodePixelWidth((int)size);
+            bitmap.DecodePixelWidth((int)(refit ? size : std::max(size, boxH)));
         }
         bitmap.UriSource(wf::Uri(src));
         xm::ImageBrush brush;
         brush.ImageSource(bitmap);
-        brush.Stretch(fit ? xm::Stretch::Uniform : xm::Stretch::UniformToFill);
+        brush.Stretch(custom && !cover ? xm::Stretch::Uniform
+                                       : xm::Stretch::UniformToFill);
         // A Border, since its CornerRadius crops the brush and Clip cannot.
         xc::Border image;
         image.Width(size);
-        image.Height(height > 0 ? height : size);
+        image.Height(boxH);
         image.CornerRadius(
             CornerRadiusHelper::FromUniformRadius(circle ? size / 2 : 0));
         image.Background(brush);
@@ -13370,10 +13396,29 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
         image.Opacity(0);
         g_held.push_back(image);
         g_held.push_back(appLogo);
-        WatchImageOpened(brush, [weakImage = winrt::make_weak(image),
-                                 weakLogo = winrt::make_weak(appLogo)] {
+        auto reveal = [weakImage = winrt::make_weak(image),
+                       weakLogo = winrt::make_weak(appLogo)] {
             if (auto i = weakImage.get()) i.Opacity(1);
             if (auto l = weakLogo.get()) l.Opacity(0);
+        };
+        WatchImageOpened(bitmap, [reveal, refit, src, size, boxH,
+                                  weakBitmap = winrt::make_weak(bitmap),
+                                  weakBrush = winrt::make_weak(brush)] {
+            auto opened = weakBitmap.get();
+            auto b = weakBrush.get();
+            // Only one side was set, so the decoded size has the picture's
+            // shape whether it reports the decoded or the natural size.
+            if (refit && opened && b &&
+                opened.PixelWidth() * boxH > opened.PixelHeight() * size) {
+                xm::Imaging::BitmapImage tall;
+                tall.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+                tall.DecodePixelHeight((int)boxH);
+                WatchImageOpened(tall, reveal);
+                tall.UriSource(wf::Uri(src));
+                b.ImageSource(tall);
+                return;
+            }
+            reveal();
         });
         xc::Grid box;
         box.Children().Append(appLogo);
@@ -13386,18 +13431,23 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
 
 
 // TILE ICON MAKER
-// Makes a tile's icon `size` square, the app's icon or, at `glyphSize`, a
-// gallery tile's folder glyph or an RSS or website tile's globe, overlaid by
-// the tile's custom icon or website's own icon once that loads,
-// fitted to `boxW` by `boxH` when given (Fit tile), else to `size` square;
-// both in glass while the glassIcons setting is on (GlassCustomIcon).
+// Makes a tile's icon, the app's icon or, at `glyphSize`, a gallery tile's
+// folder glyph or an RSS or website tile's globe, overlaid by the tile's
+// custom icon or website's own icon once that loads: fitted whole in `size`
+// square, or with `coverW` by `coverH` given (Fit tile) cropped to cover that
+// box instead; in glass while the glassIcons setting is on (GlassCustomIcon).
 FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize,
-                          double boxW = 0, double boxH = 0) {
+                          double coverW = 0, double coverH = 0) {
+    bool cover = coverW > 0 && coverH > 0;
+    double w = cover ? coverW : size;
+    double h = cover ? coverH : size;
     FrameworkElement icon{nullptr};
     if (IsAppless(chrome.id)) {
         xc::Grid box;
-        box.Width(size);
-        box.Height(size);
+        box.Width(w);
+        box.Height(h);
+        // A glyph larger than the box overflows it, for the clipped face
+        // host (AttachLiveFaces) to crop.
         auto g = Glyph(
             chrome.id.starts_with(kGalleryPrefix) ? L"\uE8B7" : L"\uE774",
             glyphSize);
@@ -13406,20 +13456,19 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
         box.Children().Append(g);
         icon = box;
     } else {
-        icon = AppImage(chrome.id, size, true, true);
+        auto img = AppImage(chrome.id, std::max(w, h), true, true);
+        if (cover) {
+            img.Width(w);
+            img.Height(h);
+            img.Stretch(xm::Stretch::UniformToFill);
+        }
+        icon = img;
     }
     // The user chose a custom icon, so it may be on a network path.
     if (GlassIcons()) {
-        return boxW > 0 ? GlassCustomIcon(icon, chrome.image, boxW,
-                                          boxH > 0 ? boxH : boxW, false,
-                                          false, true)
-                        : GlassCustomIcon(icon, chrome.image, size, size,
-                                          false, false, true);
+        return GlassCustomIcon(icon, chrome.image, w, h, cover, false, true);
     }
-    return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH,
-                                  true)
-                    : OverlayLogo(icon, chrome.image, false, size, true, 0,
-                                  true);
+    return OverlayLogo(icon, chrome.image, false, w, true, h, true, cover);
 }
 
 
@@ -16445,20 +16494,21 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     // The strip AddBranding keeps for the name, which a Small tile never shows.
     double nameRoom = tile.showName && tile.size != 0 ? kBrandRoom : 0;
     FrameworkElement icon{nullptr};
-    // Fit tile's area: the face inside a margin, above the name while it shows.
-    double m = (tile.size == 0 ? 4 : 8) * scale;
-    double boxW = w - 2 * m;
-    double boxH = h - m - std::max(m, nameRoom);
-    double fitSide = std::min(boxW, boxH);
     if (tile.iconSize == kIconFit) {
-        icon = TileIcon(*chrome, fitSide, fitSide * 0.8, boxW, boxH);
-        icon.Margin(ThicknessHelper::FromLengths(m, m, m, std::max(m, nameRoom)));
+        // Edge to edge, under a name and badge that get no shade.
+        double side = std::max(w, h);
+        icon = TileIcon(*chrome, side, side, w, h);
     } else {
         // Sized for a 48px Small tile, scaled with the tileSize setting, and
         // shrunk where a small tileSize leaves less room above the name.
         double side = (tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40) * scale;
-        // Large is halfway to Fit tile, so it grows with Wide and Large tiles.
-        if (tile.iconSize == kIconLarge) side = (side + std::max(side, fitSide)) / 2;
+        if (tile.iconSize == kIconLarge) {
+            // Halfway to the face inside a margin and above the name, so it
+            // grows with Wide and Large tiles.
+            double m = (tile.size == 0 ? 4 : 8) * scale;
+            double fitSide = std::min(w - 2 * m, h - m - std::max(m, nameRoom));
+            side = (side + std::max(side, fitSide)) / 2;
+        }
         side = std::min(side, h - nameRoom);
         icon = TileIcon(*chrome, side, side * 0.8);
         // Centered on the tile, but lifted clear of the name strip if needed,
@@ -20564,8 +20614,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
             iconBox, kRowChild | kRowBelow));
         kids.Children().Append(RowCard(
             L"Size",
-            L"Large is halfway to Fit tile, which fills the face above the "
-            L"name.",
+            L"Fit tile covers the whole tile, cropped, with the name over "
+            L"it.",
             SettingsDropdown(NameList(kIconSizeNames), tile.iconSize,
                              [edit](int v) {
                 edit([v](Tile& t) { t.iconSize = v; });
