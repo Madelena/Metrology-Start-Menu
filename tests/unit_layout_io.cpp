@@ -723,7 +723,7 @@ TEST(PreviewGroupCells_RestoresOpeningPlacement) {
     g_layoutLoaded = true;
     g_layout.groups.push_back(Group{L"G", 0, {Tile{L"a", 1, true, 0, 2}}});
     g_grid = GridFromSettings();
-    std::vector<Group> opening = g_layout.groups;
+    TileCells opening = RecordTileCells(g_layout.groups);
     PreviewGroupCells(8, 6, opening);
     CHECK_EQ(g_layout.groupCells, 8);
     CHECK_EQ(g_grid.cells, 8);

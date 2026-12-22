@@ -218,6 +218,36 @@ TEST(ReflowTiles_RandomGroupsKeepInvariants) {
 }
 
 
+// TILE CELL RESTORE TEST
+// Checks that RestoreTileCells puts recorded tiles back on their cells after
+// a reflow, places a tile pinned since in its group's first free cell, and
+// reflows a group made since, leaving an unpin made since in place.
+TEST(RestoreTileCells_KeepsChangesMadeSince) {
+    // Makes a tile of size `size` at `row`, `col` with id `id`.
+    auto tile = [](wchar_t const* id, int size, int row, int col) {
+        Tile t = TileAt(size, row, col);
+        t.id = id;
+        return t;
+    };
+    g_grid.cells = 6;
+    std::vector<Group> groups(1);
+    groups[0].tiles = {tile(L"a", 1, 0, 0), tile(L"b", 1, 0, 2),
+                       tile(L"c", 1, 0, 4), tile(L"d", 1, 2, 0)};
+    TileCells cells = RecordTileCells(groups);
+    g_grid.cells = 8;
+    ReflowTiles(groups[0].tiles);
+    CHECK_EQ(ShowCells(groups[0].tiles), "1@0,0 1@0,2 1@0,4 1@0,6 ");
+    groups[0].tiles.erase(groups[0].tiles.begin() + 1);
+    groups[0].tiles.push_back(tile(L"e", 1, 2, 0));
+    groups.emplace_back();
+    groups[1].tiles = {tile(L"f", 1, 0, 6)};
+    g_grid.cells = 6;
+    RestoreTileCells(groups, cells);
+    CHECK_EQ(ShowCells(groups[0].tiles), "1@0,0 1@0,4 1@2,0 1@0,2 ");
+    CHECK_EQ(ShowCells(groups[1].tiles), "1@0,0 ");
+}
+
+
 // GROUP ROW TEST
 // Checks GroupRows, EndRow and AppendTile: a new pin lands at the left of a
 // fresh even row below every tile.

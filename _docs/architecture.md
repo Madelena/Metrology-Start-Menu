@@ -614,9 +614,10 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   value and runs `ApplyAppearance`; a picture goes through
   `ChooseBackgroundPicture`. Tiles per group goes through
   `PreviewGroupCells`, which syncs the grid and reflows the tiles itself, so
-  that `RenderTiles` saves nothing, and puts back the tiles' placement from
-  the dialog's opening on a return to the opening value. Cancel restores
-  every value as it was on opening, the placement included. More settings'
+  that `RenderTiles` saves nothing, and on a return to the opening value
+  puts back the cells each tile had on opening (`RestoreTileCells`), so a
+  tile pinned, unpinned or gone missing meanwhile stays so. Cancel restores
+  every value as it was on opening, the cells included. More settings'
   two rows only `Launch` `ms-settings:personalization-start` and
   `ms-settings:colors`.
 - **Customize tile** (`ShowCustomizeTile`) keeps a `TileEdit`, with a copy

@@ -73,10 +73,13 @@ Run tests, Tail mod log.
   `tiles`, `position` and `fullScreenMode`, each value stored as
   `section.key`, such as `liveTiles.flipSeconds`. Values set before the
   sections existed are stored under the bare key. `LoadSettings` reads the
-  bare key while Windhawk stores only that (`PickSettingName`), straight from
-  the registry (`StoredSetting`), until a save of the settings page stores
-  the nested name. The full screen section is not `fullScreen`, which is
-  still stored as an old string value.
+  bare keys straight from the registry (`StoredSetting`) until any nested
+  name is stored (`SectionedSettingsStored`, `PickSettingName`), then reads
+  only nested names, so after its first save the settings page alone
+  decides: the page may store only values changed from their defaults, and
+  a bare key read per value would then keep beating a default picked there.
+  The full screen section is not `fullScreen`, which is still stored as an
+  old string value.
 
 ## Settings that Start also changes
 
@@ -241,3 +244,7 @@ update breaks something.
   `userdata\<account id>\config\librarycache\<appid>.json`. Their news
   is Steam's English feed. Tools are told from games by a fixed list of
   appids and the word Redistributable, not by Steam's own app type.
+- Values set on the Windhawk settings page before it had sections still
+  apply, but the page shows their defaults. Its first save, of any change,
+  makes every value the page's own, so the others fall back to the defaults
+  it showed: re-enter them before that save.

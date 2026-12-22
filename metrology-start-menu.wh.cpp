@@ -1215,6 +1215,66 @@ void ReflowTiles(std::vector<Tile>& tiles) {
 }
 
 
+// Each group's tiles' cells by group key and tile id, in the order the
+// group holds them, as RecordTileCells took them for RestoreTileCells.
+using TileCells = std::map<std::pair<uint64_t, std::wstring>,
+                           std::vector<std::pair<int, int>>>;
+
+
+// TILE CELL RECORDER
+// Records the cells of every tile of `groups`, missing ones included, for
+// RestoreTileCells.
+TileCells RecordTileCells(std::vector<Group> const& groups) {
+    TileCells cells;
+    for (auto const& g : groups) {
+        for (auto const* list : {&g.tiles, &g.missing}) {
+            for (auto const& t : *list) {
+                cells[{g.key, t.id}].push_back({t.row, t.col});
+            }
+        }
+    }
+    return cells;
+}
+
+
+// TILE CELL RESTORER
+// Restores the cells `cells` recorded onto the tiles of `groups` still in the
+// same group, keeping every other change to them, and places the rest in
+// g_grid.cells across: a new tile in its group's first free cell
+// (ArrangeTiles), a new group's tiles by ReflowTiles.
+void RestoreTileCells(std::vector<Group>& groups, TileCells cells) {
+    // Takes the next recorded cells of tile `t` of group `g`, false for none.
+    auto take = [&](Group const& g, Tile& t) {
+        auto it = cells.find({g.key, t.id});
+        if (it == cells.end() || it->second.empty()) {
+            return false;
+        }
+        std::tie(t.row, t.col) = it->second.front();
+        it->second.erase(it->second.begin());
+        return true;
+    };
+    for (auto& g : groups) {
+        bool known = false, added = false;
+        for (auto& t : g.tiles) {
+            if (take(g, t)) {
+                known = true;
+            } else {
+                t.row = t.col = -1;
+                added = true;
+            }
+        }
+        for (auto& t : g.missing) take(g, t);
+        if (!known) {
+            ReflowTiles(g.tiles);
+        }
+        // Not on an unchanged group, which is already arranged as recorded.
+        if (added) {
+            ArrangeTiles(g.tiles, -1);
+        }
+    }
+}
+
+
 
 // =============================================================================
 // LOGGING AND PERSISTENCE
@@ -2030,7 +2090,8 @@ void SeedLayout() {
         g.tiles.push_back(NewTile(g_apps[i].id));
     }
     // Keeps a hamburger click, a resize, the appearance, columns and tiles
-    // per group, which came from Inject or a menu choice before the first layout existed.
+    // per group, which came from Inject or a menu choice before the first
+    // layout existed.
     Layout seeded;
     seeded.allApps = g_layout.allApps;
     seeded.allAppsSeen = g_layout.allAppsSeen;
@@ -20178,18 +20239,19 @@ void PreviewAppearance(int choice, int value) {
 // TILES PER GROUP PREVIEWER
 // Previews Tiles per group as `cells` across a group without saving it:
 // reflows the tiles into it, or on a return to `opening`, the cells on the
-// dialog's opening, puts back `groups`, their placement then.
-void PreviewGroupCells(int cells, int opening, std::vector<Group> const& groups) {
+// dialog's opening, restores `tileCells`, the tiles' cells then.
+void PreviewGroupCells(int cells, int opening, TileCells const& tileCells) {
     if (cells == g_layout.groupCells) {
         return;
     }
     g_layout.groupCells = cells;
-    // Reflowing back would not undo the first reflow exactly.
-    if (cells == opening) {
-        g_layout.groups = groups;
-    }
     // Synced here rather than by RenderTiles, which would save the reflow.
     SyncGrid(cells != opening);
+    // Reflowing back would not undo the first reflow exactly, and only the
+    // cells go back, so a tile pinned or unpinned meanwhile stays so.
+    if (cells == opening) {
+        RestoreTileCells(g_layout.groups, tileCells);
+    }
     RedrawTiles();
 }
 
@@ -20201,20 +20263,21 @@ void PreviewGroupCells(int cells, int opening, std::vector<Group> const& groups)
 // choices, and Cancel puts them back as they were on opening.
 void ShowCustomizeStart() {
     // Each choice's value on opening, then the columns, tiles per group,
-    // the tiles' placement for those and the picture.
+    // the tiles' cells for those and the picture.
     std::vector<int> before;
     for (auto const& spec : kChoices) {
         before.push_back(g_layout.*spec.field);
     }
     int columns = g_layout.columns;
     int cells = g_layout.groupCells;
-    auto groups = std::make_shared<std::vector<Group>>(g_layout.groups);
+    auto tileCells =
+        std::make_shared<TileCells>(RecordTileCells(g_layout.groups));
     std::wstring picture = g_layout.picture;
     // Set once OK or Cancel ends the dialog, as the picture box can still
     // commit after that, as it loses focus.
     auto done = std::make_shared<bool>(false);
     auto page = std::make_shared<SettingsPage>();
-    page->fill = [done, cells, groups](xc::StackPanel const& rows) {
+    page->fill = [done, cells, tileCells](xc::StackPanel const& rows) {
         // Makes kChoices[`ci`]'s dropdown, which previews each pick.
         auto choice = [](int ci) {
             std::vector<std::wstring> names;
@@ -20292,8 +20355,8 @@ void ShowCustomizeStart() {
             L"narrower groups.",
             SettingsDropdown({L"3 Medium tiles", L"4 Medium tiles"},
                              g_layout.groupCells == 8 ? 1 : 0,
-                             [cells, groups](int v) {
-                PreviewGroupCells(v ? 8 : 6, cells, *groups);
+                             [cells, tileCells](int v) {
+                PreviewGroupCells(v ? 8 : 6, cells, *tileCells);
             })));
         rows.Children().Append(SettingsHeading(L"More settings"));
         // Each label names the toggle ReadStartSettings, TrackDocsOn,
@@ -20330,7 +20393,7 @@ void ShowCustomizeStart() {
         *done = true;
         if (g_layoutLoaded) SaveLayout();
     };
-    page->cancel = [done, before, columns, cells, groups, picture] {
+    page->cancel = [done, before, columns, cells, tileCells, picture] {
         *done = true;
         bool appearance = false;
         if (g_layout.picture != picture) {
@@ -20349,8 +20412,8 @@ void ShowCustomizeStart() {
         bool regroup = g_layout.columns != columns ||
                        g_layout.groupCells != cells;
         g_layout.columns = columns;
-        // The tiles' placement on opening, not a reflow back (PreviewGroupCells).
-        PreviewGroupCells(cells, cells, *groups);
+        // The tiles' cells on opening, not a reflow back (PreviewGroupCells).
+        PreviewGroupCells(cells, cells, *tileCells);
         if (appearance) {
             ApplyAppearance();
         } else if (regroup) {
@@ -23565,21 +23628,49 @@ std::wstring StringSetting(wchar_t const* name) {
 }
 
 
+// SECTIONED SETTINGS DETECTOR
+// Detects whether Windhawk stores any nested "section.key" name, which only
+// a save of the settings page writes (StoredSetting's key).
+bool SectionedSettingsStored() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(g_settingsRoot, g_settingsKey.c_str(), 0,
+                      KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    bool found = false;
+    wchar_t name[256];
+    for (DWORD i = 0; !found; i++) {
+        DWORD length = (DWORD)std::size(name);
+        LONG result = RegEnumValueW(key, i, name, &length, nullptr, nullptr,
+                                    nullptr, nullptr);
+        if (result == ERROR_NO_MORE_ITEMS) {
+            break;
+        }
+        found = result == ERROR_SUCCESS && wcschr(name, L'.') != nullptr;
+    }
+    RegCloseKey(key);
+    return found;
+}
+
+
 // SETTING NAME PICKER
 // Picks the name to read setting `key` of `section` under: the old flat
-// `key` while Windhawk stores only that, else the nested "section.key";
-// `stored` tells whether Windhawk stores a name (StoredSetting).
+// `key` while no nested name is stored at all (`sectioned` false) and
+// Windhawk stores `key` (`stored`, StoredSetting), else "section.key".
 //
-// Example: with only flipSeconds stored, flipSeconds; once the settings page
-// is saved and liveTiles.flipSeconds is stored too, liveTiles.flipSeconds.
+// The page may store only values that differ from their defaults, so once
+// it has been saved it alone decides, and a flat value it never showed
+// cannot outlive a default picked there.
+//
+// Example: with only flipSeconds stored, flipSeconds; once the page saved
+// position.startPosition, liveTiles.flipSeconds, read as its default.
 template <class Stored>
 std::wstring PickSettingName(wchar_t const* section, wchar_t const* key,
-                             Stored const& stored) {
-    std::wstring nested = std::wstring(section) + L"." + key;
-    if (!stored(nested) && stored(std::wstring(key))) {
+                             bool sectioned, Stored const& stored) {
+    if (!sectioned && stored(std::wstring(key))) {
         return key;
     }
-    return nested;
+    return std::wstring(section) + L"." + key;
 }
 
 
@@ -23587,18 +23678,21 @@ std::wstring PickSettingName(wchar_t const* section, wchar_t const* key,
 // Loads the Windhawk settings into g_settings, clamped to their ranges, with
 // a missing value at its default; safe on any thread.
 void LoadSettings() {
+    bool sectioned = SectionedSettingsStored();
     // Reads setting `key` of `section` as text, an old flat value from
     // storage, as Windhawk may not read a name its block no longer has.
-    auto text = [](wchar_t const* section, wchar_t const* key) {
-        std::wstring name = PickSettingName(section, key, StoredSetting);
+    auto text = [sectioned](wchar_t const* section, wchar_t const* key) {
+        std::wstring name =
+            PickSettingName(section, key, sectioned, StoredSetting);
         return name == key ? StoredSetting(name).value_or(L"")
                            : StringSetting(name.c_str());
     };
     // Reads it as a number likewise, a missing one reading 0, which is
     // outside every range here or, for edgePadding, its default.
-    auto number = [](wchar_t const* section, wchar_t const* key, int fallback,
-                     int lo, int hi) {
-        std::wstring name = PickSettingName(section, key, StoredSetting);
+    auto number = [sectioned](wchar_t const* section, wchar_t const* key,
+                              int fallback, int lo, int hi) {
+        std::wstring name =
+            PickSettingName(section, key, sectioned, StoredSetting);
         int v = name == key ? _wtoi(StoredSetting(name).value_or(L"").c_str())
                             : Wh_GetIntSetting(name.c_str());
         return v ? std::clamp(v, lo, hi) : fallback;

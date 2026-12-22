@@ -262,29 +262,25 @@ TEST(LoadSettings_ReadsAndFreesStringSettings) {
 
 
 // SETTING NAME PICK TEST
-// Checks that PickSettingName takes the old flat name only while it alone
-// is stored, and the nested name otherwise.
+// Checks that PickSettingName takes the old flat name only while it is
+// stored and no nested name is, and the nested name otherwise.
 TEST(PickSettingName_PrefersNestedThenFlat) {
     std::set<std::wstring> names;
     auto stored = [&](std::wstring const& name) { return names.count(name) > 0; };
-    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", stored),
+    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", false, stored),
              L"liveTiles.flipSeconds");
     names = {L"flipSeconds"};
-    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", stored),
+    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", false, stored),
              L"flipSeconds");
-    names = {L"flipSeconds", L"liveTiles.flipSeconds"};
-    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", stored),
-             L"liveTiles.flipSeconds");
-    names = {L"liveTiles.flipSeconds"};
-    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", stored),
+    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", true, stored),
              L"liveTiles.flipSeconds");
 }
 
 
 // FLAT SETTINGS FALLBACK TEST
-// Checks that LoadSettings reads a value stored under its old flat name
-// until the nested one is stored, which then wins, and the default when
-// neither is.
+// Checks that LoadSettings reads values stored under their old flat names
+// until any nested name is stored, after which every value is read nested,
+// at its default where the page stored none.
 TEST(LoadSettings_FallsBackToFlatNames) {
     ClearTestSettings();
     StoreTestSetting(L"flipSeconds", DWORD(15));
@@ -307,8 +303,19 @@ TEST(LoadSettings_FallsBackToFlatNames) {
     LoadSettings();
     CHECK_EQ(g_settings.flipSec.load(), 7);
     CHECK_EQ(g_settings.position.load(), (int)kPosWindows);
-    CHECK_EQ(g_settings.across.load(), (int)kAcrossCenter);
+    CHECK_EQ(g_settings.across.load(), (int)kAcrossLeft);
+    CHECK_EQ(g_settings.edgePadding.load(), 0);
     CHECK_EQ(g_testStringsHeld, 0);
+
+    // One nested name is enough: the flat values no longer count.
+    ClearTestSettings();
+    StoreTestSetting(L"flipSeconds", DWORD(15));
+    StoreTestSetting(L"tiles.tileSize", DWORD(60));
+    g_testIntSettings = {{L"tiles.tileSize", 60}};
+    g_testStringSettings.clear();
+    LoadSettings();
+    CHECK_EQ(g_settings.flipSec.load(), 6);
+    CHECK_EQ(g_settings.tileSize.load(), 60);
 
     ClearTestSettings();
     g_testIntSettings.clear();

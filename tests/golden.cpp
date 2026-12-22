@@ -96,8 +96,8 @@ TEST(LayoutFromJson_BadText) {
 
 // SEEDED LAYOUT TEST
 // Checks that SeedLayout keeps every appearance choice, the column count and
-// tiles per group made before the first layout existed, and that LayoutPath answers the same
-// file in the run's own folder each time.
+// tiles per group made before the first layout existed, and that LayoutPath
+// answers the same file in the run's own folder each time.
 TEST(SeedLayout_KeepsAppearanceChoices) {
     std::wstring path = LayoutPath();
     CHECK(path.starts_with(g_test.temp) &&
