@@ -861,6 +861,7 @@ void WriteAllAppsSetting(bool show);
 void UpdateBadges();
 HWND FindStartWindow();
 void RunFromWindowThread(HWND hwnd, void (*proc)());
+void FinishUnload();
 std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
 bool SyncGrid();
@@ -14516,8 +14517,15 @@ ULONGLONG FlipDelay() {
 
 
 // FLIP TICKER
-// Ticks once a second and flips every live tile whose turn has come.
+// Ticks once a second and flips every live tile whose turn has come, or
+// finishes an unload that Wh_ModUninit could not (FinishUnload).
 void OnFlipTick() {
+    // Wh_ModUninit runs Remove itself once its joins end, so act only after it
+    // has returned and its Remove still never reached here.
+    if (g_unloading) {
+        if (g_unloaded) FinishUnload();
+        return;
+    }
     ULONGLONG now = GetTickCount64();
     // A mouse held still raises no drag events, and may be off the tile area,
     // which alone reports them (TrackDragHover), so its held button counts.
@@ -22881,6 +22889,8 @@ void AbandonInjection(xc::Panel const& frame) {
 // (DropInjection), or removes what it built if building throws
 // (AbandonInjection); safe to call repeatedly.
 void Inject() {
+    // A worker pass begun before Wh_ModUninit must not rebuild what it removes.
+    if (g_unloading) return;
     xc::Panel frame{nullptr};
     // Set from before Windows' children are hidden until the UI is complete.
     bool building = false;
@@ -23128,6 +23138,37 @@ void Inject() {
 // (AbandonInjection).
 void Remove() {
     DropInjection(false);
+}
+
+
+// UNLOAD FINISHER
+// Finishes an unload whose Remove never ran, from OnFlipTick once Wh_ModUninit
+// has returned, leaving Start's children to a newer copy that has injected.
+void FinishUnload() {
+    bool newer = false;
+    try {
+        if (g_frameRoot) {
+            for (auto const& child : g_frameRoot.Children()) {
+                auto fe = child.try_as<FrameworkElement>();
+                if (fe && fe != g_root && fe.Name() == kRootName) newer = true;
+            }
+        }
+    } catch (...) {
+    }
+    Log(L"[uninit] removing from the flip timer, %s",
+        newer ? L"a newer copy injected" : L"no newer copy");
+    // The newer copy hid and placed Start's children over this copy's work.
+    if (newer) {
+        g_hidden.clear();
+        for (auto& o : g_overrides) {
+            try {
+                o.el.UnregisterPropertyChangedCallback(o.prop, o.token);
+            } catch (...) {
+            }
+        }
+        g_overrides.clear();
+    }
+    Remove();
 }
 
 
@@ -23400,6 +23441,8 @@ void RunFromWindowThread(HWND hwnd, void (*proc)()) {
         // The proc stays here in g_runProc: lParam is sent as 0 and ignored.
         SendMessageW(hwnd, msg, (WPARAM)g_runCookie.load(), 0);
         UnhookWindowsHookEx(hook);
+    } else {
+        Log(L"[hook] hooking thread %u failed: %u", tid, GetLastError());
     }
     // Cleared whether or not it ran, so no later message can run a stale proc.
     g_runProc = nullptr;

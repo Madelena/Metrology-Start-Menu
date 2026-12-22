@@ -132,8 +132,13 @@ elsewhere hop on through `g_dispatcher`.
 **Unloading.** `Wh_ModUninit` sets `g_unloading`, joins every thread, then
 runs `Remove` on the UI thread. `Remove` takes out the root, restores
 Start's children and overridden properties, stops the timers, detaches tile
-callbacks (`DetachTileCallbacks`) and drops the event handlers. The DLL
-stays pinned; see CLAUDE.md, "Unloading".
+callbacks (`DetachTileCallbacks`) and drops the event handlers. When
+`RunFromWindowThread` cannot reach the UI thread, the flip timer's first
+tick after `Wh_ModUninit` returns runs `Remove` instead (`FinishUnload`),
+leaving Start's children hidden and placed if a newer copy of the mod has
+injected by then. Until then the timer does nothing, and `Inject` returns at
+once, so a worker pass begun before the unload cannot rebuild the UI. The DLL stays
+pinned; see CLAUDE.md, "Unloading".
 
 
 
