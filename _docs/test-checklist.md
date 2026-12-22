@@ -66,7 +66,9 @@ below damages the layout, close Start, copy the backup over
       clipped at its edge. Resize the tile to Small, Medium, Wide and Large
       from it; the neighbors rearrange each time.
 - [ ] On a Store app tile at Start's right edge, open More, then Uninstall.
-      The confirmation opens in full, not clipped. Do not confirm.
+      The confirmation opens in full, not clipped. Do not confirm. Repeat
+      with Start at its narrowest: one group column, the All apps list
+      hidden.
 - [ ] From the tile menu, pin the app to the taskbar and unpin it again. The
       taskbar follows both times.
 - [ ] Unpin a tile from Start, then pin the same app back from its app row's
