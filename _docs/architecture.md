@@ -335,6 +335,11 @@ differ from their default:
   installed and, with Add, apps already pinned, and repacking groups that
   lost a tile or were arranged for other cells; it is pure, so `tests/`
   round-trips it.
+- **Windows 11's pins.** `ImportWindowsPins` exports Windows' Pinned list
+  on a thread of its own (`ExportStartPins`, see CLAUDE.md, "Pinned list"),
+  parses it (`ParseStartPins`), matches each pin to an app
+  (`MatchStartPin`), and offers the apps as one group through the same
+  Import layout dialog, with `kImportGroups` for Replace.
 
 **Settings that Start sets.** The appearance choices are plain values in
 `Layout`, described in `kChoices`, and with the column count, tiles per

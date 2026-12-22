@@ -112,6 +112,11 @@ below damages the layout, close Start, copy the backup over
       groups: no tile is added twice.
 - [ ] Customize Start, Import..., pick a file that is not a layout: the row
       says so, and Customize Start stays open.
+- [ ] Customize Start, Import Windows 11 Start, Import...: within a few
+      seconds the Import layout dialog counts the pinned apps found; Add its
+      groups adds a Pinned group of Medium tiles in Windows' Pinned order.
+      The log's `[import]` lines name the pins left out, and list Start's
+      item lists.
 - [ ] Customize Start, Background: pick Wallpaper. Start shows the desktop
       wallpaper sharp, under the tint, lined up with the desktop around it
       with no seam at its edges. Resize Start and move it with the Start

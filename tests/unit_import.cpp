@@ -1,7 +1,7 @@
 // =============================================================================
 // LAYOUT IMPORT TESTS
 // =============================================================================
-// Tests exporting a layout file and importing one, by adding or replacing;
+// Tests exporting and importing layout files and reading Windows 11's pins;
 // included by run.cpp after unit_layout_io.cpp, whose LayoutSandbox it uses.
 
 // A layout as another PC might export it: Fluent, 8 cells across, two groups.
@@ -194,4 +194,67 @@ TEST(ExportLayout_ReadsBack) {
     CHECK(!ReadLayoutFile(path, back, backCells).empty());
     CHECK(!ReadLayoutFile(g_test.temp + L"\\none.json", back, backCells).empty());
     DeleteFileW(path.c_str());
+}
+
+
+// START PIN PARSER TEST
+// Checks that ParseStartPins reads packaged ids, desktop ids and shortcuts
+// in order, counts entries naming no app, and refuses what is not JSON.
+TEST(ParseStartPins_ReadsEveryKind) {
+    int skipped = -1;
+    auto pins = ParseStartPins(
+        R"({"pinnedList":[)"
+        R"({"desktopAppLink":"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Word.lnk"},)"
+        R"({"packagedAppId":"Microsoft.WindowsStore_8wekyb3d8bbwe!App"},)"
+        R"({"secondaryTile":{"tileId":"x"}},)"
+        R"({"desktopAppId":"MSEdge"}]})",
+        skipped);
+    CHECK(pins.has_value());
+    CHECK_EQ(skipped, 1);
+    if (pins && pins->size() == 3) {
+        CHECK_EQ((*pins)[0].link,
+                 L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Word.lnk");
+        CHECK_EQ((*pins)[0].id, L"");
+        CHECK_EQ((*pins)[1].id, L"Microsoft.WindowsStore_8wekyb3d8bbwe!App");
+        CHECK_EQ((*pins)[2].id, L"MSEdge");
+    } else {
+        CHECK_EQ(pins ? pins->size() : 0u, 3u);
+    }
+    CHECK(!ParseStartPins("not json", skipped).has_value());
+    CHECK(!ParseStartPins(R"({"pinnedList":[5]})", skipped).has_value());
+    CHECK(ParseStartPins("{}", skipped).value_or(std::vector<StartPin>{{L"x"}})
+              .empty());
+}
+
+
+// START PIN MATCHER TEST
+// Checks that MatchStartPin matches by id, by a shortcut's AppUserModelID,
+// target or file name, case ignored, and gives "" for an app not installed.
+TEST(MatchStartPin_TriesEachWay) {
+    std::map<std::wstring, std::wstring> names{
+        {L"MSEdge", L"Microsoft Edge"},
+        {L"Microsoft.Office.WINWORD.EXE.15", L"Word"},
+        {L"{6D809377-6AF0-444B-8957-A3773F02200E}\\Tool\\tool.exe", L"Tool"},
+        {L"Contoso.App_abc!App", L"Contoso"},
+    };
+    std::map<std::wstring, std::wstring> targets{
+        {L"c:\\program files\\tool\\tool.exe",
+         L"{6D809377-6AF0-444B-8957-A3773F02200E}\\Tool\\tool.exe"}};
+    CHECK_EQ(MatchStartPin({L"msedge"}, L"", L"", names, targets), L"MSEdge");
+    CHECK_EQ(MatchStartPin({L"Contoso.App_abc!App"}, L"", L"", names, targets),
+             L"Contoso.App_abc!App");
+    StartPin word{L"", L"%ALLUSERSPROFILE%\\Programs\\Word.lnk"};
+    CHECK_EQ(MatchStartPin(word, L"Microsoft.Office.WINWORD.EXE.15", L"",
+                           names, targets),
+             L"Microsoft.Office.WINWORD.EXE.15");
+    StartPin tool{L"", L"%APPDATA%\\Programs\\Renamed.lnk"};
+    CHECK_EQ(MatchStartPin(tool, L"", L"C:\\Program Files\\Tool\\tool.exe",
+                           names, targets),
+             L"{6D809377-6AF0-444B-8957-A3773F02200E}\\Tool\\tool.exe");
+    // Its file name alone matches an app's name.
+    StartPin edge{L"", L"%ALLUSERSPROFILE%\\Programs\\microsoft edge.lnk"};
+    CHECK_EQ(MatchStartPin(edge, L"", L"", names, targets), L"MSEdge");
+    StartPin gone{L"", L"%APPDATA%\\Programs\\Gone.lnk"};
+    CHECK_EQ(MatchStartPin(gone, L"", L"", names, targets), L"");
+    CHECK_EQ(MatchStartPin({L"Not.Installed!App"}, L"", L"", names, targets), L"");
 }

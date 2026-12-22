@@ -152,6 +152,18 @@ update breaks something.
   (nonzero, inferred, 0 seen with none waiting) or WindowsUpdate's
   `RebootRequired` key; its Update and choices call `InitiateShutdownW`
   with `SHUTDOWN_INSTALL_UPDATES`.
+- **Pinned list:** Windows 11's Pinned list is in `start2.bin` in Start's
+  package `LocalState`, encrypted: a 16-byte GUID, 16 more bytes, a FILETIME
+  and the length of the high-entropy rest. `Export-StartLayout` reads it
+  through a COM class in `StartTileData.dll`,
+  `{75AB852C-0441-46D4-A205-EF0A33F98255}`, whose IUnknown interface
+  `{0BAC4102-61E9-48A5-93DD-D295ABA65369}` has `ExportStartLayout(LPCWSTR)`
+  first; its desktop id variant answers E_NOTIMPL. The file is
+  `{"pinnedList":[...]}` of `packagedAppId`, `desktopAppId` and
+  `desktopAppLink` (a `.lnk` path with environment variables), flat, with
+  no folders. `ImportWindowsPins` uses it, Export-StartLayout in PowerShell
+  if the class fails in Start. Whether Start's own tree holds the folders is
+  unknown; `SurveyStartItems` logs its item lists.
 - **Settings links:** `ms-settings:appsfeatures-app?<family name>` opens
   Installed apps and ignores the app, even with Settings closed, and no
   other link reaches an app's Advanced options, so the menus have no App

@@ -21604,10 +21604,11 @@ struct ImportOffer {
     bool whole = true;    // a layout file, whose Replace takes its appearance
 };
 
-// What the Layout file rows of Customize Start last did, under each row's
-// description; cleared as the dialog opens.
+// What the Layout file rows of Customize Start last did, shown under each
+// row's description; cleared as the dialog opens.
 std::wstring g_exportNote;
 std::wstring g_importNote;
+std::wstring g_windowsPinsNote;
 
 
 // TILE INSTALL CHECKER
@@ -21715,6 +21716,298 @@ void OfferImport(std::shared_ptr<DialogSpec> const& from,
 }
 
 
+// One entry of Windows 11's Pinned list, as its Start layout export writes it.
+struct StartPin {
+    std::wstring id;    // a packaged or desktop app's id, "" for a shortcut
+    std::wstring link;  // a shortcut's path, environment variables unexpanded
+};
+
+// The class behind Export-StartLayout, in StartTileData.dll, and the
+// interface whose first method exports Start's Pinned list to a JSON file.
+const CLSID kClsidStartLayoutCmdlet = {
+    0x75AB852C, 0x0441, 0x46D4, {0xA2, 0x05, 0xEF, 0x0A, 0x33, 0xF9, 0x82, 0x55}};
+const IID kIidStartLayoutCmdlet = {
+    0x0BAC4102, 0x61E9, 0x48A5, {0x93, 0xDD, 0xD2, 0x95, 0xAB, 0xA6, 0x53, 0x69}};
+struct IStartLayoutCmdlet : ::IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE ExportStartLayout(LPCWSTR path) = 0;
+};
+
+
+// START PIN PARSER
+// Parses Windows 11's Start layout export, {"pinnedList": [...]}, into its
+// pins in order, counting in `skipped` the entries that name no app, such
+// as a pinned website; nullopt when it does not parse.
+std::optional<std::vector<StartPin>> ParseStartPins(std::string const& utf8,
+                                                    int& skipped) {
+    skipped = 0;
+    wj::JsonObject root{nullptr};
+    if (!wj::JsonObject::TryParse(winrt::to_hstring(utf8), root)) {
+        return std::nullopt;
+    }
+    std::vector<StartPin> pins;
+    try {
+        for (auto const& v : root.GetNamedArray(L"pinnedList", wj::JsonArray())) {
+            auto entry = v.GetObject();
+            StartPin pin;
+            pin.id = entry.GetNamedString(L"packagedAppId",
+                                          entry.GetNamedString(L"desktopAppId", L""));
+            pin.link = entry.GetNamedString(L"desktopAppLink", L"");
+            if (pin.id.empty() && pin.link.empty()) {
+                skipped++;
+            } else {
+                pins.push_back(std::move(pin));
+            }
+        }
+    } catch (winrt::hresult_error const&) {
+        return std::nullopt;
+    }
+    return pins;
+}
+
+
+// START PIN MATCHER
+// Matches `pin` to an app in `names`, ids to display names: by its own id,
+// else by its shortcut's AppUserModelID `aumid`, its target `target` in
+// `targets` (lowercased target paths to ids), or its file name as an app's
+// name, case ignored throughout; "" when none matches.
+std::wstring MatchStartPin(StartPin const& pin, std::wstring const& aumid,
+                           std::wstring const& target,
+                           std::map<std::wstring, std::wstring> const& names,
+                           std::map<std::wstring, std::wstring> const& targets) {
+    for (auto const* id : {&pin.id, &aumid}) {
+        if (id->empty()) continue;
+        if (names.contains(*id)) return *id;
+        for (auto const& [known, name] : names) {
+            if (_wcsicmp(known.c_str(), id->c_str()) == 0) return known;
+        }
+    }
+    if (!target.empty()) {
+        if (auto it = targets.find(Lower(target)); it != targets.end()) {
+            return it->second;
+        }
+    }
+    if (!pin.link.empty()) {
+        std::wstring file = pin.link.substr(pin.link.find_last_of(L"\\/") + 1);
+        if (file.size() > 4 && _wcsicmp(file.c_str() + file.size() - 4, L".lnk") == 0) {
+            file.resize(file.size() - 4);
+        }
+        for (auto const& [known, name] : names) {
+            if (_wcsicmp(name.c_str(), file.c_str()) == 0) return known;
+        }
+    }
+    return {};
+}
+
+
+// START PINS EXPORTER
+// Exports Windows 11's Pinned list to JSON file `path` through the class
+// behind Export-StartLayout, else, should that fail, by running
+// Export-StartLayout in PowerShell; returns true once the file is there.
+bool ExportStartPins(std::wstring const& path) {
+    winrt::com_ptr<IStartLayoutCmdlet> cmdlet;
+    HRESULT hr = CoCreateInstance(kClsidStartLayoutCmdlet, nullptr,
+                                  CLSCTX_INPROC_SERVER, kIidStartLayoutCmdlet,
+                                  cmdlet.put_void());
+    if (SUCCEEDED(hr)) {
+        hr = cmdlet->ExportStartLayout(path.c_str());
+    }
+    Log(L"[import] Windows' Start layout export: %08X", hr);
+    if (SUCCEEDED(hr) && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return true;
+    }
+    wchar_t system[MAX_PATH];
+    UINT length = GetSystemDirectoryW(system, MAX_PATH);
+    if (!length || length >= MAX_PATH || path.find(L'\'') != std::wstring::npos) {
+        return false;
+    }
+    std::wstring exe = std::wstring(system) +
+                       L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+    std::wstring command = L"\"" + exe +
+                           L"\" -NoProfile -NonInteractive -Command "
+                           L"\"Export-StartLayout -Path '" + path + L"'\"";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        Log(L"[import] cannot run Export-StartLayout: %u", GetLastError());
+        return false;
+    }
+    DWORD waited = WaitForSingleObject(pi.hProcess, 30000);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    bool there = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    Log(L"[import] Export-StartLayout %s, exit %u, file %s",
+        waited == WAIT_OBJECT_0 ? L"finished" : L"timed out", code,
+        there ? L"written" : L"missing");
+    return there;
+}
+
+
+// START TREE ITEMS SURVEYOR
+// Surveys the item lists in Start's own tree for the log: each ItemsControl's
+// class, name, item count and first item's class, for finding where Windows
+// keeps its Pinned folders (#65).
+void SurveyStartItems() {
+    if (!g_frameRoot) {
+        return;
+    }
+    std::wstring list;
+    SearchStartTree(g_frameRoot, [&](DependencyObject const& d) {
+        if (auto items = d.try_as<xc::ItemsControl>()) {
+            auto all = items.Items();
+            list += (list.empty() ? L"" : L"; ") +
+                    std::wstring(winrt::get_class_name(items)) + L"#" +
+                    std::wstring(items.Name()) + L" " +
+                    std::to_wstring(all.Size()) + L" items" +
+                    (all.Size() ? L" of " + std::wstring(winrt::get_class_name(
+                                                all.GetAt(0)))
+                                : L"");
+        }
+        return false;
+    });
+    Log(L"[import] item lists in Start's tree: %s",
+        list.empty() ? L"none" : list.c_str());
+    SurveyStartTree(L"import", {L"pinned", L"folder"});
+}
+
+
+// WINDOWS PINS IMPORTER
+// Imports Windows 11's Pinned list on a thread of its own (ExportStartPins),
+// matching each pin to an app (MatchStartPin), then on Start's UI thread
+// offers its apps as one group of Medium tiles (OfferImport), or notes on
+// Customize Start's row why it could not.
+// Windows' Pinned folders are not read yet, so every pin goes in one group.
+void ImportWindowsPins(std::shared_ptr<DialogSpec> const& from) {
+    auto dispatcher = g_dispatcher;
+    if (!dispatcher || g_unloading) {
+        return;
+    }
+    SurveyStartItems();
+    g_windowsPinsNote = L"Reading Windows' Pinned list...";
+    RefreshSettingsPage();
+    std::thread([from, dispatcher, names = g_names]() mutable {
+        // An exception escaping a std::thread would end Start.
+        try {
+            HRESULT init = CoInitializeEx(
+                nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            // Uninitializes last, after every COM release below.
+            struct ComScope {
+                bool on;
+                ~ComScope() {
+                    if (on) CoUninitialize();
+                }
+            } com{SUCCEEDED(init)};
+            auto disp = std::move(dispatcher);
+            std::wstring error;
+            std::vector<std::wstring> ids, unmatched;
+            int skipped = 0;
+            {
+                wchar_t temp[MAX_PATH];
+                DWORD n = GetTempPathW(MAX_PATH, temp);
+                std::wstring path = std::wstring(temp, n && n < MAX_PATH ? n : 0) +
+                                    L"metrology-start-pins.json";
+                DeleteFileW(path.c_str());
+                std::string utf8;
+                std::optional<std::vector<StartPin>> pins;
+                if (ExportStartPins(path) &&
+                    ReadWholeFile(path, utf8) == FileRead::Read) {
+                    pins = ParseStartPins(utf8, skipped);
+                }
+                DeleteFileW(path.c_str());
+                if (!pins) {
+                    error = L"Windows' Pinned list could not be read.";
+                } else {
+                    // Desktop apps' shortcut targets, to match pins by.
+                    std::map<std::wstring, std::wstring> targets;
+                    for (auto const& [id, name] : names) {
+                        if (g_unloading) return;
+                        if (id.find(L'!') != std::wstring::npos) continue;
+                        std::wstring target =
+                            ItemString(ParseAppItem(id).get(), kPkeyLinkTarget);
+                        if (!target.empty()) targets.emplace(Lower(target), id);
+                    }
+                    for (auto const& pin : *pins) {
+                        std::wstring aumid, target;
+                        if (!pin.link.empty()) {
+                            wchar_t full[MAX_PATH];
+                            DWORD len = ExpandEnvironmentStringsW(
+                                pin.link.c_str(), full, MAX_PATH);
+                            winrt::com_ptr<IShellItem2> item;
+                            if (len && len <= MAX_PATH &&
+                                SUCCEEDED(SHCreateItemFromParsingName(
+                                    full, nullptr, IID_PPV_ARGS(item.put())))) {
+                                aumid = ItemString(item.get(), kPkeyAppUserModelId);
+                                target = ItemString(item.get(), kPkeyLinkTarget);
+                            }
+                        }
+                        std::wstring id =
+                            MatchStartPin(pin, aumid, target, names, targets);
+                        if (!id.empty()) {
+                            if (std::find(ids.begin(), ids.end(), id) == ids.end()) {
+                                ids.push_back(id);
+                            }
+                        } else {
+                            // A shortcut's file name alone, as its folder may
+                            // name the user.
+                            std::wstring const& what = pin.id.empty() ? pin.link : pin.id;
+                            unmatched.push_back(
+                                what.substr(what.find_last_of(L"\\/") + 1));
+                        }
+                    }
+                    std::wstring list;
+                    for (auto const& u : unmatched) {
+                        list += (list.empty() ? L"" : L", ") + u;
+                    }
+                    Log(L"[import] Windows 11 Pinned list: %zu pins, %zu matched, "
+                        L"%d not apps; not installed: %s",
+                        pins->size(), ids.size(), skipped,
+                        list.empty() ? L"none" : list.c_str());
+                    if (ids.empty()) {
+                        error = L"Windows' Pinned list holds no installed app.";
+                    }
+                }
+            }
+            if (g_unloading) {
+                return;
+            }
+            disp.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
+                          [from, error, ids, unmatched, skipped] {
+                if (g_unloading) return;
+                if (!error.empty()) {
+                    g_windowsPinsNote = error;
+                    RefreshSettingsPage();
+                    return;
+                }
+                g_windowsPinsNote.clear();
+                auto offer = std::make_shared<ImportOffer>();
+                offer->whole = false;
+                offer->source = L"Windows 11 Start";
+                Group g{L"Pinned", 0, {}};
+                for (auto const& id : ids) g.tiles.push_back(NewTile(id, 1));
+                offer->layout.groups.push_back(std::move(g));
+                offer->cells = g_grid.cells;
+                offer->note = L"Windows' Pinned folders are not read yet, so "
+                              L"every pin goes in one group.";
+                size_t left = unmatched.size() + skipped;
+                if (left) {
+                    offer->note += L" " + CountText(left, L"pin") +
+                                   L" that " + (left == 1 ? L"is" : L"are") +
+                                   L" not an installed app " +
+                                   (left == 1 ? L"is" : L"are") + L" left out.";
+                }
+                OfferImport(from, offer);
+            });
+        } catch (...) {
+            if (!g_unloading) {
+                Log(L"[import] Windows pins thread threw");
+            }
+        }
+    }).detach();
+}
+
+
 // START OVER SHOWER
 // Shows the Start over dialog, whose Start over button replaces every tile
 // group with the starting tiles (SeedGroup), keeping the appearance choices.
@@ -21741,7 +22034,8 @@ void ShowStartOver() {
 
 // LAYOUT FILE ROW FILLER
 // Fills Customize Start's Layout file section into `rows`: Export and
-// Import, which work through file pickers (BrowseForPath), and Start over.
+// Import, which work through file pickers (BrowseForPath), Import Windows 11
+// Start (ImportWindowsPins) and Start over.
 void FillLayoutFileRows(xc::StackPanel const& rows) {
     rows.Children().Append(SettingsHeading(L"Layout file"));
     // Opens a picker of `kind` for the dialog, handing its path to `picked`.
@@ -21792,6 +22086,15 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
         noted(L"Adds the groups of a layout file exported from Metrology, or "
               L"replaces your layout with it.",
               &g_importNote)));
+    rows.Children().Append(RowCard(
+        L"Import Windows 11 Start", L"",
+        DialogButton(L"Import...", false, [] {
+            ImportWindowsPins(g_dialogSpec);
+        }),
+        0,
+        noted(L"Adds the apps pinned in Windows' own Start as a tile group, "
+              L"or replaces your groups with them.",
+              &g_windowsPinsNote)));
     rows.Children().Append(RowCard(
         L"Start over",
         L"Replaces every group with a few starting tiles.",
@@ -22009,6 +22312,7 @@ void ShowCustomizeStart() {
     };
     g_exportNote.clear();
     g_importNote.clear();
+    g_windowsPinsNote.clear();
     ShowSettings(L"Customize Start", page);
 }
 
