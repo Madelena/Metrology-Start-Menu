@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.19.1
+// @version         0.19.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -19174,13 +19174,21 @@ xc::Button SettingsDropdown(std::vector<std::wstring> const& names,
     // Shared, so a pick shows at once and the list next opens on it, for a
     // caller that does not redraw the dialog.
     auto shown = std::make_shared<int>(selected);
-    button.Click([names, shown, set, weak = winrt::make_weak(text)](
-                     wf::IInspectable const& sender, auto&&) {
-        ShowDropList(sender.as<xc::Control>(), names, *shown,
-                     [names, shown, set, weak](int v) {
+    button.Click([names, shown, set](wf::IInspectable const& sender, auto&&) {
+        // The label is found from the button the list was opened from, held
+        // only while the list is, so no handler keeps its own button alive.
+        auto from = sender.as<xc::Button>();
+        ShowDropList(from, names, *shown, [names, shown, set, from](int v) {
             *shown = v;
-            if (auto t = weak.get(); t && v >= 0 && v < (int)names.size()) {
-                t.Text(names[v]);
+            auto face = from.Content().try_as<xc::Grid>();
+            auto label = face && face.Children().Size() > 0
+                             ? face.Children().GetAt(0).try_as<xc::TextBlock>()
+                             : nullptr;
+            if (label && v >= 0 && v < (int)names.size()) {
+                label.Text(names[v]);
+            } else {
+                Log(L"[dialog] dropdown picked %d, but its label was not found",
+                    v);
             }
             set(v);
         });
