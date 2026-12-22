@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.19.2
+// @version         0.19.3
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -380,7 +380,7 @@ constexpr wchar_t const* kIconFaceNames[] = {L"Automatic", L"Always",
 enum TileShade {
     kShadeAuto,      // each source's own (ShadePicture's callers)
     kShadeDarken,    // black at kShadeAlpha
-    kShadeAccent,    // the tile's fill color at kShadeAlpha (ShadeColor)
+    kShadeAccent,    // the accent at kShadeAlpha (ShadeColor)
     kShadeGradient,  // clear at the top to kGradientAlpha black at the bottom
     kShadeBlur,      // blurred, with no color layer (BlurLayer)
     kShadeNone,
@@ -13752,13 +13752,10 @@ float ShadeBlurSigma(double w, double h) {
 
 
 // SHADE COLOR PICKER
-// Picks Accent color overlay's color at `alpha`: Metro's accent fill, or in
-// Fluent the surface as it looks, white in the light theme, near black in
-// the dark one, where its faint white sits on a dark backdrop.
+// Picks Accent color overlay's color at `alpha`: the accent Metro tiles are
+// filled with, in either tile style.
 wui::Color ShadeColor(uint8_t alpha) {
-    wui::Color color = g_layout.tileStyle == kMetro ? MetroFill()
-                       : g_dark ? wui::ColorHelper::FromArgb(0, 0x20, 0x20, 0x20)
-                                : wui::ColorHelper::FromArgb(0, 0xFF, 0xFF, 0xFF);
+    wui::Color color = MetroFill();
     color.A = alpha;
     return color;
 }
@@ -13830,16 +13827,13 @@ void ShadePicture(xc::Grid const& face, FrameworkElement const& picture,
             layer.Background(Brush(look.alpha, 0, 0, 0));
         }
     }
-    // A Fluent tile's light surface takes the light theme's dark text.
-    bool light = look.kind == kShadeAccent && g_layout.tileStyle == kFluent &&
-                 !g_dark;
     bool themed = !staticFace || look.kind != kShadeNone;
     if (layer) {
         face.Children().Append(layer);
     }
     if (!opened) {
         if (themed) {
-            face.RequestedTheme(light ? ElementTheme::Light : ElementTheme::Dark);
+            face.RequestedTheme(ElementTheme::Dark);
         }
         return;
     }
@@ -13853,11 +13847,11 @@ void ShadePicture(xc::Grid const& face, FrameworkElement const& picture,
     }
     g_held.push_back(face);
     WatchImageOpened(opened, [weakLayer,
-                              weakFace = winrt::make_weak(face), themed, light,
+                              weakFace = winrt::make_weak(face), themed,
                               weakChrome = chrome.weak_from_this()] {
         if (auto l = weakLayer.get()) l.Visibility(Visibility::Visible);
         if (auto f = weakFace.get(); f && themed) {
-            f.RequestedTheme(light ? ElementTheme::Light : ElementTheme::Dark);
+            f.RequestedTheme(ElementTheme::Dark);
         }
         if (auto c = weakChrome.lock()) MatchBadge(*c);
     });
