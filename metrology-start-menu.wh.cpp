@@ -22349,8 +22349,9 @@ std::wstring DescribeForeground() {
 // monitor Start opens on, through Windows' FrameRoot; Remove hands it back.
 
 // One property of one of Windows' own elements that the mod overrides: its
-// name for the log, Windows' latest local value, which RestoreOverrides puts
-// back, and the mod's value, null while Windows' value holds.
+// name, "Element.Property", whose last part also names it to animations and
+// visual states (PropertyName), Windows' latest local value, which
+// RestoreOverrides puts back, and the mod's value, null while Windows' holds.
 struct Override {
     DependencyObject el{nullptr};
     DependencyProperty prop{nullptr};
@@ -22358,8 +22359,35 @@ struct Override {
     wf::IInspectable windows{nullptr};
     wf::IInspectable ours{nullptr};
     int64_t token = 0;
+    // Set while the effective value is not the mod's though the local one
+    // is, and once that has happened, while PinOverrides animates it.
+    bool drifted = false;
+    bool pinned = false;
 };
 std::vector<Override> g_overrides;
+// A setter or animation of one of Windows' visual states that fought an
+// override, taken out of its state (NeutralizeState) until RestoreOverrides
+// or the override's end returns it (ReturnStateEntry).
+struct StateEntry {
+    DependencyObject el{nullptr};
+    std::wstring prop;
+    VisualState state{nullptr};
+    SetterBase setter{nullptr};
+    xa::Storyboard board{nullptr};
+    xa::Timeline timeline{nullptr};
+};
+std::vector<StateEntry> g_stateEntries;
+// Windows' visual state groups watched for state changes (WatchStateGroup).
+struct WatchedGroup {
+    VisualStateGroup group{nullptr};
+    winrt::event_token token{};
+};
+std::vector<WatchedGroup> g_stateGroups;
+// Set once this injection's overrides had their visual states scanned.
+bool g_statesScanned = false;
+// The mod's own animations of overrides that something outranked, one each,
+// so one that fails to start stops no other.
+std::vector<xa::Storyboard> g_pinBoards;
 // Set while the mod writes an overridden property, so OnOverrideChanged takes
 // only Windows' writes.
 bool g_inPlacement = false;
@@ -22466,6 +22494,61 @@ bool SameValue(wf::IInspectable const& a, wf::IInspectable const& b) {
 }
 
 
+// VALUE DESCRIBER
+// Describes a boxed value of the types placement writes for the log, or its
+// class name for any other type.
+std::wstring DescribeValue(wf::IInspectable const& v) {
+    // Writes one length, NaN as auto.
+    auto num = [](double d) -> std::wstring {
+        if (std::isnan(d)) return L"auto";
+        if (std::isinf(d)) return d > 0 ? L"inf" : L"-inf";
+        wchar_t s[32];
+        swprintf_s(s, L"%.0f", d);
+        return s;
+    };
+    if (!v || v == DependencyProperty::UnsetValue()) {
+        return L"unset";
+    }
+    if (auto x = v.try_as<wf::IReference<double>>()) return num(x.Value());
+    if (auto x = v.try_as<wf::IReference<Thickness>>()) {
+        auto t = x.Value();
+        return num(t.Left) + L"," + num(t.Top) + L"," + num(t.Right) + L"," +
+               num(t.Bottom);
+    }
+    if (auto x = v.try_as<wf::IReference<HorizontalAlignment>>()) {
+        return std::to_wstring((int)x.Value());
+    }
+    if (auto x = v.try_as<wf::IReference<VerticalAlignment>>()) {
+        return std::to_wstring((int)x.Value());
+    }
+    if (auto x = v.try_as<wf::IReference<Visibility>>()) {
+        return x.Value() == Visibility::Visible ? L"visible" : L"collapsed";
+    }
+    if (auto x = v.try_as<wf::IReference<GridLength>>()) return num(x.Value().Value);
+    auto pv = v.try_as<wf::IPropertyValue>();
+    if (pv && pv.Type() == wf::PropertyType::String) {
+        return L"\"" + std::wstring(pv.GetString()) + L"\"";
+    }
+    return std::wstring(winrt::get_class_name(v));
+}
+
+
+// PROPERTY NAME EXTRACTOR
+// Extracts the property an override's name or a property path names, its
+// last part without parentheses.
+//
+// Example: "(FrameworkElement.MaxHeight)" and "FrameRoot.MaxHeight" both give
+// "MaxHeight".
+std::wstring PropertyName(std::wstring_view path) {
+    std::wstring s;
+    for (wchar_t c : path) {
+        if (c != L'(' && c != L')') s += c;
+    }
+    auto dot = s.rfind(L'.');
+    return dot == std::wstring::npos ? s : s.substr(dot + 1);
+}
+
+
 // OVERRIDE WRITER
 // Writes an override's value to its element: the mod's, else Windows' saved
 // one, cleared when Windows had none and bound again when it was a binding.
@@ -22518,8 +22601,13 @@ void OnOverrideChanged(size_t index) {
     }
     Override& o = g_overrides[index];
     auto local = o.el.ReadLocalValue(o.prop);
-    // An animation changes the effective value under the mod's local one.
+    // An animation or a visual state changes the effective value under the
+    // mod's local one, which a placement checks when it leaves or regains
+    // the mod's value (CheckOverrides).
     if (o.ours && SameValue(local, o.ours)) {
+        if (SameValue(o.el.GetValue(o.prop), o.ours) == o.drifted) {
+            QueuePlacement();
+        }
         return;
     }
     o.windows = local;
@@ -22528,6 +22616,77 @@ void OnOverrideChanged(size_t index) {
         WriteOverride(o);
     }
     QueuePlacement();
+}
+
+
+// OVERRIDE PINNER
+// Pins every override marked `pinned` to the mod's value with an animation of
+// the mod's own, which outranks the local value and, begun last, any
+// animation or visual state setter of Windows' on the same property.
+void PinOverrides() {
+    for (auto const& board : g_pinBoards) {
+        try {
+            board.Stop();
+        } catch (...) {
+        }
+    }
+    g_pinBoards.clear();
+    for (auto const& o : g_overrides) {
+        if (!o.pinned || !o.ours) {
+            continue;
+        }
+        try {
+            xa::DiscreteObjectKeyFrame key;
+            key.KeyTime(xa::KeyTimeHelper::FromTimeSpan(wf::TimeSpan{0}));
+            key.Value(o.ours);
+            xa::ObjectAnimationUsingKeyFrames a;
+            a.KeyFrames().Append(key);
+            xa::Storyboard::SetTarget(a, o.el);
+            xa::Storyboard::SetTargetProperty(a, PropertyName(o.name));
+            xa::Storyboard board;
+            board.Children().Append(a);
+            board.Begin();
+            g_pinBoards.push_back(board);
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[place] pinning %s failed: %08X", o.name, e.code().value);
+        }
+    }
+}
+
+
+// STATE ENTRY RETURNER
+// Returns a setter or animation NeutralizeState took to its visual state.
+void ReturnStateEntry(StateEntry const& e) {
+    try {
+        if (e.setter) {
+            e.state.Setters().Append(e.setter);
+            return;
+        }
+        // A running storyboard's children cannot change.
+        bool active = e.board.GetCurrentState() != xa::ClockState::Stopped;
+        if (active) e.board.Stop();
+        e.board.Children().Append(e.timeline);
+        if (active) e.board.Begin();
+    } catch (winrt::hresult_error const& ex) {
+        Log(L"[states] returning %s's %s to state %s failed: %08X",
+            e.setter ? L"setter" : L"animation", e.prop.c_str(),
+            e.state.Name().c_str(), ex.code().value);
+    }
+}
+
+
+// OVERRIDE STATE RETURNER
+// Returns to their visual states the setters and animations taken while `o`
+// held its property, as Windows' value holds again.
+void ReturnStateEntries(Override const& o) {
+    auto prop = PropertyName(o.name);
+    for (size_t i = g_stateEntries.size(); i-- > 0;) {
+        auto const& e = g_stateEntries[i];
+        if (e.el == o.el && e.prop == prop) {
+            ReturnStateEntry(e);
+            g_stateEntries.erase(g_stateEntries.begin() + i);
+        }
+    }
 }
 
 
@@ -22562,6 +22721,244 @@ void OverrideProperty(DependencyObject const& el, DependencyProperty const& prop
     }
     o.ours = value;
     WriteOverride(o);
+    // A pin holds the value it was made with, so it follows the new one.
+    if (o.pinned) {
+        o.pinned = value != nullptr;
+        PinOverrides();
+    }
+    if (!value) {
+        ReturnStateEntries(o);
+    }
+}
+
+
+// OVERRIDE LOCATOR
+// Locates the override holding property `prop` at a value of the mod's on
+// `target`, or, with no target, on the element named `name`; null if none.
+Override* FindHeldOverride(wf::IInspectable const& target, std::wstring_view name,
+                           std::wstring const& prop) {
+    for (auto& o : g_overrides) {
+        if (!o.ours || PropertyName(o.name) != prop) {
+            continue;
+        }
+        if (target) {
+            if (target == o.el) return &o;
+            continue;
+        }
+        auto fe = o.el.try_as<FrameworkElement>();
+        if (!name.empty() && fe && fe.Name() == name) {
+            return &o;
+        }
+    }
+    return nullptr;
+}
+
+
+// VISUAL STATE NEUTRALIZER
+// Neutralizes `state`'s setters and animations of a property the mod holds,
+// taking them out into g_stateEntries; `where` names its group for the log.
+void NeutralizeState(VisualState const& state, std::wstring const& where) {
+    auto setters = state.Setters();
+    for (uint32_t i = setters.Size(); i-- > 0;) {
+        auto setter = setters.GetAt(i).try_as<Setter>();
+        auto path = setter ? setter.Target() : nullptr;
+        if (!path) {
+            continue;
+        }
+        auto prop = PropertyName(path.Path() ? path.Path().Path() : winrt::hstring{});
+        auto target = path.Target();
+        Override* o = FindHeldOverride(target, {}, prop);
+        if (!o) {
+            // Matched by property only, which is too loose to remove it.
+            bool held = std::any_of(g_overrides.begin(), g_overrides.end(),
+                                    [&](Override const& h) {
+                                        return h.ours && PropertyName(h.name) == prop;
+                                    });
+            if (!target && held) {
+                Log(L"[states] state %s of %s sets %s on an unresolved target",
+                    state.Name().c_str(), where.c_str(), prop.c_str());
+            }
+            continue;
+        }
+        auto value = DescribeValue(setter.Value());
+        try {
+            setters.RemoveAt(i);
+            g_stateEntries.push_back({o->el, prop, state, setter, nullptr, nullptr});
+            Log(L"[states] removed setter %s = %s from state %s of %s", o->name,
+                value.c_str(), state.Name().c_str(), where.c_str());
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[states] removing setter %s = %s from state %s of %s failed: "
+                L"%08X",
+                o->name, value.c_str(), state.Name().c_str(), where.c_str(),
+                e.code().value);
+        }
+    }
+    auto board = state.Storyboard();
+    if (!board) {
+        return;
+    }
+    auto children = board.Children();
+    // Highest index first, so each removal leaves the others' indices.
+    std::vector<std::pair<uint32_t, Override*>> hits;
+    for (uint32_t i = children.Size(); i-- > 0;) {
+        auto tl = children.GetAt(i);
+        auto prop = PropertyName(xa::Storyboard::GetTargetProperty(tl));
+        if (auto o = FindHeldOverride(nullptr, xa::Storyboard::GetTargetName(tl), prop)) {
+            hits.push_back({i, o});
+        }
+    }
+    if (hits.empty()) {
+        return;
+    }
+    try {
+        // A running storyboard's children cannot change.
+        bool active = board.GetCurrentState() != xa::ClockState::Stopped;
+        if (active) board.Stop();
+        for (auto [i, o] : hits) {
+            auto tl = children.GetAt(i);
+            children.RemoveAt(i);
+            g_stateEntries.push_back(
+                {o->el, PropertyName(o->name), state, nullptr, board, tl});
+            Log(L"[states] removed an animation of %s from state %s of %s%s",
+                o->name, state.Name().c_str(), where.c_str(),
+                active ? L", which was running" : L"");
+        }
+        if (active) board.Begin();
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[states] removing animations from state %s of %s failed: %08X",
+            state.Name().c_str(), where.c_str(), e.code().value);
+    }
+}
+
+
+// STATE GROUP WATCHER
+// Watches one of Windows' visual state groups, once: logs its current state,
+// and on a state change logs it and places Start again.
+void WatchStateGroup(FrameworkElement const& owner, VisualStateGroup const& group,
+                     std::wstring const& where) {
+    for (auto const& w : g_stateGroups) {
+        if (w.group == group) return;
+    }
+    auto current = group.CurrentState();
+    Log(L"[states] %s: in state %s of %u, on %s#%s", where.c_str(),
+        current ? current.Name().c_str() : L"none", group.States().Size(),
+        winrt::get_class_name(owner).c_str(), owner.Name().c_str());
+    WatchedGroup w;
+    w.group = group;
+    w.token = group.CurrentStateChanged(
+        [where](auto&&, VisualStateChangedEventArgs const& e) {
+            if (g_unloading) return;
+            auto from = e.OldState(), to = e.NewState();
+            Log(L"[states] %s: state %s to %s", where.c_str(),
+                from ? from.Name().c_str() : L"none", to ? to.Name().c_str() : L"none");
+            QueuePlacement();
+        });
+    g_stateGroups.push_back(w);
+}
+
+
+// VISUAL STATE SCANNER
+// Scans the visual state groups of every overridden element and its
+// ancestors, watching each group and neutralizing its states.
+void ScanStates() {
+    std::vector<DependencyObject> seen;
+    for (size_t k = 0; k < g_overrides.size(); k++) {
+        DependencyObject node = g_overrides[k].el;
+        // A ColumnDefinition is not in the visual tree.
+        if (!node.try_as<UIElement>()) {
+            continue;
+        }
+        try {
+            for (; node; node = xm::VisualTreeHelper::GetParent(node)) {
+                if (std::find(seen.begin(), seen.end(), node) != seen.end()) break;
+                seen.push_back(node);
+                auto fe = node.try_as<FrameworkElement>();
+                if (!fe) continue;
+                for (auto const& group : VisualStateManager::GetVisualStateGroups(fe)) {
+                    std::wstring where = L"group " + std::wstring(group.Name()) +
+                                         L" on " + std::wstring(fe.Name());
+                    WatchStateGroup(fe, group, where);
+                    for (auto const& state : group.States()) {
+                        NeutralizeState(state, where);
+                    }
+                }
+            }
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[states] scanning failed: %08X", e.code().value);
+        }
+    }
+}
+
+
+// OVERRIDE CHECKER
+// Checks each override's effective value against the mod's, logging when it
+// leaves or regains it, and on a loss scans the visual states (ScanStates)
+// and pins the lost ones (PinOverrides); ApplyPlacement calls it last.
+void CheckOverrides() {
+    bool lost = false;
+    for (auto& o : g_overrides) {
+        if (!o.ours) {
+            o.drifted = false;
+            continue;
+        }
+        wf::IInspectable now{nullptr};
+        try {
+            now = o.el.GetValue(o.prop);
+        } catch (...) {
+            continue;
+        }
+        bool drift = !SameValue(now, o.ours);
+        if (drift && !o.drifted) {
+            // A base value of the mod's means an animation or a state setter.
+            Log(L"[place] %s is %s, not the mod's %s; local %s, base %s; "
+                L"pinning it",
+                o.name, DescribeValue(now).c_str(), DescribeValue(o.ours).c_str(),
+                DescribeValue(o.el.ReadLocalValue(o.prop)).c_str(),
+                DescribeValue(o.el.GetAnimationBaseValue(o.prop)).c_str());
+            o.pinned = true;
+            lost = true;
+        } else if (!drift && o.drifted) {
+            Log(L"[place] %s is the mod's %s again", o.name,
+                DescribeValue(o.ours).c_str());
+        }
+        o.drifted = drift;
+    }
+    if (!g_statesScanned || lost) {
+        g_statesScanned = true;
+        ScanStates();
+    }
+    if (lost) {
+        PinOverrides();
+    }
+}
+
+
+// STATE RELEASER
+// Releases what CheckOverrides took from Windows: stops the pins, returns
+// removed setters and animations to their states, and stops watching groups.
+void ReleaseStates() {
+    for (auto const& board : g_pinBoards) {
+        try {
+            board.Stop();
+        } catch (...) {
+        }
+    }
+    g_pinBoards.clear();
+    if (!g_stateEntries.empty()) {
+        Log(L"[states] returning %zu setters and animations", g_stateEntries.size());
+    }
+    for (auto const& e : g_stateEntries) {
+        ReturnStateEntry(e);
+    }
+    g_stateEntries.clear();
+    for (auto const& w : g_stateGroups) {
+        try {
+            w.group.CurrentStateChanged(w.token);
+        } catch (...) {
+        }
+    }
+    g_stateGroups.clear();
+    g_statesScanned = false;
 }
 
 
@@ -22569,6 +22966,8 @@ void OverrideProperty(DependencyObject const& el, DependencyProperty const& prop
 // Restores Windows' latest value of every overridden property and stops
 // watching them, for Remove and for a Start that rebuilt its UI.
 void RestoreOverrides() {
+    // First, as a pin would outrank the local values written back.
+    ReleaseStates();
     for (auto& o : g_overrides) {
         try {
             o.el.UnregisterPropertyChangedCallback(o.prop, o.token);
@@ -22682,11 +23081,33 @@ wf::Size FullScreenSize() {
 }
 
 
+// FRAME HEIGHT LIMIT READER
+// Reads the tallest Start can be inside FrameRoot in DIPs, from its effective
+// Height and MaxHeight, which outrank the mod's when Windows animates them
+// (CheckOverrides); infinity when FrameRoot sets no limit.
+double FrameHeightLimit() {
+    double inf = std::numeric_limits<double>::infinity();
+    if (!g_frameRoot) {
+        return inf;
+    }
+    double h = g_frameRoot.Height();
+    double limit = std::min(g_frameRoot.MaxHeight(), std::isnan(h) ? inf : h);
+    if (!std::isfinite(limit)) {
+        return inf;
+    }
+    if (auto grid = g_frameRoot.try_as<xc::Grid>()) {
+        limit -= grid.Padding().Top + grid.Padding().Bottom;
+    }
+    return std::max(1.0, limit);
+}
+
+
 // HEIGHT FITTER
 // Fits Start's height to the layout's, clamped to `max` or what the monitor
 // holds (MaxStartHeight), without saving the clamp, so one height serves
-// every monitor, or in full screen mode its size to FullScreenSize; sets
-// g_height, g_root, the All apps list's clip and the mobile device panel.
+// every monitor, or in full screen mode its size to FullScreenSize, and in
+// both to what FrameRoot holds (FrameHeightLimit); sets g_height, g_root,
+// the All apps list's clip and the mobile device panel.
 void FitHeight(double max = 0) {
     if (!g_root) {
         return;
@@ -22703,6 +23124,20 @@ void FitHeight(double max = 0) {
     } else {
         double asked = g_layout.height > 0 ? g_layout.height : kStartHeight;
         height = std::clamp(asked, kMinStartHeight, max > 0 ? max : MaxStartHeight());
+    }
+    // A safety net for a FrameRoot limit no pin lifted: smaller, not cropped.
+    double limit = FrameHeightLimit();
+    static double loggedLimit = 0;
+    if (height > limit) {
+        if (limit != loggedLimit) {
+            loggedLimit = limit;
+            Log(L"[place] FrameRoot holds %.0f DIPs, so Start is that tall, not "
+                L"%.0f",
+                limit, height);
+        }
+        height = limit;
+    } else {
+        loggedLimit = 0;
     }
     if (height == g_height && g_root.Height() == height) {
         return;
@@ -22827,7 +23262,8 @@ Placement ChoosePlacement() {
 // PLACEMENT APPLIER
 // Applies where Start sits in its window (ChoosePlacement) to Windows'
 // FrameRoot, and in every mode lifts FrameRoot's own size limits, so that
-// Start's size is the mod's; call on the UI thread.
+// Start's size is the mod's, then checks they hold (CheckOverrides); call on
+// the UI thread.
 void ApplyPlacement() {
     if (!g_injected || !g_frameRoot || !g_root || g_unloading) {
         return;
@@ -22888,6 +23324,7 @@ void ApplyPlacement() {
     g_windowsPlacement = p.windows;
     UpdateGrips();
     PlaceCompanion();
+    CheckOverrides();
     static std::wstring logged;
     wchar_t line[160];
     if (p.windows) {
@@ -23512,10 +23949,10 @@ bool FindCompanion(xc::Grid const& root) {
     // A collapsed MainMenu still leaves a fixed column's width before the panel.
     for (int c = 0; c < column && c < (int)columns.Size(); c++) {
         OverrideProperty(columns.GetAt(c), xc::ColumnDefinition::WidthProperty(),
-                         L"AnimationRoot column width",
+                         L"AnimationRoot column.Width",
                          winrt::box_value(GridLengthHelper::FromPixels(0)));
         OverrideProperty(columns.GetAt(c), xc::ColumnDefinition::MinWidthProperty(),
-                         L"AnimationRoot column min width", winrt::box_value(0.0));
+                         L"AnimationRoot column.MinWidth", winrt::box_value(0.0));
     }
     g_companionToken = panel.RegisterPropertyChangedCallback(
         UIElement::VisibilityProperty(), [](auto&&, auto&&) {
@@ -24284,6 +24721,7 @@ void FinishUnload() {
             }
         }
         g_overrides.clear();
+        ReleaseStates();
     }
     Remove();
 }

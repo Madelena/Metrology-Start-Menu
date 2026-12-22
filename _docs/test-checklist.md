@@ -29,6 +29,10 @@ below damages the layout, close Start, copy the backup over
 - [ ] Press the Windows key. Start opens with the rail, the All apps list and
       the tile groups, at its Start position, with no flash of Windows' own
       Start.
+- [ ] Right after a deploy, with a Start taller than Windows' own (resize
+      it up first), open Start: it is whole, not cut off at the top and
+      bottom. If it is shorter than its layout, the log has a `[place]`
+      line naming what held FrameRoot back.
 - [ ] Press the Windows key again. Start closes. Open and close it five times
       quickly: it never sticks open, half drawn or blank.
 - [ ] Click a tile. Its app launches and Start closes.
