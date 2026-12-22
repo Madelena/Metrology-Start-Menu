@@ -14434,9 +14434,10 @@ ULONGLONG FlipDelay() {
 // Ticks once a second and flips every live tile whose turn has come, or
 // finishes an unload that Wh_ModUninit could not (FinishUnload).
 void OnFlipTick() {
-    // Still ticking after an unload only when its Remove never reached here.
+    // Wh_ModUninit runs Remove itself once its joins end, so act only after it
+    // has returned and its Remove still never reached here.
     if (g_unloading) {
-        FinishUnload();
+        if (g_unloaded) FinishUnload();
         return;
     }
     ULONGLONG now = GetTickCount64();
@@ -22795,6 +22796,8 @@ void AbandonInjection(xc::Panel const& frame) {
 // (DropInjection), or removes what it built if building throws
 // (AbandonInjection); safe to call repeatedly.
 void Inject() {
+    // A worker pass begun before Wh_ModUninit must not rebuild what it removes.
+    if (g_unloading) return;
     xc::Panel frame{nullptr};
     // Set from before Windows' children are hidden until the UI is complete.
     bool building = false;
@@ -23046,8 +23049,8 @@ void Remove() {
 
 
 // UNLOAD FINISHER
-// Finishes an unload whose Remove never ran (Wh_ModUninit), from OnFlipTick,
-// leaving Start's children and properties to a newer copy that has injected.
+// Finishes an unload whose Remove never ran, from OnFlipTick once Wh_ModUninit
+// has returned, leaving Start's children to a newer copy that has injected.
 void FinishUnload() {
     bool newer = false;
     try {
