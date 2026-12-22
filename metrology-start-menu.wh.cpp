@@ -18695,8 +18695,8 @@ xc::CheckBox SettingsCheck(bool on, std::function<void(bool)> set) {
 
 // DROPDOWN MAKER
 // Makes a settings dropdown showing `names[selected]`, or `prompt` while
-// none is, whose list opens in the dialog's own tree (ShowDropList) and
-// hands the index picked to `set`.
+// none is, whose list opens in the dialog's own tree (ShowDropList), and
+// which shows the name picked and hands its index to `set`.
 xc::Button SettingsDropdown(std::vector<std::wstring> const& names,
                             int selected, std::function<void(int)> set,
                             std::wstring const& prompt = {}) {
@@ -18724,9 +18724,19 @@ xc::Button SettingsDropdown(std::vector<std::wstring> const& names,
     xc::Grid::SetColumn(chevron, 1);
     face.Children().Append(chevron);
     button.Content(face);
-    button.Click([names, selected, set](wf::IInspectable const& sender,
-                                        auto&&) {
-        ShowDropList(sender.as<xc::Control>(), names, selected, set);
+    // Shared, so a pick shows at once and the list next opens on it, for a
+    // caller that does not redraw the dialog.
+    auto shown = std::make_shared<int>(selected);
+    button.Click([names, shown, set, weak = winrt::make_weak(text)](
+                     wf::IInspectable const& sender, auto&&) {
+        ShowDropList(sender.as<xc::Control>(), names, *shown,
+                     [names, shown, set, weak](int v) {
+            *shown = v;
+            if (auto t = weak.get(); t && v >= 0 && v < (int)names.size()) {
+                t.Text(names[v]);
+            }
+            set(v);
+        });
     });
     return button;
 }
@@ -20564,17 +20574,10 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         });
     };
     if (steam) {
-        // Adds Show and Hide for Steam source `bit`, described by its status.
+        // Adds a switch row for Steam source `bit`, described by its status.
         auto addSteam = [&](wchar_t const* label, int bit) {
-            auto pick = SettingsDropdown(
-                {L"Show", L"Hide"}, sources & bit ? 0 : 1, [edit, bit](int v) {
-                    edit([bit, v](Tile& t) {
-                        int now = TileSources(t);
-                        t.sources = v == 0 ? now | bit : now & ~bit;
-                    });
-                });
             rows.Children().Append(RowCard(
-                label, L"", pick, 0, status([bit](Tile const& t) {
+                label, L"", sourceSwitch(bit), 0, status([bit](Tile const& t) {
                     return StatusText(SteamStatus(t, bit));
                 })));
         };
