@@ -30,7 +30,7 @@ The source runs in this order, each part under its own banner:
 | Sections | Hold |
 | --- | --- |
 | Constants and state, Tile placement | Structs, globals, `ArrangeTiles` |
-| Logging and persistence | The log, `layout.json`, settings reconciliation |
+| Logging and persistence | The log, `layout.json`, migrating old settings |
 | Apps and actions, Taskbar pins, Package images | Enumerating, launching, shell verbs, taskbar pins |
 | Steam games, App list refresh, Start settings | Worker-side app data |
 | Jump lists, Recently added and most used | Jump Lists, the list's two sections |
@@ -255,7 +255,7 @@ that made the change finishes before its element is destroyed.
 
 ```cpp
 Layout { columns; allApps; height; theme, tileStyle, background,
-         fullScreen, iconStyle; picture; groups; }   // choices: Choice
+         fullScreen, iconStyle; picture; unset; groups; }
 Group  { name; column; tiles; missing; key; }
 Tile   { id; size; live; row; col; label; image; siteName; siteIcon;
          sources; feeds; notes; galleries; feedLook; ... }
@@ -291,9 +291,9 @@ differ from their default:
 
 ```json
 {
-  "version": 1, "columns": 2, "columnsSetting": 2, "cells": 6,
+  "version": 1, "columns": 2, "cells": 6,
   "allApps": true, "allAppsWindows": true,
-  "theme": "automatic", "themeSetting": "automatic",
+  "theme": "automatic", "backgroundPicture": "",
   "groups": [
     { "name": "Life at a glance", "column": 0, "tiles": [
       { "id": "MSEdge", "size": 2, "live": true, "row": 0, "col": 0 },
@@ -326,14 +326,16 @@ differ from their default:
   when `LoadLayout` answered Absent and apps are known: a fixed list of
   well-known ids, topped up to 6 tiles.
 
-**Settings that also have a menu.** Each appearance choice is a `Choice`,
-its value in effect and the Windhawk setting last seen, described in
-`kChoices`. The reconcilers apply the rule in CLAUDE.md, "Settings that
-also have a menu": `ReconcileColumns`, `ReconcileAppearance` (theme, tile
-style, background, full screen, icon style, background picture) and
-`ReconcileAllApps` (Windows' `ShowAllAppsSection`). `LoadLayout` runs all
-three, `ApplySettings` the first two, `ApplyPendingStart` the third. A
-Customize Start choice sets `Choice::value` and leaves `seen` alone.
+**Settings that Start sets.** The appearance choices are plain values in
+`Layout`, described in `kChoices`, and with the column count and
+background picture they live in layout.json alone (CLAUDE.md, "Settings
+that Start also changes"). `LayoutFromJson` marks each one the file lacks
+in `unset`, ignoring the `*Setting` last-seen keys older versions wrote,
+and `MigrateSettings` fills those once from the old Windhawk values
+(`ReadOldSettings`, `CopyOldSettings`); `LoadLayout`, `EnsureLayout` and
+`Inject` call it. `ReconcileAllApps` keeps the All apps choice in step with
+Windows' `ShowAllAppsSection`, run by `LoadLayout` and
+`ApplyPendingStart`.
 
 
 
@@ -606,8 +608,8 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
 
 - **Customize Start** (`ShowCustomizeStart`): a choice calls
   `PreviewAppearance`, which sets its value and runs `ApplyAppearance`; a
-  picture goes through `ChooseBackgroundPicture`. Cancel restores each
-  value whose setting has not changed meanwhile.
+  picture goes through `ChooseBackgroundPicture`. Cancel restores every
+  value as it was on opening.
 - **Customize tile** (`ShowCustomizeTile`) keeps a `TileEdit`, with a copy
   of the tile's group from before. `FillTileRows` builds the rows for that
   tile: Website (Link) on a website tile, Appearance, the sources it
@@ -728,7 +730,7 @@ commands and how to verify a deploy.
 | What a website tile reads | `ReadWebsite` |
 | Customize Start or Customize tile rows | `ShowCustomizeStart`, `FillTileRows` |
 | Fields saved in `layout.json` | `Tile`/`Group`/`Layout`, `LayoutToJson`/`LayoutFromJson`, `TileToJson`/`TileFromJson` |
-| A setting that also has a menu | `kChoices`, `ReconcileAppearance` |
+| An appearance choice, or its migration | `kChoices`, `MigrateSettings` |
 | Colours, backdrop and frame | `ApplyTheme`, `SwitchBackdrop`, `RoundFrame` |
 | Where Start sits | `ChoosePlacement`, `ApplyPlacement` |
 | Where the mod attaches to Start | `FindFrameRoot`, `Inject` |

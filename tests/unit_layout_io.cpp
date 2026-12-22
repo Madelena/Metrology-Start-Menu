@@ -240,11 +240,12 @@ TEST(LayoutFromJson_EveryTileKeyTypeChecked) {
 // Makes the text LayoutToJson writes for a default layout whose one group,
 // G in column 1, holds tiles written as `tiles`.
 static std::string OneGroupJson(std::string const& tiles) {
-    return "{\"version\":1,\"columns\":2,\"columnsSetting\":0,\"allApps\":true,"
+    return "{\"version\":1,\"columns\":2,\"allApps\":true,"
            "\"theme\":\"automatic\",\"tileStyle\":\"metro\","
            "\"background\":\"acrylic\",\"fullScreen\":\"off\","
-           "\"iconStyle\":\"color\",\"cells\":6,\"groups\":[{\"name\":\"G\","
-           "\"column\":1,\"tiles\":[" + tiles + "]}]}";
+           "\"iconStyle\":\"color\",\"backgroundPicture\":\"\",\"cells\":6,"
+           "\"groups\":[{\"name\":\"G\",\"column\":1,\"tiles\":[" + tiles +
+           "]}]}";
 }
 
 
@@ -478,6 +479,62 @@ TEST(LayoutFromJson_AllAppsKeys) {
 }
 
 
+// OLD SETTINGS MIGRATION TEST
+// Checks that LayoutFromJson marks each choice layout.json lacks, older
+// layouts' last-seen *Setting keys ignored, and that CopyOldSettings copies
+// old Windhawk values into those alone, once.
+TEST(CopyOldSettings_FillsOnlyMissingChoices) {
+    OldSettings old;
+    old.columns = 4;
+    old.choices = {kDark, kFluent, kMica, kFullScreen, kGlassIcons};
+    old.picture = L"C:\\Old\\bg.jpg";
+
+    int cells = 0;
+    std::optional<Layout> sparse = LayoutFromJson(
+        "{\"theme\":\"light\",\"themeSetting\":\"dark\","
+        "\"columnsSetting\":3,\"backgroundPictureSetting\":\"\"}", cells);
+    CHECK(sparse.has_value());
+    if (!sparse) return;
+    CHECK_EQ(sparse->unset, kUnsetAll & ~1 & ~kUnsetPicture);
+    CHECK(CopyOldSettings(*sparse, old));
+    CHECK_EQ(sparse->columns, 4);
+    CHECK_EQ(sparse->theme, (int)kLight);
+    CHECK_EQ(sparse->tileStyle, (int)kFluent);
+    CHECK_EQ(sparse->background, (int)kMica);
+    CHECK_EQ(sparse->fullScreen, (int)kFullScreen);
+    CHECK_EQ(sparse->iconStyle, (int)kGlassIcons);
+    CHECK_EQ(sparse->picture, L"");
+    CHECK_EQ(sparse->unset, 0);
+    // Once copied, nothing is marked, so a second copy changes nothing.
+    sparse->columns = 1;
+    CHECK(!CopyOldSettings(*sparse, old));
+    CHECK_EQ(sparse->columns, 1);
+
+    // A layout with every choice, as the mod saves it, keeps them all.
+    std::optional<Layout> full =
+        LayoutFromJson(OneGroupJson(""), cells);
+    CHECK(full && full->unset == 0);
+    if (full) {
+        CHECK(!CopyOldSettings(*full, old));
+        CHECK_EQ(full->columns, 2);
+        CHECK_EQ(full->theme, (int)kAutomatic);
+    }
+
+    // No layout keys and no old values: defaults stay, and nothing to save.
+    std::optional<Layout> empty = LayoutFromJson("{}", cells);
+    CHECK(empty && empty->unset == kUnsetAll);
+    if (empty) {
+        CHECK(!CopyOldSettings(*empty, OldSettings()));
+        CHECK_EQ(empty->columns, 2);
+        CHECK_EQ(empty->unset, 0);
+        empty->unset = kUnsetAll;
+        CHECK(CopyOldSettings(*empty, old));
+        CHECK_EQ(empty->picture, L"C:\\Old\\bg.jpg");
+        CHECK_EQ(empty->theme, (int)kDark);
+    }
+}
+
+
 // The mod's layout state, set up for LoadLayout and SaveLayout to run in the
 // test exe and put back after: the grid settings read as 0 here, which no
 // group can be arranged for.
@@ -491,7 +548,6 @@ struct LayoutSandbox {
     LayoutSandbox() {
         g_layout = Layout();
         g_layoutLoaded = false;
-        g_settings.columns = 2;
         g_settings.groupCells = 6;
         g_settings.tileSize = 48;
         g_settings.tileGap = 4;
@@ -505,7 +561,7 @@ struct LayoutSandbox {
     ~LayoutSandbox() {
         DeleteFileW(path.c_str());
         DeleteFileW(bad.c_str());
-        g_settings.columns = g_settings.groupCells = g_settings.tileSize = 0;
+        g_settings.groupCells = g_settings.tileSize = 0;
         g_settings.tileGap = g_settings.columnGap = g_settings.groupGap = 0;
         g_settings.fullScreenScale = 0;
         g_layout = std::move(layout);

@@ -241,38 +241,27 @@ TEST(GalleryAndNotesStatus_CountPicturesAndNotes) {
 // or unknown value as its default, and frees every one it read.
 TEST(LoadSettings_ReadsAndFreesStringSettings) {
     g_testStringSettings = {
-        {L"theme", L"dark"},
-        {L"background", L"nonsense"},
+        {L"verticalPosition", L"nonsense"},
         {L"mediumTilesAcross", L"4"},
         {L"horizontalPosition", L"right"},
         {L"liveTileAnimation", L"flip"},
-        {L"backgroundPicture", L" https://helpers.test/a.jpg "},
     };
     g_testStringsRead = 0;
     LoadSettings();
     CHECK(g_testStringsRead > 0);
     CHECK_EQ(g_testStringsHeld, 0);
-    CHECK_EQ(g_settings.theme.load(), 2);
-    CHECK_EQ(g_settings.background.load(), 0);
-    CHECK_EQ(g_settings.tileStyle.load(), 0);
+    CHECK_EQ(g_settings.upDown.load(), 0);
     CHECK_EQ(g_settings.groupCells.load(), 8);
     CHECK_EQ(g_settings.across.load(), 2);
     CHECK_EQ(g_settings.position.load(), 0);
     CHECK_EQ(g_settings.tileAnimation.load(), 1);
-    {
-        std::lock_guard lock(g_settings.pictureMutex);
-        CHECK_EQ(g_settings.picture, L"https://helpers.test/a.jpg");
-    }
 
     g_testStringSettings.clear();
     LoadSettings();
     CHECK_EQ(g_testStringsHeld, 0);
-    CHECK_EQ(g_settings.theme.load(), 0);
     CHECK_EQ(g_settings.groupCells.load(), 6);
     CHECK_EQ(g_settings.across.load(), 0);
     CHECK_EQ(g_settings.tileAnimation.load(), 0);
-    std::lock_guard lock(g_settings.pictureMutex);
-    CHECK_EQ(g_settings.picture, L"");
 }
 
 
