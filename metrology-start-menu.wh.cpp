@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.19.4
+// @version         0.19.5
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -19309,12 +19309,17 @@ xc::StackPanel SettingsSlider(int min, int max, int value,
     slider.Value(value);
     slider.VerticalAlignment(VerticalAlignment::Center);
     namespace xp = xc::Primitives;
-    slider.ValueChanged([set, unit, weak = winrt::make_weak(shown)](
-                            auto&&,
-                            xp::RangeBaseValueChangedEventArgs const& e) {
+    // The number is found through the slider's panel: a weak reference to it
+    // never resolves in Start, as SettingsDropdown found for its label.
+    slider.ValueChanged([set, unit](wf::IInspectable const& sender,
+                                    xp::RangeBaseValueChangedEventArgs const& e) {
         int now = (int)std::lround(e.NewValue());
         if (now == (int)std::lround(e.OldValue())) return;
-        if (auto text = weak.get()) text.Text(std::to_wstring(now) + unit);
+        auto row = sender.as<FrameworkElement>().Parent().try_as<xc::Panel>();
+        auto text = row && row.Children().Size() > 0
+                        ? row.Children().GetAt(0).try_as<xc::TextBlock>()
+                        : nullptr;
+        if (text) text.Text(std::to_wstring(now) + unit);
         set(now);
     });
     panel.Children().Append(slider);
