@@ -213,6 +213,8 @@ TEST(LayoutFromJson_EveryTileKeyTypeChecked) {
              "\"galleries\":[{\"subfolders\":1}]",
              "\"galleries\":[{\"order\":1}]", "\"gallerySubfolders\":1",
              "\"galleryOrder\":1", "\"missingSince\":\"1\"",
+             "\"jump\":1", "\"jump\":{\"app\":1}", "\"jump\":{\"file\":1}",
+             "\"jump\":{\"iconIndex\":\"2\"}", "\"jump\":{\"context\":false}",
          }) {
         bool threw = false;
         try {
@@ -468,6 +470,56 @@ TEST(LayoutJson_EveryTileKeyPresent) {
         Fail(__FILE__, __LINE__, "every tile key does not write as before");
         PrintDiff(want, out);
     }
+}
+
+
+// JUMP LIST TILE TEST
+// Checks that a Jump List tile's file or task saves under "jump" and reads
+// back whole, empty keys left out, and that no other tile writes one.
+TEST(LayoutJson_JumpListTileRoundTrip) {
+    Layout layout;
+    Group g{L"G", 1, {}};
+    Tile file = NewTile(JumpTileId(L"Co.Editor!App", L"c:\\docs\\a.txt"));
+    file.siteName = L"a.txt";
+    file.siteIcon = L"file:///C:/sites/96-0123456789abcdef.png";
+    file.jump.app = L"Co.Editor!App";
+    file.jump.appId = L"Co.Editor!App";
+    file.jump.file = true;
+    file.jump.path = L"C:\\Docs\\a.txt";
+    Tile task = NewTile(JumpTileId(L"Mozilla.Firefox", L"New private window"));
+    task.siteName = L"New private window";
+    task.jump.app = L"{6D809377-6AF0-444B-8957-A3773F02200E}\\Firefox\\firefox.exe";
+    task.jump.appId = L"308046B0AF4A39CB";
+    task.jump.target = L"C:\\Program Files\\Firefox\\firefox.exe";
+    task.jump.args = L"-private-window";
+    task.jump.dir = L"C:\\Program Files\\Firefox";
+    task.jump.icon = L"C:\\Program Files\\Firefox\\firefox.exe";
+    task.jump.iconIndex = -4;
+    task.jump.linkAppId = L"308046B0AF4A39CB";
+    task.jump.context = L"private";
+    Tile app = NewTile(L"Co.Editor!App");
+    app.jump.path = L"ignored";
+    g.tiles = {file, task, app};
+    layout.groups.push_back(g);
+    std::string json = LayoutToJson(layout, 6);
+    CHECK(json.find("\"jump\":{\"app\":\"Co.Editor!App\",\"appId\":\"Co.Editor!App\","
+                    "\"path\":\"C:\\\\Docs\\\\a.txt\",\"file\":true}") !=
+          std::string::npos);
+    CHECK(json.find("\"iconIndex\":-4") != std::string::npos);
+    CHECK(json.find("ignored") == std::string::npos);
+    int cells = 0;
+    std::optional<Layout> back = LayoutFromJson(json, cells);
+    CHECK(back && back->groups.size() == 1 && back->groups[0].tiles.size() == 3);
+    if (!back || back->groups.empty() || back->groups[0].tiles.size() != 3) {
+        return;
+    }
+    auto const& tiles = back->groups[0].tiles;
+    CHECK(tiles[0].id == file.id && tiles[0].jump == file.jump);
+    CHECK_EQ(tiles[0].siteName, file.siteName);
+    CHECK_EQ(tiles[0].siteIcon, file.siteIcon);
+    CHECK(tiles[1].id == task.id && tiles[1].jump == task.jump);
+    CHECK(tiles[2].jump == JumpPin{});
+    CHECK_EQ(LayoutToJson(*back, cells), json);
 }
 
 

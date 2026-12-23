@@ -20,6 +20,8 @@ layout:
   - Other apps show their latest notification and their badge count.
 - **RSS and Atom tiles:** the tile cycles through a feed's headlines, and
   clicking it opens the current headline.
+- **Jump Lists** in the tile and app menus, and any entry, a file or a task
+  such as New private window, pinned as a tile of its own.
 - **An All apps list** with search and a letter jump grid.
 - **A left rail** with Lock, Sign out, Documents, Pictures, Settings and Power.
 - **Light and dark themes** that follow Windows, using your accent colour.

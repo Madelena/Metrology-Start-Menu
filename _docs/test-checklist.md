@@ -77,6 +77,35 @@ below damages the layout, close Start, copy the backup over
       taskbar follows both times.
 - [ ] Unpin a tile from Start, then pin the same app back from its app row's
       menu in the All apps list.
+- [ ] Right-click Word or Notepad, then a Store app with a Jump List, such as
+      Photos or Terminal. Files show their file type's icon, folders a
+      folder, and tasks their own icons, in color and sharp. Every name reads
+      as the taskbar's Jump List shows it: no GUID, no `ms-resource:` text.
+- [ ] Turn off Settings > Personalization > Start > "Show recent items in
+      Jump Lists and File Explorer" and right-click the same tile at once.
+      Only Tasks show, as on the taskbar, and Recent files faces go blank on
+      the next opening. Turn it back on: the recent items return. If nothing
+      changes, send the mod log's `[trackdocs]` lines (#99).
+- [ ] Right-click Phone Link, Wino Mail and Discord. No entry shows the
+      app's id or its exe name; entries the mod cannot name are left out.
+      Send the mod log's `[jumpname]` lines for them, which list each
+      link's property keys (#116).
+- [ ] In a tile's Jump List, right-click a recent file. If a small menu with
+      Pin to Start opens, pin it; if not, send the mod log's `[jumppin]`
+      lines. Then open the tile's More: Pin a recent file... and Pin a
+      task... show, the Jump List ends without a Pin item, and Pin a task...
+      pins a task such as New window. Each lands as a Medium tile at the end
+      of the tile's group, named as in the Jump List, with the entry's icon
+      and the app's icon in its branding row. An app whose Jump List has no
+      tasks has no Pin a task... in its More, in the tile or app menu.
+- [ ] Click both new tiles: the file opens in the app it came from, the task
+      runs. If the task does not, send the mod log's `[jumppin]` lines: a
+      "refused" line means the check that the task is its app's was too
+      strict for it. Restart Start (redeploy) and click them again. More > Open file
+      location on the file's tile shows the file in File Explorer.
+- [ ] Rename or move that file, then reopen Start: its tile is dimmed, its
+      tooltip ends "(not found)" and a click does nothing. Put it back and
+      reopen Start: the tile is whole again.
 - [ ] Right-click the empty tile area. The tile area menu opens with
       Customize, Full screen (unchecked) and the Add tile items.
 - [ ] Click the account button and the power button on the rail, once each.
