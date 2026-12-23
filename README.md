@@ -85,7 +85,7 @@ Remove-Item C:\ProgramData\MetrologyStartMenu -Recurse   # run as admin
   right-click an empty part of the tile area and choose **Customize...**.
   These are set in Start, not on the mod's Windhawk Settings tab, which
   keeps the finer settings in four sections: Live tiles, Dimensions (font
-  sizes included), Start position and Full screen mode.
+  sizes and weights included), Start position and Full screen mode.
 - **Turn full screen on or off, or add an RSS tile:** right-click an empty
   part of the tile area.
 
