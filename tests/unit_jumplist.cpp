@@ -61,8 +61,6 @@ TEST(NameKind_SpotsIdsAndResources) {
     CHECK_EQ(std::wstring(NameKind(L"MS-RESOURCE:Pin")), std::wstring(L"resource"));
     CHECK_EQ(std::wstring(NameKind(L"@shell32.dll,-21")), std::wstring(L"resource"));
     CHECK(LooksLikeId(L"3F2504E0-4F89-11D3-9A0C-0305E82C3301"));
-    CHECK(LooksLikeId(L"ms-gamingoverlay://kglobalcommand/togglerecording"));
-    CHECK(!LooksLikeId(L"See https://example.com for more"));
     CHECK(LooksLikeId(L"{3f2504e0-4f89-11d3-9a0c-0305e82c3301}"));
     CHECK(LooksLikeId(L"::{3F2504E0-4F89-11D3-9A0C-0305E82C3301}"));
     CHECK(LooksLikeId(L"0123456789abcdef0123456789ABCDEF"));
@@ -235,4 +233,23 @@ TEST(JumpTargetInApp_AllowsOnlyTheAppsFolder) {
     CHECK(JumpTargetInApp(notepad, notepad, win));
     CHECK(!JumpTargetInApp(L"C:\\Windows\\System32\\cmd.exe", notepad, win));
     CHECK(!JumpTargetInApp(L"C:\\Windows\\cmd.exe", L"C:\\Windows\\notepad.exe", win));
+}
+
+
+// WHITE GLYPH TEST
+// Checks that an all-white icon darkens to black with its alpha kept, and
+// that one with any colored pixel, or none visible, is left alone.
+TEST(DarkenWhiteGlyph_DarkensOnlyWhiteGlyphs) {
+    AppEntry glyph;
+    glyph.bgra = {128, 128, 128, 128, 0, 0, 0, 0, 255, 255, 255, 255};
+    CHECK(DarkenWhiteGlyph(glyph));
+    CHECK(glyph.bgra == (std::vector<uint8_t>{0, 0, 0, 128, 0, 0, 0, 0, 0, 0, 0, 255}));
+    AppEntry color;
+    color.bgra = {255, 255, 255, 255, 200, 40, 40, 255};
+    auto before = color.bgra;
+    CHECK(!DarkenWhiteGlyph(color));
+    CHECK(color.bgra == before);
+    AppEntry empty;
+    empty.bgra = {0, 0, 0, 0};
+    CHECK(!DarkenWhiteGlyph(empty));
 }

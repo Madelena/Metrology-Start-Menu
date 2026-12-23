@@ -5453,10 +5453,6 @@ bool IsResourceString(std::wstring const& s) {
 // Tests whether a name is an id rather than words: a GUID, braced or not and
 // after an optional "::", or 32 or more hex digits.
 bool LooksLikeId(std::wstring s) {
-    // A link such as Game Bar's ms-gamingoverlay://, never words.
-    if (s.find(L"://") != std::wstring::npos && s.find(L' ') == std::wstring::npos) {
-        return true;
-    }
     if (s.starts_with(L"::")) s.erase(0, 2);
     if (s.size() >= 2 && s.front() == L'{' && s.back() == L'}') {
         s = s.substr(1, s.size() - 2);
@@ -6080,9 +6076,32 @@ bool IconBlank(AppEntry const& icon) {
 }
 
 
+// WHITE GLYPH DARKENER
+// Darkens an icon whose every visible pixel is white, as Phone Link's
+// Fluent glyphs are, to black for a light menu; returns whether it did.
+bool DarkenWhiteGlyph(AppEntry& icon) {
+    bool any = false;
+    for (size_t i = 0; i + 3 < icon.bgra.size(); i += 4) {
+        int a = icon.bgra[i + 3];
+        if (!a) continue;
+        // Premultiplied, so white is each channel near its alpha.
+        for (int c = 0; c < 3; c++) {
+            if (icon.bgra[i + c] * 10 < a * 9) return false;
+        }
+        any = true;
+    }
+    if (!any) return false;
+    for (size_t i = 0; i + 3 < icon.bgra.size(); i += 4) {
+        icon.bgra[i] = icon.bgra[i + 1] = icon.bgra[i + 2] = 0;
+    }
+    return true;
+}
+
+
 // JUMP ICON FILLER
 // Fills each entry's icon with its PNG's URI (SaveJumpIcon), read at 16 DIPs
-// for Start's DPI, through `cache`, by size and entry key, "" for none.
+// for Start's DPI, through `cache`, by size, theme and entry key, "" for
+// none; a white glyph is darkened in the light theme (DarkenWhiteGlyph).
 void FillJumpIcons(JumpData& data, JumpObjects const& objs,
                    std::map<std::wstring, std::wstring>& cache) {
     int px = std::max(16, (int)std::lround(16.0 * WindowDpi(FindStartWindow()) / 96));
@@ -6093,7 +6112,9 @@ void FillJumpIcons(JumpData& data, JumpObjects const& objs,
     for (size_t c = 0; c < data.categories.size() && !g_unloading; c++) {
         for (size_t e = 0; e < data.categories[c].entries.size(); e++) {
             JumpEntry& entry = data.categories[c].entries[e];
-            std::wstring key = std::to_wstring(px) + L"|" + entry.key;
+            bool light = !g_dark;
+            std::wstring key =
+                std::to_wstring(px) + (light ? L"|l|" : L"|d|") + entry.key;
             auto it = entry.key.empty() ? cache.end() : cache.find(key);
             if (it != cache.end()) {
                 entry.icon = it->second;
@@ -6108,6 +6129,7 @@ void FillJumpIcons(JumpData& data, JumpObjects const& objs,
                 read = ReadTypeIcon(entry.name, px, dc, icon) && !IconBlank(icon);
             }
             if (read) {
+                if (light) DarkenWhiteGlyph(icon);
                 entry.icon = SaveJumpIcon(icon);
             }
             if (!entry.key.empty()) cache[key] = entry.icon;
