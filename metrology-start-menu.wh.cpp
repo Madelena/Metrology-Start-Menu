@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.21.1
+// @version         0.22.0
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -5793,6 +5793,36 @@ std::wstring StoreKeys(IPropertyStore* store) {
 }
 
 
+// LINK NAME TESTER
+// Tests whether a Jump List name is a link such as ms-gamingoverlay:///,
+// which names no file a person would pick.
+bool IsLinkName(std::wstring const& name) {
+    size_t colon = name.find(L"://");
+    return colon != std::wstring::npos && colon > 0 &&
+           name.find(L' ') == std::wstring::npos;
+}
+
+
+// ICON PADDER
+// Pads `icon` into a transparent `px` square, centered, when it is smaller,
+// so a tile draws a small logo at its own size rather than blurred.
+void PadIcon(AppEntry& icon, int px) {
+    if (icon.w <= 0 || icon.h <= 0 || (icon.w >= px && icon.h >= px)) {
+        return;
+    }
+    int w = std::max(icon.w, px), h = std::max(icon.h, px);
+    std::vector<uint8_t> out((size_t)w * h * 4, 0);
+    int x0 = (w - icon.w) / 2, y0 = (h - icon.h) / 2;
+    for (int y = 0; y < icon.h; y++) {
+        std::copy_n(icon.bgra.begin() + (size_t)y * icon.w * 4, (size_t)icon.w * 4,
+                    out.begin() + ((size_t)(y + y0) * w + x0) * 4);
+    }
+    icon.bgra = std::move(out);
+    icon.w = w;
+    icon.h = h;
+}
+
+
 // JUMP OBJECT DESCRIBER
 // Describes a Jump List object of read `objs` for the menu, filling its
 // name, whether it is a file, and its key, which spots repeats and makes a
@@ -5811,7 +5841,8 @@ bool DescribeJumpObject(IUnknown* unk, JumpObjects const& objs, JumpEntry& entry
         entry.name = JumpFileName(item.get(), trace);
         key = Lower(ItemName(item.get(), SIGDN_DESKTOPABSOLUTEPARSING));
         entry.file = true;
-        return !entry.name.empty();
+        // Game Bar's recent ms-gamingoverlay:// launches have no other name.
+        return !entry.name.empty() && !IsLinkName(entry.name);
     }
     winrt::com_ptr<IShellLinkW> link;
     if (FAILED(unk->QueryInterface(IID_PPV_ARGS(link.put())))) return false;
@@ -6899,6 +6930,7 @@ void PinJumpEntry(JumpTask const& task,
     HDC dc = GetDC(nullptr);
     AppEntry pixels;
     if (!layout.empty() && ReadJumpIcon(unk, objs->package, px, dc, pixels)) {
+        PadIcon(pixels, px);
         // Held while SaveJumpIcon adopts or stamps the file, so that
         // PruneSiteFiles' re-check sees it as new.
         std::lock_guard lock(g_siteIconMutex);
@@ -14937,7 +14969,8 @@ UIElement BuildAppColumn() {
 
     xc::TextBox search;
     search.PlaceholderText(L"Type here to search");
-    search.Margin(ThicknessHelper::FromUniformLength(8));
+    // No side margin, so its edges meet the list rows' below.
+    search.Margin(ThicknessHelper::FromLengths(0, 8, 0, 8));
     search.TextChanged([](wf::IInspectable const& s, auto&&) {
         g_filter = std::wstring(s.as<xc::TextBox>().Text());
         RenderAppList();

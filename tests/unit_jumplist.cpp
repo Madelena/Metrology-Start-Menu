@@ -253,3 +253,22 @@ TEST(DarkenWhiteGlyph_DarkensOnlyWhiteGlyphs) {
     empty.bgra = {0, 0, 0, 0};
     CHECK(!DarkenWhiteGlyph(empty));
 }
+
+
+// LINK NAME AND ICON PADDING TEST
+// Checks that link names are told from file names, and that a small icon is
+// centered in a transparent square while a large one is left alone.
+TEST(IsLinkName_AndPadIcon) {
+    CHECK(IsLinkName(L"ms-gamingoverlay:///"));
+    CHECK(IsLinkName(L"ms-gamingoverlay://startuptips/?TitleId=1"));
+    CHECK(!IsLinkName(L"Report.docx"));
+    CHECK(!IsLinkName(L"See https://example.com"));
+    AppEntry icon;
+    icon.w = icon.h = 1;
+    icon.bgra = {1, 2, 3, 4};
+    PadIcon(icon, 3);
+    CHECK(icon.w == 3 && icon.h == 3 && icon.bgra.size() == 36);
+    CHECK(icon.bgra[16] == 1 && icon.bgra[19] == 4 && icon.bgra[0] == 0);
+    PadIcon(icon, 2);
+    CHECK(icon.w == 3);
+}
