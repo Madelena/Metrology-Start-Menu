@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.23.0
+// @version         0.23.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -26116,7 +26116,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         rows.Children().Append(RowCard(TileName(tile, false), what, nullptr));
     } else if (steam) {
         rows.Children().Append(RowCard(TileName(tile, false),
-                                       L"The game, through Steam.", nullptr));
+                                       L"Launches through Steam: " + id,
+                                       nullptr));
     } else if (!folder.empty()) {
         rows.Children().Append(RowCard(PathTitle(folder), folder, nullptr));
     } else if (site.empty()) {

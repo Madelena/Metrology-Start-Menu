@@ -283,9 +283,10 @@ below damages the layout, close Start, copy the backup over
       new name; the preview and the tile follow. Turn Show live tile content
       off and on. Press OK.
 - [ ] Customize tile opens on Destination for every kind of tile: an app
-      tile names its app and its package or exe, a Steam tile "The game,
-      through Steam", a gallery tile its folder, a Jump List tile its file or
-      task. A website tile's Link is there, and a new link still works.
+      tile names its app and its package or exe, a Steam tile "Launches
+      through Steam" and its steam:// link, a gallery tile its folder, a
+      Jump List tile its file or task. A website tile's Link is there, and a
+      new link still works.
 - [ ] On an RSS tile, Destination, Opens: The headline shown, then click a
       headline face: its item opens. Set The site and click a headline face:
       the feed's site opens. Either way the icon face opens the site, not the
