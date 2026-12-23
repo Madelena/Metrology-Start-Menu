@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.17.8
+// @version         0.22.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -27,160 +27,189 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   hidden there, the All apps list follows its option there both ways, and
   Show recently added apps and Show most used apps add those sections at
   the top of the list, as in Windows 10. Start policies are ignored.
-- Right-click the tile area and choose Customize... for the theme, tile
-  style, background, icon style and group columns, or right-click a tile and
-  choose Customize... for its name, icon, size and live tile content. Any
-  live tile can also show RSS feeds, ICS calendars, Markdown notes and
-  pictures, added there.
-- Group columns, the refresh, poll and flip intervals, the live tile
-  animation (Windows 10's slide or Windows Phone's 3D flip) and recent
-  toasts are also on this mod's Settings tab.
-- Start opens at the Start button by default, as in Windows 10. The Settings
-  tab can leave it where Windows 11 puts its own Start, or fix it to a side
-  or corner of the screen, with padding from the edges.
+- Theme, tile style, background, icon style, the live tile animation
+  (Windows 10's slide or Windows Phone's 3D flip), group columns and tiles
+  per group are set in Start itself: right-click an empty part of the tile
+  area and choose Customize... Right-click a tile and choose Customize...
+  for its name, icon, size and live tile content. Any live tile can also
+  show RSS feeds, ICS calendars, Markdown notes and pictures, added there.
+- This mod's Settings tab has four sections: Live tiles (the flip, poll and
+  refresh intervals, recent toasts and Steam news), Dimensions (the tile
+  grid's sizes and gaps, Start's edge padding, and the font sizes and
+  weights of tile names, live faces, group names and the All apps list),
+  Start position and Full screen mode.
+- Start opens at the Start button by default, as in Windows 10. Start
+  position on the Settings tab can leave it where Windows 11 puts its own
+  Start, or fix it to a side or corner of the screen, with padding from the
+  edges set under Dimensions.
 - Drag Start's top or side edge to resize it, as in Windows 10. The height
   is free; the width stops at whole group columns.
-- Full screen mode, on the Settings tab or in the tile area's right-click
-  menu, covers the screen above the taskbar, as in Windows 10.
+- Full screen mode, turned on and off with Full screen in the tile area's
+  right-click menu, covers the screen above the taskbar, as in Windows 10.
 */
 // ==/WindhawkModReadme==
 
 // ==WindhawkModSettings==
 /*
-- columnCount: 2
-  $name: Group columns
-  $description: Number of group columns in the tile area, 1 to 6. Start shows only as many as fit on the screen it opens on, and groups in the columns left out go to the end of the last one shown. A choice made in Customize Start, from the tile area menu, holds until this value next changes. The All apps list is not set here. It is shown or hidden with the hamburger button at the top left of Start, which stays in step with the All apps option in Windows' own Start settings. Default is 2.
-  #! $min: 1
-  #! $max: 6
-- feedRefreshMinutes: 15
-  $name: RSS refresh interval (minutes)
-  $description: How often RSS tiles, and feeds and calendars added to tiles, fetch again. Default is 15.
-  #! $min: 1
-  #! $max: 1440
-- steamNewsDays: 7
-  $name: Steam news age limit (days)
-  $description: How many days a Steam game's news shows on its tile. Older news is left out, and a tile with none flips through its other faces. Default is 7.
-  #! $min: 1
-  #! $max: 365
-- notificationPollSeconds: 10
-  $name: Notification poll interval (seconds)
-  $description: How often live tiles and badges check Windows' notification database for new content. Default is 10.
-  #! $min: 2
-  #! $max: 300
-- flipSeconds: 6
-  $name: Live tile flip interval (seconds)
-  $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default is 6.
-  #! $min: 2
-  #! $max: 60
-- liveTileAnimation: slide
-  $name: Live tile animation
-  $description: How a live tile moves to its next face. Slide pushes the next face up into place, as Windows 10 did. 3D flip turns the tile over like a card, as Windows Phone did. Default is Slide.
-  $options:
-    - slide: Slide
-    - flip: 3D flip
-- recentToasts: 5
-  $name: Recent toasts per live tile
-  $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
-  #! $min: 1
-  #! $max: 20
-- mediumTilesAcross: "3"
-  $name: Tiles per group
-  $description: How many Medium tiles fit across a group. Changing it keeps every tile, flowing them in reading order into the wider or narrower groups. Default is 3 Medium tiles.
-  $options:
-    - "3": "3 Medium tiles (6 cells)"
-    - "4": "4 Medium tiles (8 cells)"
-- tileSize: 48
-  $name: Small tile size (px)
-  $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them. Default is 48.
-  #! $min: 24
-  #! $max: 120
-- tileGap: 4
-  $name: Gap between tiles (px)
-  $description: Space between neighbouring tiles in a group. Default is 4.
-  #! $min: 1
-  #! $max: 24
-- groupColumnGap: 32
-  $name: Gap between group columns (px)
-  $description: Space between one group column and the next. Default is 32.
-  #! $min: 1
-  #! $max: 160
-- groupGap: 24
-  $name: Gap between groups (px)
-  $description: Space below each group in a group column, above the next group's name. Default is 24.
-  #! $min: 8
-  #! $max: 96
-- theme: automatic
-  $name: Theme
-  $description: Light or dark. Automatic follows Windows' app mode. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Automatic.
-  $options:
-    - automatic: Automatic
-    - light: Light
-    - dark: Dark
-- tileStyle: metro
-  $name: Tile style
-  $description: Metro fills tiles with the accent color and keeps corners square. Fluent fills them with the theme's surface color and rounds the corners of tiles and the window frame. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Metro.
-  $options:
-    - metro: Metro
-    - fluent: Fluent
-- iconStyle: color
-  $name: Icon style
-  $description: Glass turns the icons on tiles, custom icons and Steam logos included, and in the All apps list white, with each icon's brightness as its opacity, so that the tile's color shows through its darker parts; in Metro, All apps icons sit on accent-colored squares. Best with the Metro tile style. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Color.
-  $options:
-    - color: Color
-    - glass: Glass
-- background: acrylic
-  $name: Background
-  $description: The material behind Start. Mica needs Windows 11 and shows acrylic elsewhere. Both show as flat color while Windows' Transparency effects is off. Picture shows the Background picture whether or not Transparency effects is on. A choice made in Customize Start, from the tile area menu, holds until this value next changes. Default is Acrylic.
-  $options:
-    - acrylic: Acrylic
-    - mica: Mica
-    - flat: Flat color
-    - picture: Picture
-- backgroundPicture: ""
-  $name: Background picture
-  $description: The picture behind Start when Background is Picture, the full path of an image file or an http(s) URL. It fills Start, cropped and centered, under a tint in the theme's color. A picture that is missing or cannot be read shows Acrylic instead. A picture chosen in Start holds until this value next changes.
-- startPosition: startButton
+- liveTiles:
+  - flipSeconds: 6
+    $name: Flip interval (seconds)
+    $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default is 6.
+    #! $min: 2
+    #! $max: 60
+  - notificationPollSeconds: 10
+    $name: Notification poll interval (seconds)
+    $description: How often live tiles and badges check Windows' notification database for new content. Default is 10.
+    #! $min: 2
+    #! $max: 300
+  - recentToasts: 5
+    $name: Recent toasts per tile
+    $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
+    #! $min: 1
+    #! $max: 20
+  - feedRefreshMinutes: 15
+    $name: RSS refresh interval (minutes)
+    $description: How often RSS tiles, and feeds and calendars added to tiles, fetch again. Default is 15.
+    #! $min: 1
+    #! $max: 1440
+  - steamNewsDays: 7
+    $name: Steam news age limit (days)
+    $description: How many days a Steam game's news shows on its tile. Older news is left out, and a tile with none flips through its other faces. Default is 7.
+    #! $min: 1
+    #! $max: 365
+  $name: Live tiles
+- dimensions:
+  - tileSize: 48
+    $name: Small tile size (px)
+    $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them. Default is 48.
+    #! $min: 24
+    #! $max: 120
+  - tileGap: 4
+    $name: Gap between tiles (px)
+    $description: Space between neighbouring tiles in a group. Default is 4.
+    #! $min: 1
+    #! $max: 24
+  - groupColumnGap: 32
+    $name: Gap between group columns (px)
+    $description: Space between one group column and the next. Default is 32.
+    #! $min: 1
+    #! $max: 160
+  - groupGap: 24
+    $name: Gap between groups (px)
+    $description: Space below each group in a group column, above the next group's name. Default is 24.
+    #! $min: 8
+    #! $max: 96
+  - edgePadding: 0
+    $name: Start edge padding (px)
+    $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
+    #! $min: 0
+    #! $max: 200
+  - tileNameFontSize: 12
+    $name: Tile name font size (px)
+    $description: Size of a tile's name, on its static face and in the branding row of its live faces. Default is 12.
+    #! $min: 8
+    #! $max: 32
+  - tileNameFontWeight: normal
+    $name: Tile name font weight
+    $description: Weight of a tile's name, on its static face and in the branding row of its live faces. Default is Regular.
+    $options:
+      - light: Light
+      - semilight: Semilight
+      - normal: Regular
+      - semibold: Semibold
+      - bold: Bold
+  - liveHeadingFontSize: 15
+    $name: Live face heading font size (px)
+    $description: Size of the headings on live faces, such as an RSS item's or a toast's title. A Large tile's heading and larger display text scale with it. Default is 15.
+    #! $min: 8
+    #! $max: 32
+  - liveHeadingFontWeight: semibold
+    $name: Live face heading font weight
+    $description: Weight of the headings on live faces and of bold text in notes. A Large tile's heading is one step lighter. Default is Semibold.
+    $options:
+      - light: Light
+      - semilight: Semilight
+      - normal: Regular
+      - semibold: Semibold
+      - bold: Bold
+  - liveTextFontSize: 12
+    $name: Live face text font size (px)
+    $description: Size of the other text on live faces, such as captions, descriptions and note text. Body text scales with it. Default is 12.
+    #! $min: 8
+    #! $max: 32
+  - liveTextFontWeight: normal
+    $name: Live face text font weight
+    $description: Weight of the other text on live faces, such as captions, descriptions and note text. Default is Regular.
+    $options:
+      - light: Light
+      - semilight: Semilight
+      - normal: Regular
+      - semibold: Semibold
+      - bold: Bold
+  - groupNameFontSize: 14
+    $name: Group name font size (px)
+    $description: Size of each group's name above its tiles. Default is 14.
+    #! $min: 8
+    #! $max: 32
+  - groupNameFontWeight: normal
+    $name: Group name font weight
+    $description: Weight of each group's name above its tiles. Default is Regular.
+    $options:
+      - light: Light
+      - semilight: Semilight
+      - normal: Regular
+      - semibold: Semibold
+      - bold: Bold
+  - allAppsFontSize: 14
+    $name: All apps list font size (px)
+    $description: Size of each app row's name in the All apps list. Letter headers and section headers scale with it. Default is 14.
+    #! $min: 8
+    #! $max: 32
+  - allAppsFontWeight: normal
+    $name: All apps list font weight
+    $description: Weight of each app row's name in the All apps list. Letter headers and section headers keep their own weight. Default is Regular.
+    $options:
+      - light: Light
+      - semilight: Semilight
+      - normal: Regular
+      - semibold: Semibold
+      - bold: Bold
+  $name: Dimensions
+- position:
+  - startPosition: startButton
+    $name: Position
+    $description: Where Start opens on the screen whose taskbar opened it. Start button puts Start's left edge at the Start button, wherever the taskbar alignment puts it, as Windows 10 did. Windows default leaves Start where Windows 11 puts its own. Fixed position uses the two settings below. Default is Start button.
+    $options:
+      - startButton: Start button
+      - windows: Windows default
+      - fixed: Fixed position
+  - horizontalPosition: left
+    $name: Fixed position across
+    $description: Where Start sits across the screen when Position is Fixed position. Default is Left.
+    $options:
+      - left: Left
+      - center: Center
+      - right: Right
+  - verticalPosition: bottom
+    $name: Fixed position up and down
+    $description: Where Start sits up and down the screen when Position is Fixed position. Default is Bottom.
+    $options:
+      - bottom: Bottom
+      - middle: Middle
+      - top: Top
   $name: Start position
-  $description: Where Start opens on the screen whose taskbar opened it. Start button puts Start's left edge at the Start button, wherever the taskbar alignment puts it, as Windows 10 did. Windows default leaves Start where Windows 11 puts its own. Fixed position uses the two settings below. Default is Start button.
-  $options:
-    - startButton: Start button
-    - windows: Windows default
-    - fixed: Fixed position
-- horizontalPosition: left
-  $name: Fixed position across
-  $description: Where Start sits across the screen when Start position is Fixed position. Default is Left.
-  $options:
-    - left: Left
-    - center: Center
-    - right: Right
-- verticalPosition: bottom
-  $name: Fixed position up and down
-  $description: Where Start sits up and down the screen when Start position is Fixed position. Default is Bottom.
-  $options:
-    - bottom: Bottom
-    - middle: Middle
-    - top: Top
-- edgePadding: 0
-  $name: Edge padding (px)
-  $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
-  #! $min: 0
-  #! $max: 200
-- fullScreen: "off"
-  $name: Full screen
-  $description: Start covers the screen above the taskbar, as Windows 10 did with Use Start full screen. The All apps list then opens from the rail in place of the tiles. Default is Off.
-  $options:
-    - "off": "Off"
-    - "on": "On"
-- fullScreenTileScale: 125
-  $name: Full screen tile scale (%)
-  $description: How much larger tiles and the gaps between them are in full screen mode. Icons and names keep their size. Default is 125.
-  #! $min: 100
-  #! $max: 200
-- fullScreenAppColumns: 3
-  $name: Full screen All apps columns
-  $description: Columns of apps in full screen mode's All apps view, as many as fit on the screen. Each letter still starts a new row. Default is 3.
-  #! $min: 1
-  #! $max: 6
+- fullScreenMode:
+  - fullScreenTileScale: 125
+    $name: Tile scale (%)
+    $description: How much larger tiles and the gaps between them are in full screen mode. Icons and names keep their size. Default is 125.
+    #! $min: 100
+    #! $max: 200
+  - fullScreenAppColumns: 3
+    $name: All apps columns
+    $description: Columns of apps in full screen mode's All apps view, as many as fit on the screen. Each letter still starts a new row. Default is 3.
+    #! $min: 1
+    #! $max: 6
+  $name: Full screen mode
 */
 // ==/WindhawkModSettings==
 
@@ -201,6 +230,7 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 #include <shlwapi.h>
 #include <shobjidl.h>
 #include <uiautomation.h>
+#include <wincodec.h>
 #include <winhttp.h>
 #include <lm.h>
 #include <sddl.h>
@@ -302,13 +332,25 @@ constexpr double kMinStartHeight = 400;
 // The thickness of the resize grips along Start's free edges (THE GRIP
 // BUILDER); corners take twice it.
 constexpr double kGripSize = 6;
-// The most group columns the layout can ask for (columnCount).
+// The most group columns the layout can ask for (Customize Start).
 constexpr int kMaxColumns = 6;
 // The tile area's inset left of its first group column beside the All apps
 // list; TileAreaLeft widens it as the list hides.
 constexpr double kTileAreaInset = 24;
-// A group header's height, part of GroupSpacing.
+// A group header's least height, which a large group name grows (TileGrid).
 constexpr double kGroupHeaderHeight = 32;
+// The font size settings' defaults in DIPs, the sizes before they existed.
+constexpr int kTileNameFont = 12;
+constexpr int kLiveHeadingFont = 15; // StyleText's base, a live face's headline
+constexpr int kLiveTextFont = 12;    // StyleText's caption, a live face's text
+constexpr int kGroupNameFont = 14; // the one exception, 13 before
+constexpr int kAppNameFont = 14;   // XAML's own TextBlock size, unset before
+// The font weight settings' defaults, OpenType weights as before they existed.
+constexpr int kTileNameWeight = 400;
+constexpr int kLiveHeadingWeight = 600; // StyleText's "base", a live face's headline
+constexpr int kLiveTextWeight = 400;    // the rest of a live face's text
+constexpr int kGroupNameWeight = 400;
+constexpr int kAppNameWeight = 400;
 // Kept clear between Start and each side of the work area by Windows' own
 // placement (SideRoom), and at least by Fluent tiles (EdgePadding).
 constexpr double kScreenMargin = 12;
@@ -394,6 +436,24 @@ constexpr int kGalleryOrderMenu[] = {kOrderName, kOrderDate, kOrderCreated,
 constexpr std::wstring_view kGalleryPrefix = L"gallery:";
 // What a website tile's id holds before its page's URL.
 constexpr std::wstring_view kWebsitePrefix = L"url:";
+// What a Jump List tile's id holds before a hash of its entry (JumpTileId).
+constexpr std::wstring_view kJumpPrefix = L"jump:";
+
+// What a Jump List tile needs to open its entry after the read it was pinned
+// from is gone, saved under "jump" in layout.json (JumpPinToJson): a file by
+// its path, a task as the link it was, both with the app that opens them.
+struct JumpPin {
+    std::wstring app;    // the AppsFolder id of the app whose Jump List held it
+    std::wstring appId;  // the AppUserModelID it was read for (JumpObjects)
+    bool file = false;   // a file or folder, else a task or other link
+    std::wstring path;   // a file's parsing name
+    // A task's link: its target's parsing name, arguments, working folder
+    // and icon, and its own AppUserModelID and activation context.
+    std::wstring target, args, dir, icon;
+    int iconIndex = 0;
+    std::wstring linkAppId, context;
+    bool operator==(JumpPin const&) const = default;
+};
 
 // A picture folder or file added to any tile, shown on it while `on`, in
 // `order` (a GalleryOrder).
@@ -417,14 +477,42 @@ constexpr wchar_t const* kIconFaceKeys[] = {L"auto", L"always", L"never"};
 constexpr wchar_t const* kIconFaceNames[] = {L"Automatic", L"Always",
                                              L"Never"};
 
+// The effects a Custom Tile shade combines, in the order Customize tile lists
+// them, indexing their layout.json keys, names and default strengths; they
+// stack Blur, Accent color, Darken, Gradient from the picture up (ShadeLook).
+enum ShadeEffect {
+    kShadeDarken,    // black at the strength's alpha
+    kShadeGradient,  // clear at the top to black at the bottom
+    kShadeAccent,    // the accent at the strength's alpha (ShadeColor)
+    kShadeBlur,      // blurred (BlurLayer)
+    kShadeEffects,
+};
+constexpr wchar_t const* kShadeEffectKeys[] = {L"darken", L"gradient",
+                                               L"accent", L"blur"};
+constexpr wchar_t const* kShadeEffectNames[] = {L"Darken", L"Gradient",
+                                                L"Accent color", L"Blur"};
+constexpr std::array<int, kShadeEffects> kShadeStrengths = {45, 50, 45, 50};
+// The Tile shade dropdown's choices, Custom being TileShade::custom.
+constexpr wchar_t const* kShadeModeNames[] = {L"Auto", L"Custom"};
+
+// A tile's Tile shade over every picture on its faces: Auto, each source's
+// own, or Custom, the effects checked in `on` at their strengths, 0 to 100,
+// which are kept while unchecked.
+struct TileShade {
+    bool custom = false;
+    int on = 0;  // a bit 1 << ShadeEffect per checked effect
+    std::array<int, kShadeEffects> strength = kShadeStrengths;
+    bool operator==(TileShade const&) const = default;
+};
+
 // Recent files faces a tile shows by default (Tile::recentCount), and the
 // most it can ask for, which is also how many the jump thread reads.
 constexpr int kRecentDefault = 5;
 constexpr int kRecentMax = 10;
 
 // An id starting with "rss:" is a feed tile, one starting with "gallery:" a
-// gallery tile and one starting with "url:" a website tile (IsAppless);
-// anything else is an AppsFolder id.
+// gallery tile, "url:" a website tile and "jump:" a Jump List tile
+// (IsAppless); anything else is an AppsFolder id.
 // Row and col are the top-left cell, -1 until ArrangeTiles places the tile.
 struct Tile {
     std::wstring id;
@@ -435,9 +523,11 @@ struct Tile {
     std::wstring label;  // custom name, empty for the app's or feed's own
     std::wstring image;  // custom icon as a web or file URI, empty for none
     // A website tile's name and icon, a file URI, read from its page once
-    // (ApplyWebsites); an empty name means not read yet.
+    // (ApplyWebsites), an empty name meaning not read yet; a Jump List tile's
+    // entry's, read as it was pinned (AddJumpTile).
     std::wstring siteName;
     std::wstring siteIcon;
+    JumpPin jump;  // a Jump List tile's entry
     int sources = -1;    // kSource bits, -1 for the default (TileSources)
     std::vector<TileFeed> feeds;  // besides an RSS tile's own feed
     std::vector<TileNote> notes;
@@ -448,10 +538,10 @@ struct Tile {
     bool showName = true;
     int iconSize = kIconDefault;  // an IconSize
     int iconFace = kIconFaceAuto;  // an IconFace, for its static face's flips
+    TileShade shade;  // over every picture on its faces
     bool steamArt = true;   // a Steam tile's game art (Show game art)
     bool steamLogo = true;  // its game logo, else icon and name (Show game logo)
     int recentCount = kRecentDefault;  // Recent files faces, 1 to kRecentMax
-    bool recentShade = true;   // the shade over them (Show overlay)
     bool recentNames = false;  // file names over them (Show file name)
     FeedLook feedLook;  // an RSS tile's own feed's
     // Unix seconds since its app went missing, 0 while installed; see
@@ -459,8 +549,8 @@ struct Tile {
     int64_t missingSince = 0;
 };
 
-// The last Group::key handed out.
-uint64_t g_groupKeys = 0;
+// The last Group::key handed out, atomic as import threads make groups too.
+std::atomic<uint64_t> g_groupKeys = 0;
 
 struct Group {
     std::wstring name;
@@ -477,21 +567,19 @@ struct Group {
 // Values of the appearance choices, each indexing its ChoiceSpec's names.
 enum ThemeChoice { kAutomatic, kLight, kDark };
 enum TileStyle { kMetro, kFluent };
-enum Backdrop { kAcrylic, kMica, kFlat, kPicture };
+enum Backdrop { kAcrylic, kMica, kFlat, kPicture, kWallpaper };
 enum FullScreen { kWindowed, kFullScreen };
 enum IconStyle { kColorIcons, kGlassIcons };
-
-// An appearance value in effect, set by a Customize Start choice or by its
-// Windhawk setting, and the setting value last seen, -1 for never; see
-// ReconcileAppearance.
-struct Choice {
-    int value = 0;
-    int seen = -1;
-};
+// How a live tile moves to its next face (Flip).
+enum TileAnimation { kAnimSlide, kAnimFlip };
+// Bits of Layout::unset: one per kChoices entry, by index, then these three.
+constexpr int kUnsetColumns = 1 << 6;
+constexpr int kUnsetPicture = 1 << 7;
+constexpr int kUnsetCells = 1 << 8;
+constexpr int kUnsetAll = (1 << 9) - 1;
 
 struct Layout {
     int columns = 2;
-    int columnsSetting = 0;  // columnCount last seen; see ReconcileColumns
     bool allApps = true;     // All apps list shown; see ShowAllApps
     // Windows' ShowAllAppsSection last seen, -1 for never; see ReconcileAllApps.
     int allAppsSeen = -1;
@@ -499,37 +587,39 @@ struct Layout {
     // hamburger choice made before the mod followed Windows' option.
     bool allAppsChosen = false;
     double height = 0;       // DIPs dragged to, 0 for kStartHeight; see FitHeight
-    Choice theme;
-    Choice tileStyle;
-    Choice background;
-    Choice fullScreen;
-    Choice iconStyle;
-    // The background picture, a full path or http(s) URL (PictureSource), and
-    // the backgroundPicture setting last seen, none for never; see
-    // ReconcileAppearance.
+    // The appearance choices, each indexing its ChoiceSpec's names.
+    int theme = 0;
+    int tileStyle = 0;
+    int background = 0;
+    int fullScreen = 0;
+    int iconStyle = 0;
+    int tileAnimation = kAnimSlide;
+    // Tile blur: Fluent tiles blur what lies behind them (AddTileBlur).
+    bool tileBlur = false;
+    // Tile backplate: a theme-colored layer under Fluent tiles' fill (TileFill).
+    bool tileBackplate = false;
+    // Tiles per group, in cells across a group: 6 or 8, two per Medium tile.
+    int groupCells = 6;
+    // The background picture, a full path or http(s) URL (PictureSource).
     std::wstring picture;
-    std::optional<std::wstring> pictureSeen;
+    // Shade: whether the tint lies over a Picture or Wallpaper background.
+    bool shade = true;
+    // Not saved: the kUnset bits of the choices layout.json held no value
+    // for, which MigrateSettings fills once from the old Windhawk settings.
+    int unset = kUnsetAll;
     std::vector<Group> groups;
 };
 
 // Windhawk settings, filled by LoadSettings before anything reads them and
 // read lock-free by the UI thread and the worker.
 struct Settings {
-    std::atomic<int> columns;
     std::atomic<int> feedRefreshMin;
     std::atomic<int> steamNewsDays;
     std::atomic<int> pollSec;
     std::atomic<int> flipSec;
-    std::atomic<int> tileAnimation;  // a TileAnimation
     std::atomic<int> toasts;
-    std::atomic<int> theme;
-    std::atomic<int> tileStyle;
-    std::atomic<int> background;
-    std::atomic<int> fullScreen;
-    std::atomic<int> iconStyle;
     std::atomic<int> fullScreenScale; // percent
     std::atomic<int> fullAppColumns;
-    std::atomic<int> groupCells;
     std::atomic<int> tileSize;
     std::atomic<int> tileGap;
     std::atomic<int> columnGap;
@@ -538,50 +628,69 @@ struct Settings {
     std::atomic<int> across;      // a FixedAcross
     std::atomic<int> upDown;      // a FixedUpDown
     std::atomic<int> edgePadding; // DIPs
-    // The backgroundPicture setting as PictureSource normalized it, read
-    // through PictureSetting.
-    std::mutex pictureMutex;
-    std::wstring picture;
+    std::atomic<int> tileNameFont;  // DIPs, as are the three below
+    std::atomic<int> liveHeadingFont; // a live face's headings (StyleText)
+    std::atomic<int> liveTextFont;    // the rest of its text
+    std::atomic<int> groupNameFont;
+    std::atomic<int> appNameFont;
+    std::atomic<int> tileNameWeight;  // OpenType weights, as are the three below
+    std::atomic<int> liveHeadingWeight; // a live face's headline (LiveTextWeight)
+    std::atomic<int> liveTextWeight;    // the rest of its text
+    std::atomic<int> groupNameWeight;
+    std::atomic<int> appNameWeight;
 };
 
 // Values of the Start position settings (ApplyPlacement).
 enum StartPosition { kPosStartButton, kPosWindows, kPosFixed };
 enum FixedAcross { kAcrossLeft, kAcrossCenter, kAcrossRight };
 enum FixedUpDown { kUpDownBottom, kUpDownMiddle, kUpDownTop };
-// Values of the Live tile animation setting (Flip).
-enum TileAnimation { kAnimSlide, kAnimFlip };
 
-// One appearance choice: its Windhawk setting, also its layout.json key; the
-// names of its values in both, default first; their menu labels; and where
-// it lives in Layout and Settings.
+// One appearance choice: its layout.json key, also the old Windhawk
+// setting's (ReadOldSettings); the names of its values in both, default
+// first; their menu labels; and where it lives in Layout.
 struct ChoiceSpec {
     wchar_t const* key;
     wchar_t const* menu;
-    std::array<wchar_t const*, 4> names;
-    std::array<wchar_t const*, 4> labels;
-    Choice Layout::*field;
-    std::atomic<int> Settings::*setting;
+    std::array<wchar_t const*, 5> names;
+    std::array<wchar_t const*, 5> labels;
+    int Layout::*field;
 };
 const ChoiceSpec kChoices[] = {
     {L"theme", L"Theme", {L"automatic", L"light", L"dark"},
-     {L"Automatic", L"Light", L"Dark"}, &Layout::theme, &Settings::theme},
+     {L"Automatic", L"Light", L"Dark"}, &Layout::theme},
     {L"tileStyle", L"Tile style", {L"metro", L"fluent", nullptr},
-     {L"Metro", L"Fluent", nullptr}, &Layout::tileStyle, &Settings::tileStyle},
-    {L"background", L"Background", {L"acrylic", L"mica", L"flat", L"picture"},
-     {L"Acrylic", L"Mica", L"Flat color", L"Picture"}, &Layout::background,
-     &Settings::background},
+     {L"Metro", L"Fluent", nullptr}, &Layout::tileStyle},
+    {L"background", L"Background",
+     {L"acrylic", L"mica", L"flat", L"picture", L"wallpaper"},
+     {L"Acrylic", L"Mica", L"Flat color", L"Picture", L"Wallpaper"},
+     &Layout::background},
     {L"fullScreen", L"Full screen", {L"off", L"on", nullptr},
-     {L"Off", L"On", nullptr}, &Layout::fullScreen, &Settings::fullScreen},
+     {L"Off", L"On", nullptr}, &Layout::fullScreen},
     {L"iconStyle", L"Icon style", {L"color", L"glass", nullptr},
-     {L"Color", L"Glass", nullptr}, &Layout::iconStyle, &Settings::iconStyle},
+     {L"Color", L"Glass", nullptr}, &Layout::iconStyle},
+    {L"liveTileAnimation", L"Live tile animation", {L"slide", L"flip", nullptr},
+     {L"Slide", L"3D flip", nullptr}, &Layout::tileAnimation},
 };
 // The kChoices entry of the Background row, whose Picture value has a
 // Background picture child row (ShowCustomizeStart).
 constexpr int kBackgroundChoice = 2;
-// The kChoices entries for full screen mode, set only by its Windhawk
-// setting, and for icon style.
+// The kChoices entries for full screen mode, which the tile area menu sets
+// (ChooseAppearance) and Customize Start leaves out, for icon style and for
+// live tile animation.
 constexpr int kFullScreenChoice = 3;
 constexpr int kIconStyleChoice = 4;
+constexpr int kAnimationChoice = 5;
+static_assert(std::size(kChoices) == 6, "kUnsetColumns follows their bits");
+
+// The Windhawk settings that Customize Start replaced, as ReadOldSettings
+// found them: 0 columns or cells, choice -1 or a blank picture for none.
+struct OldSettings {
+    int columns = 0;
+    int cells = 0;
+    std::array<int, std::size(kChoices)> choices;
+    std::wstring picture;
+    OldSettings() { choices.fill(-1); }
+};
 
 // The tile grid's sizes in px, defaulting to Windows 10's: a 48px Small tile
 // on a 52px cell, 6 cells a group.
@@ -594,6 +703,7 @@ struct TileGrid {
     double columnGap = 32;  // right of each group column
     double groupGap = 24;   // the gap strip below each group
     double zoom = 1;        // full screen's scale, not on icons or text
+    double header = kGroupHeaderHeight;  // a group header's height, unzoomed
     bool operator==(TileGrid const&) const = default;
 };
 
@@ -627,6 +737,92 @@ std::atomic<bool> g_unloaded{false};
 std::thread g_worker;
 Settings g_settings;
 
+
+// TEXT ROW FITTER
+// Fits a row of one line of text `fontSize` DIPs tall: its Segoe UI line
+// height plus `padding`, but never below `least`, so default sizes keep
+// their fixed rows.
+//
+// Example: 14px app names in 40px rows with 16px of padding stay at 40,
+// and 32px names take ceil(42.67 + 16) = 59.
+double FitTextRow(double fontSize, double padding, double least) {
+    return std::max(least, std::ceil(fontSize * 4 / 3 + padding));
+}
+
+
+// LIVE HEADING SCALER
+// Scales a live face's heading size from StyleText's base, by the Live face
+// heading font size setting.
+double ScaleLiveHeading(double size) {
+    return size * g_settings.liveHeadingFont / kLiveHeadingFont;
+}
+
+
+// LIVE TEXT SCALER
+// Scales a live face's other text size from StyleText's caption, by the
+// Live face text font size setting.
+double ScaleLiveText(double size) {
+    return size * g_settings.liveTextFont / kLiveTextFont;
+}
+
+
+// APP LIST TEXT SCALER
+// Scales a size of the All apps list's text from its app names' default, by
+// the All apps list font size setting.
+double ScaleAppListText(double size) {
+    return size * g_settings.appNameFont / kAppNameFont;
+}
+
+
+// The font weight settings' values and their OpenType weights, Windows'
+// FontWeights from Light to Bold, lightest first.
+constexpr std::pair<wchar_t const*, int> kFontWeights[] = {
+    {L"light", 300}, {L"semilight", 350}, {L"normal", 400},
+    {L"semibold", 600}, {L"bold", 700},
+};
+// LiveTextWeight's stand-ins for a weight that follows the setting.
+constexpr int kHeadlineText = 0;
+constexpr int kLargeHeadingText = -1;
+
+
+// FONT WEIGHT PARSER
+// Parses a font weight setting's value into its OpenType weight, or
+// `fallback` for a missing or unknown value.
+int ParseFontWeight(std::wstring const& value, int fallback) {
+    for (auto const& [name, weight] : kFontWeights) {
+        if (value == name) return weight;
+    }
+    return fallback;
+}
+
+
+// LIVE TEXT WEIGHER
+// Weighs a live face's heading against the Live face heading font weight
+// `headline`:
+// kHeadlineText takes it, kLargeHeadingText a step lighter, and any other
+// `own` weight keeps itself but never outweighs the headline.
+//
+// Example: at Semibold (600) a Large heading is 400 and a 400 caption stays
+// 400; at Light (300) both are 300.
+int LiveTextWeight(int own, int headline) {
+    if (own == kHeadlineText) return headline;
+    if (own == kLargeHeadingText) {
+        int lighter = kFontWeights[0].second;
+        for (auto const& [name, weight] : kFontWeights) {
+            if (weight < headline) lighter = weight;
+        }
+        return lighter;
+    }
+    return std::min(own, headline);
+}
+
+
+// FONT WEIGHT MAKER
+// Makes XAML's FontWeight for OpenType weight `weight`.
+winrt::Windows::UI::Text::FontWeight MakeFontWeight(int weight) {
+    return {static_cast<uint16_t>(weight)};
+}
+
 // Apps enumerated on the worker, waiting for the UI thread to pick them up.
 std::mutex g_pendingMutex;
 std::shared_ptr<std::vector<AppEntry>> g_pendingApps;
@@ -636,15 +832,18 @@ bool g_injected = false;
 // The thread Inject built the UI on, which Wh_ModUninit checks Remove reaches.
 DWORD g_uiThread = 0;
 Layout g_layout;
-// Set once g_layout holds a loaded or seeded layout, so saving cannot
+// Set once g_layout holds a loaded or chosen layout, so saving cannot
 // overwrite layout.json with the empty one Inject starts from.
 bool g_layoutLoaded = false;
+// Set while there is no layout yet and the welcome screen waits for a choice
+// of where the tiles come from (SeedLayout, ShowWelcome).
+bool g_welcomeDue = false;
 
 
 // GLASS ICONS TESTER
 // Tests whether icons show in glass, as the Icon style choice in effect says.
 bool GlassIcons() {
-    return g_layout.iconStyle.value == kGlassIcons;
+    return g_layout.iconStyle == kGlassIcons;
 }
 
 
@@ -724,6 +923,29 @@ int g_pictureLoads = 0;
 // The tint over the background picture in ApplyTheme's XAML fallback, whose
 // picture is g_root's background (ShowFallbackPicture); null otherwise.
 xc::Grid g_pictureTint{nullptr};
+// The Wallpaper backdrop (ShowWallpaper): its sprite, a child of
+// g_backdropSprite placed over Start's monitor, and the canvas it shows.
+wc::SpriteVisual g_wallpaperVisual{nullptr};
+xm::LoadedImageSurface g_wallpaperSurface{nullptr};
+// A newer canvas still loading, which replaces the one shown only once loaded
+// (TakeWallpaper), so the old wallpaper stays up meanwhile.
+xm::LoadedImageSurface g_wallpaperNext{nullptr};
+// The key ReadWallpaper builds from the wallpaper's file, position, color and
+// monitor for the canvas shown, "" for none yet; the monitor it covers in
+// screen px; and the desktop's background color.
+std::wstring g_wallpaperKey;
+RECT g_wallpaperMonitor{};
+COLORREF g_wallpaperColor = 0;
+// Whether the wallpaper could not be read, so Wallpaper shows acrylic until a
+// read succeeds (FailWallpaper); and a read running, and one asked meanwhile.
+bool g_wallpaperFailed = false;
+bool g_wallpaperReading = false;
+bool g_wallpaperAgain = false;
+// The monitor RequestWallpaper last asked to read, in screen px.
+RECT g_wallpaperWanted{};
+// Whether SwitchBackdrop last had a wallpaper to show, as until then it shows
+// acrylic.
+bool g_backdropWallpaperReady = false;
 // Rounded clips of the window frame in Fluent style, on g_root's visual and
 // on g_backdropSprite, resized with g_root; null in Metro style.
 wc::CompositionRoundedRectangleGeometry g_frameClip{nullptr};
@@ -772,7 +994,10 @@ enum PickKind {
     kPickFolder,
     kPickNote,
     kPickNoteFolder,
-    kPickPicture
+    kPickPicture,
+    kPickLayout,      // a layout file to import, Metrology's or Windows 10's
+    kPickLayoutSave,  // where to export the layout, in a save picker
+    kPickStartXml     // a Windows 10 LayoutModification.xml to import
 };
 // A settings dialog's content (BuildSettingsCard), kept across its redraws;
 // like DialogSpec it holds no XAML.
@@ -784,6 +1009,8 @@ struct SettingsPage {
     std::function<void()> ok;
     std::function<void()> cancel;  // puts back what the rows changed
     std::set<std::wstring> open;   // keys of the groups expanded
+    bool buttons = true;           // OK and Cancel under the rows
+    bool danger = false;           // OK in the critical color (DangerButton)
     double scroll = 0;             // the rows' scroll offset
 };
 
@@ -864,7 +1091,7 @@ void RunFromWindowThread(HWND hwnd, void (*proc)());
 void FinishUnload();
 std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
-bool SyncGrid();
+bool SyncGrid(bool reflow = true);
 double FullScreenPadding();
 uint32_t SteamAppId(std::wstring const& id);
 double GroupSpacing();
@@ -877,14 +1104,17 @@ void RefreshSettingsPage();
 xc::TextBox FlushSettings();
 void CloseDropList(bool refocus);
 void ShowCustomizeStart();
+void ChooseAppearance(int choice, int value);
 void ShowCustomizeTile(int gi, int ti, std::wstring const& id);
 void DimReveal(bool animate);
 void ApplyPlacement();
 void PublishStartRect();
+void RequestWallpaper();
 void RequestButtonRead();
 double SideRoom();
 void UpdateGrips();
 void ShowFullView(bool apps);
+bool AnimationsOn();
 wf::Size FullScreenSize();
 void PlaceCompanion();
 double CompanionRoom();
@@ -902,6 +1132,10 @@ void PruneSiteIcons();
 void ApplyTheme(bool dialog = true);
 void ApplyAppearance();
 bool ChooseBackgroundPicture(std::wstring const& text);
+std::wstring PictureSource(std::wstring const& text);
+wc::CompositionBrush BlurBrush(wc::Compositor const& compositor,
+                               wc::CompositionBrush const& source, float sigma);
+void AddTileBlur(xc::Grid const& card, double w, double h);
 
 
 // START DISPATCHER READER
@@ -926,16 +1160,35 @@ void SetStartDispatcher(wui::Core::CoreDispatcher dispatcher) {
 // FULL SCREEN CHECKER
 // Checks whether the layout asks for full screen mode.
 bool IsFullScreen() {
-    return g_layout.fullScreen.value == kFullScreen;
+    return g_layout.fullScreen == kFullScreen;
 }
 
 
 // APPLESS TILE CHECKER
-// Checks whether a tile id names no app: an RSS tile's, a gallery tile's or
-// a website tile's.
+// Checks whether a tile id names no app: an RSS tile's, a gallery tile's, a
+// website tile's or a Jump List tile's.
 bool IsAppless(std::wstring const& id) {
     return id.starts_with(L"rss:") || id.starts_with(kGalleryPrefix) ||
-           id.starts_with(kWebsitePrefix);
+           id.starts_with(kWebsitePrefix) || id.starts_with(kJumpPrefix);
+}
+
+
+// JUMP TILE ID MAKER
+// Makes the id of the Jump List tile for an entry of app `app`'s Jump List,
+// "jump:" and 16 hex digits of an FNV-1a hash of the app and the entry's key
+// (JumpEntry::key), so no path reaches the id, which the log names.
+std::wstring JumpTileId(std::wstring const& app, std::wstring const& key) {
+    uint64_t hash = 14695981039346656037ULL;
+    for (std::wstring const* s : {&app, &key}) {
+        for (wchar_t c : *s) {
+            hash = (hash ^ (uint16_t)c) * 1099511628211ULL;
+        }
+        // Separates the two, so "ab"+"c" and "a"+"bc" differ.
+        hash = (hash ^ 0xFFFF) * 1099511628211ULL;
+    }
+    std::wstring id(kJumpPrefix);
+    for (int i = 15; i >= 0; i--) id += L"0123456789abcdef"[(hash >> (i * 4)) & 15];
+    return id;
 }
 
 
@@ -1140,6 +1393,26 @@ FeedLook ReadFeedLook(wj::JsonObject const& j) {
 }
 
 
+// TILE SHADE WRITER
+// Writes a Custom `shade` as its layout.json object: the checked effects'
+// keys under "on", then every effect's strength, checked or not.
+wj::JsonObject WriteTileShade(TileShade const& shade) {
+    wj::JsonObject j;
+    wj::JsonArray on;
+    for (int e = 0; e < kShadeEffects; e++) {
+        if (shade.on >> e & 1) {
+            on.Append(wj::JsonValue::CreateStringValue(kShadeEffectKeys[e]));
+        }
+    }
+    j.SetNamedValue(L"on", on);
+    for (int e = 0; e < kShadeEffects; e++) {
+        j.SetNamedValue(kShadeEffectKeys[e],
+                        wj::JsonValue::CreateNumberValue(shade.strength[e]));
+    }
+    return j;
+}
+
+
 // NEW TILE MAKER
 // Makes a new tile for app or feed `id` at `size`, with its DefaultShowName.
 Tile NewTile(std::wstring const& id, int size = 1) {
@@ -1250,6 +1523,66 @@ void ReflowTiles(std::vector<Tile>& tiles) {
             Tile& t = tiles[i];
             t.row = r * 2 + t.row % 2;
             t.col = c * 2 + t.col % 2;
+        }
+    }
+}
+
+
+// Each group's tiles' cells by group key and tile id, in the order the
+// group holds them, as RecordTileCells took them for RestoreTileCells.
+using TileCells = std::map<std::pair<uint64_t, std::wstring>,
+                           std::vector<std::pair<int, int>>>;
+
+
+// TILE CELL RECORDER
+// Records the cells of every tile of `groups`, missing ones included, for
+// RestoreTileCells.
+TileCells RecordTileCells(std::vector<Group> const& groups) {
+    TileCells cells;
+    for (auto const& g : groups) {
+        for (auto const* list : {&g.tiles, &g.missing}) {
+            for (auto const& t : *list) {
+                cells[{g.key, t.id}].push_back({t.row, t.col});
+            }
+        }
+    }
+    return cells;
+}
+
+
+// TILE CELL RESTORER
+// Restores the cells `cells` recorded onto the tiles of `groups` still in the
+// same group, keeping every other change to them, and places the rest in
+// g_grid.cells across: a new tile in its group's first free cell
+// (ArrangeTiles), a new group's tiles by ReflowTiles.
+void RestoreTileCells(std::vector<Group>& groups, TileCells cells) {
+    // Takes the next recorded cells of tile `t` of group `g`, false for none.
+    auto take = [&](Group const& g, Tile& t) {
+        auto it = cells.find({g.key, t.id});
+        if (it == cells.end() || it->second.empty()) {
+            return false;
+        }
+        std::tie(t.row, t.col) = it->second.front();
+        it->second.erase(it->second.begin());
+        return true;
+    };
+    for (auto& g : groups) {
+        bool known = false, added = false;
+        for (auto& t : g.tiles) {
+            if (take(g, t)) {
+                known = true;
+            } else {
+                t.row = t.col = -1;
+                added = true;
+            }
+        }
+        for (auto& t : g.missing) take(g, t);
+        if (!known) {
+            ReflowTiles(g.tiles);
+        }
+        // Not on an unchanged group, which is already arranged as recorded.
+        if (added) {
+            ArrangeTiles(g.tiles, -1);
         }
     }
 }
@@ -1488,6 +1821,50 @@ void WriteSources(wj::JsonObject const& jt, wchar_t const* key,
 }
 
 
+// JUMP PIN JSON WRITER
+// Writes a Jump List tile's JumpPin as its layout.json object, leaving out
+// empty text, a zero icon index and `file` when false.
+wj::JsonObject JumpPinToJson(JumpPin const& p) {
+    wj::JsonObject j;
+    std::pair<wchar_t const*, std::wstring const*> const texts[] = {
+        {L"app", &p.app},       {L"appId", &p.appId},   {L"path", &p.path},
+        {L"target", &p.target}, {L"args", &p.args},     {L"dir", &p.dir},
+        {L"icon", &p.icon},     {L"linkAppId", &p.linkAppId},
+        {L"context", &p.context},
+    };
+    for (auto const& [key, value] : texts) {
+        if (!value->empty()) {
+            j.SetNamedValue(key, wj::JsonValue::CreateStringValue(*value));
+        }
+    }
+    if (p.file) j.SetNamedValue(L"file", wj::JsonValue::CreateBooleanValue(true));
+    if (p.iconIndex) {
+        j.SetNamedValue(L"iconIndex", wj::JsonValue::CreateNumberValue(p.iconIndex));
+    }
+    return j;
+}
+
+
+// JUMP PIN JSON READER
+// Reads a JumpPin as JumpPinToJson wrote it, a missing key giving its
+// default; winrt::hresult_error thrown when a value has the wrong type.
+JumpPin JumpPinFromJson(wj::JsonObject const& j) {
+    JumpPin p;
+    std::pair<wchar_t const*, std::wstring*> const texts[] = {
+        {L"app", &p.app},       {L"appId", &p.appId},   {L"path", &p.path},
+        {L"target", &p.target}, {L"args", &p.args},     {L"dir", &p.dir},
+        {L"icon", &p.icon},     {L"linkAppId", &p.linkAppId},
+        {L"context", &p.context},
+    };
+    for (auto const& [key, value] : texts) {
+        *value = j.GetNamedString(key, L"");
+    }
+    p.file = j.GetNamedBoolean(L"file", false);
+    p.iconIndex = (int)std::clamp(j.GetNamedNumber(L"iconIndex", 0), -1e9, 1e9);
+    return p;
+}
+
+
 // The Tile::sources bits saved as `sources`, kSourceMedia being saved apart
 // as nowPlaying.
 constexpr int kSavedSources = 15 | kSourceRecent | kSourceStats;
@@ -1528,6 +1905,9 @@ wj::JsonObject TileToJson(Tile const& t) {
     text(L"image", t.image);
     text(L"siteName", t.siteName);
     text(L"siteIcon", t.siteIcon);
+    if (t.id.starts_with(kJumpPrefix)) {
+        jt.SetNamedValue(L"jump", JumpPinToJson(t.jump));
+    }
     if (t.sources >= 0) {
         jt.SetNamedValue(L"sources", wj::JsonValue::CreateNumberValue(
                                          t.sources & kSavedSources));
@@ -1543,8 +1923,10 @@ wj::JsonObject TileToJson(Tile const& t) {
     flag(L"steamLogo", t.steamLogo, plain.steamLogo);
     name(L"iconSize", kIconSizeKeys, t.iconSize, plain.iconSize);
     name(L"iconFace", kIconFaceKeys, t.iconFace, plain.iconFace);
+    if (t.shade.custom) {
+        jt.SetNamedValue(L"shade", WriteTileShade(t.shade));
+    }
     number(L"recentFiles", t.recentCount, plain.recentCount);
-    flag(L"recentShade", t.recentShade, plain.recentShade);
     flag(L"recentNames", t.recentNames, plain.recentNames);
     if (t.feedLook != plain.feedLook) {
         wj::JsonObject jl;
@@ -1571,8 +1953,6 @@ std::string LayoutToJson(Layout const& layout, int cells) {
     root.SetNamedValue(L"version", wj::JsonValue::CreateNumberValue(1));
     root.SetNamedValue(L"columns",
                        wj::JsonValue::CreateNumberValue(layout.columns));
-    root.SetNamedValue(L"columnsSetting",
-                       wj::JsonValue::CreateNumberValue(layout.columnsSetting));
     root.SetNamedValue(L"allApps",
                        wj::JsonValue::CreateBooleanValue(layout.allApps));
     if (layout.allAppsSeen >= 0) {
@@ -1584,23 +1964,26 @@ std::string LayoutToJson(Layout const& layout, int cells) {
         root.SetNamedValue(L"height", wj::JsonValue::CreateNumberValue(layout.height));
     }
     for (auto const& spec : kChoices) {
-        Choice const& c = layout.*spec.field;
-        root.SetNamedValue(spec.key,
-                           wj::JsonValue::CreateStringValue(spec.names[c.value]));
-        if (c.seen >= 0) {
-            root.SetNamedValue(std::wstring(spec.key) + L"Setting",
-                               wj::JsonValue::CreateStringValue(spec.names[c.seen]));
-        }
-    }
-    if (!layout.picture.empty()) {
-        root.SetNamedValue(L"backgroundPicture",
-                           wj::JsonValue::CreateStringValue(layout.picture));
-    }
-    if (layout.pictureSeen) {
         root.SetNamedValue(
-            L"backgroundPictureSetting",
-            wj::JsonValue::CreateStringValue(*layout.pictureSeen));
+            spec.key, wj::JsonValue::CreateStringValue(spec.names[layout.*spec.field]));
     }
+    // Written only when on, so a layout without it saves as it always has.
+    if (layout.tileBlur) {
+        root.SetNamedValue(L"tileBlur", wj::JsonValue::CreateBooleanValue(true));
+    }
+    if (layout.tileBackplate) {
+        root.SetNamedValue(L"tileBackplate",
+                           wj::JsonValue::CreateBooleanValue(true));
+    }
+    // Written even when blank, so MigrateSettings never copies it again.
+    root.SetNamedValue(L"backgroundPicture",
+                       wj::JsonValue::CreateStringValue(layout.picture));
+    // Written only when off, so a layout never changed saves as before.
+    if (!layout.shade) {
+        root.SetNamedValue(L"backgroundShade",
+                           wj::JsonValue::CreateBooleanValue(false));
+    }
+    // LayoutFromJson reads it back as Tiles per group too.
     root.SetNamedValue(L"cells", wj::JsonValue::CreateNumberValue(cells));
     wj::JsonArray jgroups;
     for (auto const& g : groups) {
@@ -1654,62 +2037,6 @@ void SaveLayout() {
 }
 
 
-// COLUMN RECONCILER
-// Reconciles g_layout's column count with the columnCount setting, which wins
-// only when it changed since last seen; returns true when the layout needs
-// saving.
-bool ReconcileColumns() {
-    int setting = g_settings.columns;
-    if (g_layout.columnsSetting == setting) {
-        return false;
-    }
-    // A layout saved before settings existed keeps its menu choice.
-    if (g_layout.columnsSetting != 0) {
-        g_layout.columns = setting;
-    }
-    g_layout.columnsSetting = setting;
-    return true;
-}
-
-
-// PICTURE SETTING READER
-// Reads the backgroundPicture setting as LoadSettings normalized it; safe on
-// any thread.
-std::wstring PictureSetting() {
-    std::lock_guard lock(g_settings.pictureMutex);
-    return g_settings.picture;
-}
-
-
-// APPEARANCE RECONCILER
-// Reconciles g_layout's theme, tile style, background, full screen mode, icon
-// style and background picture with their Windhawk settings, each of which
-// wins only when it changed since last seen; returns true when any value or
-// last-seen setting changed.
-// Unlike ReconcileColumns, a never-seen setting wins, since layouts saved
-// before these settings existed hold no menu choice to keep.
-bool ReconcileAppearance() {
-    bool changed = false;
-    for (auto const& spec : kChoices) {
-        Choice& c = g_layout.*spec.field;
-        int setting = g_settings.*spec.setting;
-        if (c.seen != setting) {
-            c.value = c.seen = setting;
-            changed = true;
-        }
-    }
-    std::wstring picture = PictureSetting();
-    if (g_layout.pictureSeen != picture) {
-        g_layout.picture = picture;
-        g_layout.pictureSeen = picture;
-        // Setting a picture again chooses it again, so a failed one is retried.
-        g_pictureFailed.clear();
-        changed = true;
-    }
-    return changed;
-}
-
-
 // ALL APPS RECONCILER
 // Reconciles g_layout's All apps choice with Windows' ShowAllAppsSection,
 // which wins only when it changed since last seen, or on first sight when the
@@ -1719,8 +2046,8 @@ bool ReconcileAllApps() {
         return false;
     }
     bool windows = g_allAppsWindows;
-    // As in ReconcileColumns, an older layout's choice holds, and Windows is
-    // brought in line with it.
+    // A layout saved before the mod followed this option holds its choice,
+    // and Windows is brought in line with it.
     if (g_layout.allAppsSeen < 0 && g_layout.allAppsChosen) {
         g_layout.allAppsSeen = g_allAppsWindows;
         Log(L"[start] All apps list keeps the layout's choice (%s), Windows "
@@ -1803,6 +2130,35 @@ std::vector<Source> ReadSources(wj::JsonObject const& jt, wchar_t const* key) {
 }
 
 
+// TILE SHADE READER
+// Reads a tile's "shade" value as WriteTileShade writes it, or as a name
+// saved before effects combined: one effect alone at its default strength,
+// "none" for Custom with none checked, and any other name for Auto;
+// winrt::hresult_error thrown for any other type.
+TileShade ReadTileShade(wj::IJsonValue const& value) {
+    TileShade shade;
+    if (value.ValueType() == wj::JsonValueType::String) {
+        std::wstring name(value.GetString());
+        int effect = IndexOf(kShadeEffectKeys, name, -1);
+        shade.custom = effect >= 0 || name == L"none";
+        shade.on = effect >= 0 ? 1 << effect : 0;
+        return shade;
+    }
+    wj::JsonObject j = value.GetObject();
+    shade.custom = true;
+    for (auto const& key : j.GetNamedArray(L"on", wj::JsonArray())) {
+        int effect = IndexOf(kShadeEffectKeys, key.GetString(), -1);
+        if (effect >= 0) shade.on |= 1 << effect;
+    }
+    for (int e = 0; e < kShadeEffects; e++) {
+        shade.strength[e] = (int)std::clamp(
+            j.GetNamedNumber(kShadeEffectKeys[e], shade.strength[e]), 0.0,
+            100.0);
+    }
+    return shade;
+}
+
+
 // The last row and column TileFromJson lets a saved tile sit at: far below
 // any real group, and the last cell of the widest one, 8 across.
 constexpr int kMaxTileRow = 10000;
@@ -1828,6 +2184,9 @@ Tile TileFromJson(wj::JsonObject const& jt) {
     t.image = jt.GetNamedString(L"image", L"");
     t.siteName = jt.GetNamedString(L"siteName", L"");
     t.siteIcon = jt.GetNamedString(L"siteIcon", L"");
+    if (jt.HasKey(L"jump")) {
+        t.jump = JumpPinFromJson(jt.GetNamedObject(L"jump"));
+    }
     int sources = (int)jt.GetNamedNumber(L"sources", t.sources);
     bool nowPlaying = jt.GetNamedBoolean(L"nowPlaying", true);
     if (sources >= 0) {
@@ -1840,9 +2199,15 @@ Tile TileFromJson(wj::JsonObject const& jt) {
                          t.iconSize);
     t.iconFace = IndexOf(kIconFaceKeys, jt.GetNamedString(L"iconFace", L""),
                          t.iconFace);
+    if (jt.HasKey(L"shade")) {
+        t.shade = ReadTileShade(jt.GetNamedValue(L"shade"));
+    }
+    // Recent files' Show overlay, which Tile shade replaced, saved off before
+    // it existed chose no shade.
+    bool overlay = jt.GetNamedBoolean(L"recentShade", true);
+    if (!overlay && !jt.HasKey(L"shade")) t.shade.custom = true;
     t.recentCount = std::clamp(
         (int)jt.GetNamedNumber(L"recentFiles", t.recentCount), 1, kRecentMax);
-    t.recentShade = jt.GetNamedBoolean(L"recentShade", t.recentShade);
     t.recentNames = jt.GetNamedBoolean(L"recentNames", t.recentNames);
     t.feedLook = ReadFeedLook(jt.GetNamedObject(L"feedLook", wj::JsonObject()));
     t.feeds = ReadSources<TileFeed>(jt, L"feeds");
@@ -1872,7 +2237,6 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
     Layout layout;
     layout.columns = std::clamp(
         (int)root.GetNamedNumber(L"columns", 2), 1, kMaxColumns);
-    layout.columnsSetting = (int)root.GetNamedNumber(L"columnsSetting", 0);
     layout.allApps = root.GetNamedBoolean(L"allApps", true);
     if (root.HasKey(L"allAppsWindows")) {
         layout.allAppsSeen = root.GetNamedBoolean(L"allAppsWindows", true);
@@ -1880,22 +2244,28 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
         layout.allAppsChosen = root.HasKey(L"allApps");
     }
     layout.height = std::clamp(root.GetNamedNumber(L"height", 0), 0.0, 10000.0);
-    // Missing in layouts saved before these choices, so never seen, and
-    // ReconcileAppearance gives them the settings, defaults unless changed.
-    for (auto const& spec : kChoices) {
-        Choice& c = layout.*spec.field;
-        c.value = IndexOf(spec.names, root.GetNamedString(spec.key, L""), 0);
-        c.seen = IndexOf(
-            spec.names,
-            root.GetNamedString(std::wstring(spec.key) + L"Setting", L""), -1);
+    // Older layouts' *Setting keys, the Windhawk values last seen, are
+    // ignored; a choice missing here is marked for MigrateSettings.
+    layout.unset = root.HasKey(L"columns") ? 0 : kUnsetColumns;
+    for (size_t i = 0; i < std::size(kChoices); i++) {
+        auto const& spec = kChoices[i];
+        layout.*spec.field =
+            IndexOf(spec.names, root.GetNamedString(spec.key, L""), 0);
+        if (!root.HasKey(spec.key)) layout.unset |= 1 << i;
     }
+    layout.tileBlur = root.GetNamedBoolean(L"tileBlur", false);
+    layout.tileBackplate = root.GetNamedBoolean(L"tileBackplate", false);
     layout.picture = root.GetNamedString(L"backgroundPicture", L"");
-    if (root.HasKey(L"backgroundPictureSetting")) {
-        layout.pictureSeen =
-            std::wstring(root.GetNamedString(L"backgroundPictureSetting", L""));
+    layout.shade = root.GetNamedBoolean(L"backgroundShade", true);
+    if (!root.HasKey(L"backgroundPicture") &&
+        !root.HasKey(L"backgroundPictureSetting")) {
+        layout.unset |= kUnsetPicture;
     }
     // Layouts saved before the tiles per group setting are 6 cells across.
     cells = (int)root.GetNamedNumber(L"cells", 6);
+    // The cells its tiles were arranged for are also its Tiles per group.
+    layout.groupCells = cells == 8 ? 8 : 6;
+    if (!root.HasKey(L"cells")) layout.unset |= kUnsetCells;
     for (auto const& gv : root.GetNamedArray(L"groups", wj::JsonArray())) {
         auto jg = gv.GetObject();
         Group g;
@@ -1911,6 +2281,129 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
 }
 
 
+// LAYOUT TEXT PARSER
+// Parses a layout file's bytes as LayoutFromJson does, a UTF-8 byte order
+// mark allowed; nullopt when they do not parse or a value has the wrong type.
+std::optional<Layout> ParseLayoutText(std::string utf8, int& cells) {
+    // Notepad's UTF-8 byte order mark is not JSON.
+    if (utf8.starts_with("\xEF\xBB\xBF")) {
+        utf8.erase(0, 3);
+    }
+    try {
+        return LayoutFromJson(utf8, cells);
+    } catch (winrt::hresult_error const&) {
+        return std::nullopt;
+    }
+}
+
+
+// Where Windhawk stores this mod's settings, read directly by StoredSetting;
+// the tests point it at a key of their own.
+HKEY g_settingsRoot = HKEY_LOCAL_MACHINE;
+std::wstring g_settingsKey =
+    L"SOFTWARE\\Windhawk\\Engine\\Mods\\" WH_MOD_ID L"\\Settings";
+
+
+// STORED SETTING READER
+// Reads value `name` from Windhawk's registry storage, a number as its
+// decimal digits; nullopt when Windhawk stores none, which Wh_Get*Setting
+// cannot tell from 0 or "" and may not read once its entry has left the
+// settings block.
+std::optional<std::wstring> StoredSetting(std::wstring const& name) {
+    HKEY root = g_settingsRoot;
+    wchar_t const* key = g_settingsKey.c_str();
+    DWORD type = 0, size = 0;
+    if (RegGetValueW(root, key, name.c_str(), RRF_RT_REG_SZ | RRF_RT_REG_DWORD,
+                     &type, nullptr, &size) != ERROR_SUCCESS) {
+        return std::nullopt;
+    }
+    if (type == REG_DWORD) {
+        DWORD number = 0;
+        size = sizeof(number);
+        if (RegGetValueW(root, key, name.c_str(), RRF_RT_REG_DWORD, nullptr,
+                         &number, &size) != ERROR_SUCCESS) {
+            return std::nullopt;
+        }
+        return std::to_wstring(number);
+    }
+    std::wstring value(size / sizeof(wchar_t) + 1, L'\0');
+    size = (DWORD)(value.size() * sizeof(wchar_t));
+    if (RegGetValueW(root, key, name.c_str(), RRF_RT_REG_SZ, nullptr,
+                     value.data(), &size) != ERROR_SUCCESS) {
+        return std::nullopt;
+    }
+    value.resize(wcsnlen(value.c_str(), value.size()));
+    return value;
+}
+
+
+// OLD SETTINGS READER
+// Reads the Windhawk settings that Customize Start replaced, values left in
+// Windhawk's storage after their entries left the settings block
+// (StoredSetting); each is unset (0, -1 or blank) where Windhawk holds none.
+OldSettings ReadOldSettings() {
+    OldSettings old;
+    // Reads value `name` as text, "" when Windhawk stores none.
+    auto text = [](wchar_t const* name) {
+        return StoredSetting(name).value_or(L"");
+    };
+    old.columns = std::clamp(_wtoi(text(L"columnCount").c_str()), 0, kMaxColumns);
+    // Two cells per Medium tile, as the old setting counted them.
+    std::wstring across = text(L"mediumTilesAcross");
+    old.cells = across == L"4" ? 8 : across == L"3" ? 6 : 0;
+    for (size_t i = 0; i < std::size(kChoices); i++) {
+        old.choices[i] = IndexOf(kChoices[i].names, text(kChoices[i].key), -1);
+    }
+    old.picture = PictureSource(text(L"backgroundPicture"));
+    return old;
+}
+
+
+// OLD SETTINGS COPIER
+// Copies into `layout` each of `old`'s values that layout.json held no
+// choice for (Layout::unset), then clears those marks; returns true when it
+// copied any.
+bool CopyOldSettings(Layout& layout, OldSettings const& old) {
+    bool copied = false;
+    if ((layout.unset & kUnsetColumns) && old.columns > 0) {
+        layout.columns = old.columns;
+        Log(L"[layout] group columns copied from Windhawk: %d", old.columns);
+        copied = true;
+    }
+    if ((layout.unset & kUnsetCells) && old.cells > 0) {
+        layout.groupCells = old.cells;
+        Log(L"[layout] tiles per group copied from Windhawk: %d cells",
+            old.cells);
+        copied = true;
+    }
+    for (size_t i = 0; i < std::size(kChoices); i++) {
+        if ((layout.unset & (1 << i)) && old.choices[i] >= 0) {
+            layout.*kChoices[i].field = old.choices[i];
+            Log(L"[layout] %s copied from Windhawk: %s", kChoices[i].key,
+                kChoices[i].names[old.choices[i]]);
+            copied = true;
+        }
+    }
+    if ((layout.unset & kUnsetPicture) && !old.picture.empty()) {
+        layout.picture = old.picture;
+        Log(L"[layout] background picture copied from Windhawk: %s",
+            old.picture.c_str());
+        copied = true;
+    }
+    layout.unset = 0;
+    return copied;
+}
+
+
+// SETTINGS MIGRATOR
+// Migrates the old Windhawk settings into g_layout where it holds no choice
+// of its own (CopyOldSettings), reading the registry only then; returns true
+// when it copied any, for the caller to save.
+bool MigrateSettings() {
+    return g_layout.unset && CopyOldSettings(g_layout, ReadOldSettings());
+}
+
+
 // What LoadLayout made of layout.json.
 enum class LayoutLoad {
     Loaded,      // g_layout holds it
@@ -1919,19 +2412,27 @@ enum class LayoutLoad {
 };
 
 
+// BAD LAYOUT PATH MAKER
+// Makes the path a layout file that does not parse is kept at, beside it:
+// layout.bad.json for layout.json.
+std::wstring BadLayoutPath(std::wstring const& path) {
+    if (path.size() > 5 && _wcsicmp(path.c_str() + path.size() - 5, L".json") == 0) {
+        return path.substr(0, path.size() - 5) + L".bad.json";
+    }
+    return path + L".bad";
+}
+
+
 // LAYOUT LOADER
-// Loads the layout file (LayoutFromJson) into g_layout, first syncing the
-// tile grid to the settings (SyncGrid, which can reflow the layout kept
-// otherwise), reconciling its column count, appearance and All apps choice,
-// and giving cells to tiles saved without them.
+// Loads the layout file (LayoutFromJson) into g_layout, migrating old
+// Windhawk settings (MigrateSettings), syncing the tile grid to its Tiles per
+// group (SyncGrid), reflowing tiles saved for another, reconciling its All
+// apps choice, and giving cells to tiles saved without them.
 // - Absent: there is no file, or it did not parse, an empty one included,
-//   and was moved aside to layout.json.bad.
+//   and was moved aside to layout.bad.json (BadLayoutPath).
 // - Unreadable: it could not be opened, read or moved aside now, so it is
 //   left alone, g_layoutLoaded unchanged, for a later call to try again.
 LayoutLoad LoadLayout() {
-    // First, so the groups below, or SeedLayout's after Absent, are arranged
-    // for the group width the settings ask for.
-    SyncGrid();
     // Whether the file's trouble is logged, as callers retry every 2s.
     static bool logged = false;
     std::wstring path = LayoutPath();
@@ -1951,19 +2452,10 @@ LayoutLoad LoadLayout() {
         return LayoutLoad::Unreadable;
     }
 
-    // Notepad's UTF-8 byte order mark is not JSON.
-    if (utf8.starts_with("\xEF\xBB\xBF")) {
-        utf8.erase(0, 3);
-    }
     int cells = 0;
-    std::optional<Layout> layout;
-    try {
-        layout = LayoutFromJson(utf8, cells);
-    } catch (winrt::hresult_error const&) {
-        // A value of the wrong type; `layout` stays empty, as for bad JSON.
-    }
+    std::optional<Layout> layout = ParseLayoutText(utf8, cells);
     if (!layout) {
-        if (!MoveFileExW(path.c_str(), (path + L".bad").c_str(),
+        if (!MoveFileExW(path.c_str(), BadLayoutPath(path).c_str(),
                          MOVEFILE_REPLACE_EXISTING)) {
             if (!logged) {
                 Log(L"[layout] layout.json does not parse and cannot be moved "
@@ -1975,22 +2467,23 @@ LayoutLoad LoadLayout() {
         }
         logged = false;
         Log(L"[layout] layout.json does not parse (%zu bytes), kept as "
-            L"layout.json.bad, starting fresh",
+            L"layout.bad.json, starting fresh",
             utf8.size());
         return LayoutLoad::Absent;
     }
     logged = false;
+    g_layout = std::move(*layout);
+    g_layoutLoaded = true;
+    bool save = MigrateSettings();
+    // Not reflowed there: the tiles are arranged for `cells`, not the old grid.
+    SyncGrid(false);
     bool reflow = cells != g_grid.cells;
     bool unplaced = false;
-    for (auto& g : layout->groups) {
+    for (auto& g : g_layout.groups) {
         for (auto const& t : g.tiles) unplaced |= t.row < 0 || t.col < 0;
         if (reflow) ReflowTiles(g.tiles);
         ArrangeTiles(g.tiles, -1);
     }
-    g_layout = std::move(*layout);
-    g_layoutLoaded = true;
-    bool save = ReconcileColumns();
-    save |= ReconcileAppearance();
     save |= ReconcileAllApps();
     if (unplaced) {
         Log(L"[layout] gave cells to tiles saved without them");
@@ -2007,11 +2500,10 @@ LayoutLoad LoadLayout() {
 }
 
 
-// LAYOUT SEEDER
-// Seeds a first layout from well-known apps that are installed, falling back
-// to the first apps alphabetically, and saves it over layout.json; only for
-// EnsureLayout to call, once LoadLayout answered Absent.
-void SeedLayout() {
+// SEED GROUP BUILDER
+// Builds the template's Life at a glance group from well-known apps that are
+// installed, topped up to 6 tiles with the first apps alphabetically.
+Group SeedGroup() {
     static constexpr wchar_t const* kPreferred[] = {
         L"MSEdge",
         L"Microsoft.Windows.Explorer",
@@ -2019,7 +2511,6 @@ void SeedLayout() {
         L"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
         L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
         L"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
-        L"Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
     };
     Group g{L"Life at a glance", 0, {}};
     for (auto id : kPreferred) {
@@ -2030,34 +2521,72 @@ void SeedLayout() {
     for (size_t i = 0; g.tiles.size() < 6 && i < g_apps.size(); i++) {
         g.tiles.push_back(NewTile(g_apps[i].id));
     }
-    // Keeps a hamburger click, a resize and the appearance on screen, which
-    // came from Inject or a menu choice before the first layout existed.
-    Layout seeded;
-    seeded.allApps = g_layout.allApps;
-    seeded.allAppsSeen = g_layout.allAppsSeen;
-    seeded.height = g_layout.height;
-    seeded.theme = g_layout.theme;
-    seeded.tileStyle = g_layout.tileStyle;
-    seeded.background = g_layout.background;
-    seeded.picture = g_layout.picture;
-    seeded.pictureSeen = g_layout.pictureSeen;
-    seeded.fullScreen = g_layout.fullScreen;
-    seeded.iconStyle = g_layout.iconStyle;
-    g_layout = std::move(seeded);
-    g_layout.columns = g_layout.columnsSetting = g_settings.columns;
-    g_layout.groups.push_back(std::move(g));
-    g_layoutLoaded = true;
-    SaveLayout();
-    Log(L"[layout] seeded %zu tiles", g_layout.groups[0].tiles.size());
+    return g;
+}
+
+
+// PLAY GROUP BUILDER
+// Builds the template's Play and explore group, in group column `column`,
+// from whichever of Windows 10's Store, Xbox, Photos, Media Player and
+// Solitaire are installed; empty when none is.
+Group PlayGroup(int column) {
+    static constexpr wchar_t const* kPlay[] = {
+        L"Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+        L"Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App",
+        L"Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
+        L"Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic",
+        L"Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe!App",
+    };
+    Group g{L"Play and explore", column, {}};
+    for (auto id : kPlay) {
+        if (g_names.count(id)) g.tiles.push_back(NewTile(id));
+    }
+    return g;
+}
+
+
+// FIRST LAYOUT MAKER
+// Makes a layout with no groups that keeps what `early` was given before the
+// first layout existed: a hamburger click, a resize, the appearance, columns
+// and tiles per group, from Inject or a menu choice.
+Layout FirstLayout(Layout const& early) {
+    Layout first;
+    first.allApps = early.allApps;
+    first.allAppsSeen = early.allAppsSeen;
+    first.height = early.height;
+    first.theme = early.theme;
+    first.tileStyle = early.tileStyle;
+    first.background = early.background;
+    first.picture = early.picture;
+    first.fullScreen = early.fullScreen;
+    first.iconStyle = early.iconStyle;
+    first.tileAnimation = early.tileAnimation;
+    first.tileBlur = early.tileBlur;
+    first.tileBackplate = early.tileBackplate;
+    first.groupCells = early.groupCells;
+    first.columns = early.columns;
+    return first;
+}
+
+
+// LAYOUT SEEDER
+// Seeds a first layout with no groups (FirstLayout), unsaved, and marks the
+// welcome screen due, whose choice fills and saves it (ShowWelcome); only
+// for EnsureLayout to call, once LoadLayout answered Absent.
+void SeedLayout() {
+    g_layout = FirstLayout(g_layout);
+    g_welcomeDue = true;
+    Log(L"[layout] no layout yet; the welcome screen asks where tiles come from");
 }
 
 
 // LAYOUT ENSURER
 // Ensures g_layout is the saved layout or, when LoadLayout finds none and
-// the apps are known, a seeded one (SeedLayout); returns true when it loaded
-// or seeded one, and leaves an unreadable layout.json for the next call.
+// the apps are known, a first one that waits for the welcome screen
+// (SeedLayout); returns true when it loaded or seeded one, and leaves an
+// unreadable layout.json for the next call.
 bool EnsureLayout() {
-    if (g_layoutLoaded && !g_layout.groups.empty()) {
+    if (g_welcomeDue || (g_layoutLoaded && !g_layout.groups.empty())) {
         return false;
     }
     LayoutLoad load = LoadLayout();
@@ -2067,6 +2596,10 @@ bool EnsureLayout() {
     if (g_names.empty()) {
         return false;
     }
+    // Before the first save, so old Windhawk settings are kept, and the
+    // tiles are arranged for the Tiles per group they ask for.
+    MigrateSettings();
+    SyncGrid();
     if (g_layout.groups.empty()) {
         SeedLayout();
     } else {
@@ -2075,6 +2608,167 @@ bool EnsureLayout() {
         SaveLayout();
     }
     return true;
+}
+
+
+// How ImportLayout takes in another layout.
+enum ImportMode {
+    kImportAdd,      // its groups follow the layout's, without apps pinned there
+    kImportReplace,  // it replaces the layout, appearance choices included
+    kImportGroups,   // its groups replace the layout's; the rest stays
+};
+
+// What ImportLayout took in and left out.
+struct ImportResult {
+    int groups = 0;                   // groups added, or now in the layout
+    int tiles = 0;                    // tiles among them
+    int pinned = 0;                   // left out as already pinned (Add)
+    std::vector<std::wstring> absent; // ids left out as not installed
+};
+
+
+// THE LAYOUT IMPORTER
+// Imports `from`, its tiles arranged for `cells` across a group, into `into`
+// as `mode` says, leaving out tiles whose app `installed` denies (Replace
+// keeps one the file already hid as missing) and, with Add, apps `into`
+// pins, repacking each group that lost a tile or changed cells and dropping
+// any left empty.
+ImportResult ImportLayout(Layout& into, Layout from, int cells, int mode,
+                          std::function<bool(std::wstring const&)> const& installed) {
+    ImportResult result;
+    std::set<std::wstring> taken;
+    if (mode == kImportAdd) {
+        for (auto const& g : into.groups) {
+            for (auto const* list : {&g.tiles, &g.missing}) {
+                for (auto const& t : *list) taken.insert(t.id);
+            }
+        }
+    }
+    int target = mode == kImportReplace && !(from.unset & kUnsetCells)
+                     ? from.groupCells
+                     : into.groupCells;
+    // ReflowTiles packs into g_grid's cells, which a replace changes only
+    // after this returns (SyncGrid).
+    int gridCells = g_grid.cells;
+    g_grid.cells = target;
+    std::vector<Group> groups;
+    for (auto& g : from.groups) {
+        Group kept{g.name, g.column, {}};
+        // A tile hidden as missing where it was exported is shown again here
+        // if its app is installed, at its cell.
+        for (auto* list : {&g.tiles, &g.missing}) {
+            for (auto& t : *list) {
+                // Still waiting for its app, as ReconcileMissingTiles left it.
+                if (mode == kImportReplace && list == &g.missing &&
+                    !installed(t.id)) {
+                    kept.missing.push_back(std::move(t));
+                } else if (!installed(t.id)) {
+                    if (std::find(result.absent.begin(), result.absent.end(),
+                                  t.id) == result.absent.end()) {
+                        result.absent.push_back(t.id);
+                    }
+                } else if (!taken.insert(t.id).second) {
+                    result.pinned++;
+                } else {
+                    t.missingSince = 0;
+                    kept.tiles.push_back(std::move(t));
+                }
+            }
+        }
+        if (kept.tiles.empty() && kept.missing.empty()) {
+            continue;
+        }
+        if (kept.tiles.size() + kept.missing.size() !=
+                g.tiles.size() + g.missing.size() ||
+            cells != target) {
+            ReflowTiles(kept.tiles);
+        }
+        ArrangeTiles(kept.tiles, -1);
+        result.tiles += (int)kept.tiles.size();
+        groups.push_back(std::move(kept));
+    }
+    g_grid.cells = gridCells;
+    result.groups = (int)groups.size();
+
+    if (mode == kImportReplace) {
+        from.groups.clear();
+        // Copies `into`'s choice of each field `from` holds none for.
+        if (from.unset & kUnsetColumns) from.columns = into.columns;
+        if (from.unset & kUnsetCells) from.groupCells = into.groupCells;
+        if (from.unset & kUnsetPicture) from.picture = into.picture;
+        for (size_t i = 0; i < std::size(kChoices); i++) {
+            if (from.unset & (1 << i)) {
+                from.*kChoices[i].field = into.*kChoices[i].field;
+            }
+        }
+        from.unset = 0;
+        // It follows this PC's Windows setting (ReconcileAllApps).
+        from.allApps = into.allApps;
+        from.allAppsSeen = into.allAppsSeen;
+        from.allAppsChosen = into.allAppsChosen;
+        into = std::move(from);
+    }
+    if (mode != kImportAdd) {
+        into.groups.clear();
+    }
+    for (auto& g : groups) {
+        if (mode == kImportAdd) {
+            g.column = std::clamp(g.column, 0, std::max(0, into.columns - 1));
+        }
+        into.groups.push_back(std::move(g));
+    }
+    return result;
+}
+
+
+// LAYOUT EXPORTER
+// Exports g_layout to `path` as layout.json's text (LayoutToJson), its empty
+// groups left out as SaveLayout leaves them; returns an error to show, or "".
+std::wstring ExportLayout(std::wstring const& path) {
+    Layout layout = g_layout;
+    std::erase_if(layout.groups, [](Group const& g) {
+        return g.tiles.empty() && g.missing.empty();
+    });
+    if (!WriteFileAtomic(path, LayoutToJson(layout, g_grid.cells))) {
+        DWORD error = GetLastError();
+        Log(L"[layout] export failed: %u", error);
+        return L"It could not be saved there (error " + std::to_wstring(error) +
+               L").";
+    }
+    int tiles = 0;
+    for (auto const& g : layout.groups) tiles += (int)g.tiles.size();
+    Log(L"[layout] exported %zu groups, %d tiles", layout.groups.size(), tiles);
+    return {};
+}
+
+
+// LAYOUT FILE READER
+// Reads a layout file at `path` (ParseLayoutText) into `layout`, and into
+// `cells` the cells across a group it was saved for; returns an error to
+// show, or "", refusing JSON with no "groups" array.
+std::wstring ReadLayoutFile(std::wstring const& path, Layout& layout,
+                            int& cells) {
+    std::string utf8;
+    if (ReadWholeFile(path, utf8) != FileRead::Read) {
+        Log(L"[layout] import: file unreadable, error %u", GetLastError());
+        return L"The file could not be read.";
+    }
+    // LayoutFromJson defaults every key, so any JSON object would pass.
+    wj::JsonObject root{nullptr};
+    bool groups =
+        wj::JsonObject::TryParse(
+            winrt::to_hstring(utf8.starts_with("\xEF\xBB\xBF") ? utf8.substr(3)
+                                                                 : utf8),
+            root) &&
+        root.HasKey(L"groups") &&
+        root.GetNamedValue(L"groups").ValueType() == wj::JsonValueType::Array;
+    auto parsed = groups ? ParseLayoutText(std::move(utf8), cells) : std::nullopt;
+    if (!parsed) {
+        Log(L"[layout] import: not a layout file");
+        return L"That is not a Metrology layout file.";
+    }
+    layout = std::move(*parsed);
+    return {};
 }
 
 
@@ -2726,7 +3420,7 @@ bool ResolvePinHelper() {
 
 // STA RUNNER
 // Runs `fn` on a short-lived single-threaded apartment and waits for it, for
-// shell calls that fail on the taskbar and media threads' multithreaded one.
+// shell calls from a multithreaded one: the taskbar, media and wallpaper's.
 void RunOnSta(std::function<void()> const& fn) {
     std::thread sta([&fn] {
         HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
@@ -2734,7 +3428,7 @@ void RunOnSta(std::function<void()> const& fn) {
         try {
             fn();
         } catch (...) {
-            Log(L"[taskbar] STA call failed: unknown exception");
+            Log(L"[sta] STA call failed: unknown exception");
         }
         if (SUCCEEDED(init)) {
             CoUninitialize();
@@ -2985,6 +3679,8 @@ struct AssetContext {
 // worker thread only.
 std::map<std::wstring, std::pair<ULONGLONG, std::vector<std::wstring>>>
     g_packageDirs;
+// Guards g_packageDirs, as the jump thread reads Jump List logos (ReadJumpLogo).
+std::mutex g_packageDirsMutex;
 // Resolved file URIs, empty for a miss, per ms-appx request; worker only.
 std::map<std::wstring, std::wstring> g_appxImages;
 
@@ -3019,7 +3715,8 @@ AssetContext ReadAssetContext() {
 // Finds the install folders of a family's main and resource packages, main
 // first, cached until the main folder disappears in an app update, or for 60s
 // when none were found, since the app may be mid-install or reinstalled.
-std::vector<std::wstring> const& PackageDirs(std::wstring const& family) {
+std::vector<std::wstring> PackageDirs(std::wstring const& family) {
+    std::lock_guard lock(g_packageDirsMutex);
     ULONGLONG now = GetTickCount64();
     auto it = g_packageDirs.find(family);
     if (it != g_packageDirs.end()) {
@@ -4635,6 +5332,22 @@ const PROPERTYKEY kPkeyHostEnvironment = {
     {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 14};
 const PROPERTYKEY kPkeyActivationContext = {
     {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}}, 20};
+const PROPERTYKEY kPkeyItemNameDisplay = {
+    {0xB725F130, 0x47EF, 0x101A, {0xA5, 0xF1, 0x02, 0x60, 0x8C, 0x9E, 0xEB, 0xAC}}, 10};
+
+// WIC's factory, PNG container and pixel format, which this toolchain's
+// windowscodecs import library would otherwise have to supply.
+const CLSID kClsidWicFactory = {
+    0xcacaf262, 0x9370, 0x4615, {0xa1, 0x3b, 0x9f, 0x55, 0x39, 0xda, 0x4c, 0x0a}};
+const GUID kWicPng = {
+    0x1b7cfaf4, 0x713f, 0x473c, {0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf}};
+const GUID kWicBgra = {
+    0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f}};
+const GUID kWicPbgra = {
+    0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
+// IExtractIconW, whose __uuidof this toolchain's headers leave undefined.
+const IID kIidExtractIcon = {
+    0x000214FA, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
 
 // Jump List category kinds; the menu shows them in the order ReadJumpList
 // adds them, and TrimJumpList trims in an order of its own.
@@ -4643,6 +5356,8 @@ enum JumpKind { kJumpPinned, kJumpCustom, kJumpFrequent, kJumpRecent, kJumpTasks
 struct JumpEntry {
     std::wstring name;
     bool file = false;  // a file or folder, else a task or other link
+    std::wstring icon;  // its icon's PNG as a file URI (FillJumpIcons), or ""
+    std::wstring key;   // spots repeats and keys the icon cache (DescribeJumpObject)
 };
 
 struct JumpCategory {
@@ -4666,15 +5381,29 @@ struct JumpData {
     std::vector<std::shared_ptr<JumpThumb const>> thumbs;
     int gen = 0;
     ULONGLONG readAt = 0;
+    bool track = true;  // TrackDocsOn as this read saw it
 };
 
-// A read of `id`'s Jump List, or, with `launch`, opening one of its entries.
+// What a JumpTask with `launch` does with its entry.
+enum JumpAction {
+    kJumpOpen,    // opens an entry of a kept read (LaunchJumpEntry)
+    kJumpPin,     // pins an entry of a kept read as a tile (PinJumpEntry)
+    kJumpRun,     // opens a Jump List tile's saved entry (RunJumpTile)
+    kJumpLocate,  // shows its file in File Explorer (RunJumpTile)
+};
+
+// A read of `id`'s Jump List, or, with `launch`, an `action` on one of its
+// entries: by category and entry in the read `gen`, or a tile's `saved` one.
 struct JumpTask {
     std::wstring id;
     bool launch = false;
     int gen = 0;
     size_t category = 0, entry = 0;
     wui::Core::CoreDispatcher dispatcher{nullptr};  // closes Start after it
+    int action = kJumpOpen;
+    uint64_t group = 0;  // the Group::key a pin goes to, 0 for the first group
+    std::shared_ptr<JumpPin const> saved;
+    std::wstring key;  // the entry's JumpEntry::key, for once `gen` is gone
 };
 
 // What the jump thread keeps of one read to open its entries: the objects by
@@ -4711,16 +5440,20 @@ std::deque<JumpTask> g_jumpQueue;
 std::set<std::wstring> g_thumbIds;
 // Set when a read changed some tile's Recent files faces (ApplyPendingJump).
 std::atomic<bool> g_thumbsChanged{false};
-// Windows' "Show recently opened items" setting as last read (TrackDocsOn).
+// Windows' recent items setting as last read (TrackDocsOn).
 std::atomic<bool> g_trackDocs{true};
 std::thread g_jumpThread;
 
 
 // RECENT ITEMS CHECKER
-// Checks Windows' "Show recently opened items in Start, Jump Lists, and File
-// Explorer" setting and the policy that can force it off.
+// Checks Windows' recent items setting, worded "Show recent items in Jump
+// Lists and File Explorer" on build 26300, and the user and machine policies
+// that can force it off.
+//
+// TODO: read the value this build's toggle writes too, once the [trackdocs]
+// trace has shown which one it is (#99).
 bool TrackDocsOn() {
-    DWORD on = 1, policy = 0, size = sizeof(on);
+    DWORD on = 1, size = sizeof(on);
     // Missing means the default, on.
     if (SHRegGetValueW(HKEY_CURRENT_USER,
                        L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
@@ -4728,11 +5461,141 @@ bool TrackDocsOn() {
                        &size) != ERROR_SUCCESS) {
         on = 1;
     }
-    size = sizeof(policy);
-    SHRegGetValueW(HKEY_CURRENT_USER,
-                   L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
-                   L"NoRecentDocsHistory", SRRF_RT_REG_DWORD, nullptr, &policy, &size);
-    return on && !policy;
+    for (HKEY root : {HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE}) {
+        DWORD policy = 0;
+        size = sizeof(policy);
+        SHRegGetValueW(root,
+                       L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer",
+                       L"NoRecentDocsHistory", SRRF_RT_REG_DWORD, nullptr, &policy,
+                       &size);
+        if (policy) on = 0;
+    }
+    return on != 0;
+}
+
+
+// RECENT ITEMS VALUE TESTER
+// Tests whether a registry value's name suggests it holds a recent items
+// setting, for the [trackdocs] trace's first, filtered, listing.
+bool IsRecentItemsValue(std::wstring const& name) {
+    std::wstring lower = Lower(name);
+    for (wchar_t const* word : {L"track", L"recent", L"jump", L"doc", L"iris",
+                                L"recommend", L"suggest", L"frequent"}) {
+        if (lower.find(word) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+
+// REGISTRY CHANGE LISTER
+// Lists, sorted by name, the values that differ between two snapshots of
+// "key\name" to a description, as "name: before -> after", "missing" for
+// either side.
+//
+// Example: {A: "1", B: "0"} then {A: "0", C: "1"} lists "A: 1 -> 0",
+// "B: 0 -> missing" and "C: missing -> 1".
+std::vector<std::wstring> RegistryChanges(
+    std::map<std::wstring, std::wstring> const& before,
+    std::map<std::wstring, std::wstring> const& after) {
+    std::set<std::wstring> names;
+    for (auto const& [k, v] : before) names.insert(k);
+    for (auto const& [k, v] : after) names.insert(k);
+    std::vector<std::wstring> lines;
+    for (auto const& name : names) {
+        auto b = before.find(name), a = after.find(name);
+        std::wstring was = b == before.end() ? L"missing" : b->second;
+        std::wstring now = a == after.end() ? L"missing" : a->second;
+        if (was != now) lines.push_back(name + L": " + was + L" -> " + now);
+    }
+    return lines;
+}
+
+
+// RECENT ITEMS KEY READER
+// Reads the values of the keys a recent items toggle could write to, as
+// "key\name" to a DWORD's number, or for other types to their type, size and
+// a hash, so that no string's content reaches the log.
+std::map<std::wstring, std::wstring> ReadRecentItemsKeys() {
+    struct Key {
+        HKEY root;
+        wchar_t const* path;
+        wchar_t const* label;
+    };
+    static Key const kKeys[] = {
+        {HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced", L"Advanced"},
+        {HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Start", L"Start"},
+        {HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", L"UserPolicy"},
+        {HKEY_LOCAL_MACHINE, L"Software\\Microsoft\\Windows\\CurrentVersion\\Policies\\Explorer", L"MachinePolicy"},
+    };
+    std::map<std::wstring, std::wstring> values;
+    for (auto const& key : kKeys) {
+        HKEY h = nullptr;
+        if (RegOpenKeyExW(key.root, key.path, 0, KEY_READ, &h) != ERROR_SUCCESS) {
+            continue;
+        }
+        for (DWORD i = 0;; i++) {
+            wchar_t name[256];
+            DWORD nameLen = ARRAYSIZE(name), type = 0, size = 0;
+            BYTE data[1024];
+            size = sizeof(data);
+            LONG r = RegEnumValueW(h, i, name, &nameLen, nullptr, &type, data, &size);
+            if (r == ERROR_NO_MORE_ITEMS) break;
+            if (r != ERROR_SUCCESS && r != ERROR_MORE_DATA) continue;
+            std::wstring text;
+            if (type == REG_DWORD && r == ERROR_SUCCESS && size == sizeof(DWORD)) {
+                text = std::to_wstring(*(DWORD*)data);
+            } else {
+                size_t hash = r == ERROR_SUCCESS
+                                  ? std::hash<std::string_view>{}(
+                                        std::string_view((char const*)data, size))
+                                  : 0;
+                text = L"type " + std::to_wstring(type) + L", " +
+                       std::to_wstring(size) + L" bytes, hash " +
+                       std::to_wstring(hash & 0xFFFFFF);
+            }
+            values[std::wstring(key.label) + L"\\" + name] = text;
+        }
+        RegCloseKey(h);
+    }
+    return values;
+}
+
+
+// RECENT ITEMS TRACER
+// Logs, under [trackdocs], the recent items values as first read, then every
+// value in their keys that changed since the last read, so that flipping the
+// toggle and opening a menu shows which value it writes; at most once a
+// second, as each tile's prefetch reads; jump thread only.
+//
+// TODO: remove once #99 knows the value this build's toggle writes.
+void TraceRecentItemsKeys(bool track) {
+    static std::optional<std::map<std::wstring, std::wstring>> last;
+    static ULONGLONG readAt = 0;
+    ULONGLONG tick = GetTickCount64();
+    if (last && tick - readAt < 1000) return;
+    readAt = tick;
+    auto now = ReadRecentItemsKeys();
+    // Start rewrites these as it pleases, which would bury the one change sought.
+    std::erase_if(now, [](auto const& kv) {
+        return kv.first.starts_with(L"Start\\SearchBoxOffset");
+    });
+    if (!last) {
+        for (auto const& [name, value] : now) {
+            if (IsRecentItemsValue(name)) {
+                Log(L"[trackdocs] %s = %s", name.c_str(), value.c_str());
+            }
+        }
+        Log(L"[trackdocs] recent items read as %s", track ? L"on" : L"off");
+    } else {
+        auto changes = RegistryChanges(*last, now);
+        for (auto const& line : changes) {
+            Log(L"[trackdocs] changed %s", line.c_str());
+        }
+        if (!changes.empty()) {
+            Log(L"[trackdocs] recent items read as %s", track ? L"on" : L"off");
+        }
+    }
+    last = std::move(now);
 }
 
 
@@ -4751,40 +5614,121 @@ std::wstring StoreString(IPropertyStore* store, PROPERTYKEY const& key) {
 }
 
 
-// INDIRECT STRING LOADER
-// Loads an "@dll,-id" string, or an "ms-resource:" one from `package` (a
-// package full name), returning other text, or what fails to load, as is.
-std::wstring LoadIndirect(std::wstring const& s, std::wstring const& package) {
-    wchar_t buf[256];
-    // Tries one indirect string.
-    auto load = [&](std::wstring const& indirect) {
-        return SUCCEEDED(SHLoadIndirectString(indirect.c_str(), buf,
-                                              ARRAYSIZE(buf), nullptr));
+// RESOURCE STRING TESTER
+// Tests whether `s` is an indirect string, "@..." or "ms-resource:...",
+// which is never shown as is.
+bool IsResourceString(std::wstring const& s) {
+    return s.starts_with(L"@") || Lower(s.substr(0, 12)) == L"ms-resource:";
+}
+
+
+// ID LOOK TESTER
+// Tests whether a name is an id rather than words: a GUID, braced or not and
+// after an optional "::", or 32 or more hex digits.
+bool LooksLikeId(std::wstring s) {
+    if (s.starts_with(L"::")) s.erase(0, 2);
+    if (s.size() >= 2 && s.front() == L'{' && s.back() == L'}') {
+        s = s.substr(1, s.size() - 2);
+    }
+    if (s.size() == 36) {
+        bool guid = true;
+        for (size_t i = 0; i < s.size() && guid; i++) {
+            guid = (i == 8 || i == 13 || i == 18 || i == 23) ? s[i] == L'-'
+                                                             : iswxdigit(s[i]) != 0;
+        }
+        if (guid) return true;
+    }
+    return s.size() >= 32 &&
+           std::all_of(s.begin(), s.end(), [](wchar_t c) { return iswxdigit(c) != 0; });
+}
+
+
+// NAME KIND NAMER
+// Names what kind of text a Jump List name is, for the [jumpname] trace:
+// "empty", "resource" (IsResourceString), "id" (LooksLikeId) or "name".
+wchar_t const* NameKind(std::wstring const& s) {
+    return s.empty()               ? L"empty"
+           : IsResourceString(s)   ? L"resource"
+           : LooksLikeId(s)        ? L"id"
+                                   : L"name";
+}
+
+
+// INDIRECT FORM LISTER
+// Lists, in the order to try them, the indirect strings that may load
+// resource string `s` for the app of package full name `package`, from the
+// string as written to its last segment under Resources; none for plain text.
+//
+// Example: "ms-resource:Pin" in package "Co.App_1.0.0.0_x64__8w" lists
+// "@{Co.App_1.0.0.0_x64__8w?ms-resource:Pin}" and then
+// "@{Co.App_1.0.0.0_x64__8w?ms-resource://Co.App/Resources/Pin}".
+std::vector<std::wstring> IndirectForms(std::wstring const& s,
+                                        std::wstring const& package) {
+    std::vector<std::wstring> forms;
+    // Adds a form once.
+    auto add = [&](std::wstring const& f) {
+        if (std::find(forms.begin(), forms.end(), f) == forms.end()) {
+            forms.push_back(f);
+        }
     };
+    std::wstring res = s;
     if (s.starts_with(L"@")) {
-        return load(s) ? std::wstring(buf) : s;
+        add(s);
+        // "@{Old.Full.Name?ms-resource...}" names the package as it was when
+        // the app wrote the list, which an update replaces.
+        size_t q = s.find(L'?');
+        if (!s.starts_with(L"@{") || q == std::wstring::npos || !s.ends_with(L"}") ||
+            package.empty()) {
+            return forms;
+        }
+        res = s.substr(q + 1, s.size() - q - 2);
     }
-    constexpr std::wstring_view kScheme = L"ms-resource:";
-    if (package.empty() || !s.starts_with(kScheme)) {
-        return s;
-    }
-    if (load(L"@{" + package + L"?" + s + L"}")) {
-        return buf;
-    }
-    // A short form names no package and may leave out the Resources folder.
-    // Example: "ms-resource:Pin" in package "Co.App_1.0.0.0_x64__8w" loads
-    // "@{Co.App_1.0.0.0_x64__8w?ms-resource://Co.App/Resources/Pin}".
-    std::wstring rest = s.substr(kScheme.size());
-    if (rest.starts_with(L"//") && !rest.starts_with(L"///")) {
-        return s;
-    }
-    rest.erase(0, rest.find_first_not_of(L'/'));
-    if (rest.find(L'/') == std::wstring::npos) {
-        rest = L"Resources/" + rest;
+    constexpr size_t kScheme = 12;  // "ms-resource:"
+    if (package.empty() || Lower(res.substr(0, kScheme)) != L"ms-resource:") {
+        return forms;
     }
     std::wstring name = package.substr(0, package.find(L'_'));
-    bool ok = load(L"@{" + package + L"?ms-resource://" + name + L"/" + rest + L"}");
-    return ok ? std::wstring(buf) : s;
+    // Wraps a resource path of `package` as an indirect string.
+    auto in = [&](std::wstring const& path) {
+        return L"@{" + package + L"?ms-resource://" + name + L"/" + path + L"}";
+    };
+    add(L"@{" + package + L"?" + res + L"}");
+    std::wstring rest = res.substr(kScheme);
+    // "ms-resource://Other/..." names a package; its path is tried in ours.
+    if (rest.starts_with(L"//") && !rest.starts_with(L"///")) {
+        size_t slash = rest.find(L'/', 2);
+        if (slash == std::wstring::npos) return forms;
+        rest = rest.substr(slash + 1);
+    }
+    rest.erase(0, rest.find_first_not_of(L'/'));
+    if (rest.empty()) return forms;
+    // A short form names no package and may leave out the Resources folder.
+    bool bare = rest.find(L'/') == std::wstring::npos;
+    add(in(bare ? L"Resources/" + rest : rest));
+    if (!bare && !Lower(rest).starts_with(L"resources/")) {
+        add(in(L"Resources/" + rest));
+    }
+    add(in(L"Resources/" + rest.substr(rest.rfind(L'/') + 1)));
+    return forms;
+}
+
+
+// INDIRECT STRING LOADER
+// Loads an indirect string through the first of its IndirectForms that
+// loads, returning other text as is and "" for one that never loads, which
+// must not be shown as is.
+std::wstring LoadIndirect(std::wstring const& s, std::wstring const& package) {
+    if (!IsResourceString(s)) {
+        return s;
+    }
+    wchar_t buf[256];
+    for (auto const& form : IndirectForms(s, package)) {
+        if (SUCCEEDED(SHLoadIndirectString(form.c_str(), buf, ARRAYSIZE(buf),
+                                           nullptr))) {
+            return buf;
+        }
+    }
+    return {};
 }
 
 
@@ -4801,20 +5745,131 @@ std::wstring JumpAppId(std::wstring const& id, std::wstring& package) {
 }
 
 
+// JUMP FILE NAMER
+// Names a Jump List file by the first readable (NameKind) of its display
+// name, its ItemNameDisplay, its editing name and its path's file name, or
+// "" when none is; `trace`, when given, gets what each was, never the names.
+std::wstring JumpFileName(IShellItem* item, std::wstring* trace) {
+    winrt::com_ptr<IShellItem2> item2;
+    item->QueryInterface(IID_PPV_ARGS(item2.put()));
+    std::wstring path = ItemName(item, SIGDN_FILESYSPATH);
+    std::pair<wchar_t const*, std::wstring> names[] = {
+        {L"normal", ItemName(item, SIGDN_NORMALDISPLAY)},
+        {L"display", ItemString(item2.get(), kPkeyItemNameDisplay)},
+        {L"edit", ItemName(item, SIGDN_PARENTRELATIVEEDITING)},
+        {L"file", path.empty() ? L"" : PathFindFileNameW(path.c_str())},
+    };
+    std::wstring picked;
+    wchar_t const* from = L"none";
+    if (trace) *trace = std::wstring(L"item fs=") + (path.empty() ? L"0" : L"1");
+    for (auto const& [label, name] : names) {
+        bool readable = !wcscmp(NameKind(name), L"name");
+        if (readable && picked.empty()) {
+            picked = name;
+            from = label;
+        }
+        if (trace) *trace += std::wstring(L" ") + label + L"=" + NameKind(name);
+    }
+    if (trace) *trace += std::wstring(L" picked=") + from;
+    return picked;
+}
+
+
+// AppsFolder's CLSID, which a link to an installed app targets as
+// "::{AppsFolder}\<id>".
+constexpr std::wstring_view kAppsFolderParsing = L"::{4234d49b-0245-4df3-b780-3893943456e1}";
+
+
+// TARGET NAME TESTER
+// Tests whether a link's target's display name `name` names the entry, not
+// the app `appId` whose Jump List it is: false for an exe, an AUMID, an
+// AppsFolder item, or a name NameKind does not call readable.
+//
+// Example: "Discord.exe", "Microsoft.YourPhone_8wekyb3d8bbwe!App" and a
+// target of "::{4234d49b-...}\Co.App!App" are refused; "Report.docx" passes.
+bool TargetNamesEntry(std::wstring const& target, std::wstring const& name,
+                      std::wstring const& appId) {
+    if (wcscmp(NameKind(name), L"name")) return false;
+    std::wstring t = Lower(target), n = Lower(name), a = Lower(appId);
+    if (t.ends_with(L".exe") || n.ends_with(L".exe")) return false;
+    if (t.starts_with(kAppsFolderParsing)) return false;
+    // "Family_hash!App" is a packaged app's id, never words.
+    if (n.find(L'!') != std::wstring::npos && n.find(L' ') == std::wstring::npos) {
+        return false;
+    }
+    return a.empty() || (n != a && t != a && !t.ends_with(L"\\" + a));
+}
+
+
+// PROPERTY KEY LISTER
+// Lists the keys a property store holds a value for, as "{fmtid},pid", for
+// the [jumpname] trace; never the values, which can be personal.
+std::wstring StoreKeys(IPropertyStore* store) {
+    DWORD n = 0;
+    if (!store || FAILED(store->GetCount(&n))) return L"none";
+    std::wstring keys;
+    for (DWORD i = 0; i < n; i++) {
+        PROPERTYKEY key;
+        if (FAILED(store->GetAt(i, &key))) continue;
+        wchar_t guid[40] = {};
+        StringFromGUID2(key.fmtid, guid, ARRAYSIZE(guid));
+        keys += (keys.empty() ? L"" : L";") + std::wstring(guid) + L"," +
+                std::to_wstring(key.pid);
+    }
+    return keys.empty() ? L"none" : keys;
+}
+
+
+// LINK NAME TESTER
+// Tests whether a Jump List name is a link such as ms-gamingoverlay:///,
+// which names no file a person would pick.
+bool IsLinkName(std::wstring const& name) {
+    size_t colon = name.find(L"://");
+    return colon != std::wstring::npos && colon > 0 &&
+           name.find(L' ') == std::wstring::npos;
+}
+
+
+// ICON PADDER
+// Pads `icon` into a transparent `px` square, centered, when it is smaller,
+// so a tile draws a small logo at its own size rather than blurred.
+void PadIcon(AppEntry& icon, int px) {
+    if (icon.w <= 0 || icon.h <= 0 || (icon.w >= px && icon.h >= px)) {
+        return;
+    }
+    int w = std::max(icon.w, px), h = std::max(icon.h, px);
+    std::vector<uint8_t> out((size_t)w * h * 4, 0);
+    int x0 = (w - icon.w) / 2, y0 = (h - icon.h) / 2;
+    for (int y = 0; y < icon.h; y++) {
+        std::copy_n(icon.bgra.begin() + (size_t)y * icon.w * 4, (size_t)icon.w * 4,
+                    out.begin() + ((size_t)(y + y0) * w + x0) * 4);
+    }
+    icon.bgra = std::move(out);
+    icon.w = w;
+    icon.h = h;
+}
+
+
 // JUMP OBJECT DESCRIBER
-// Describes a Jump List object for the menu, filling its name, whether it is
-// a file, and a key that spots repeats; false for separators and the nameless.
-bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
-                        JumpEntry& entry, std::wstring& key) {
+// Describes a Jump List object of read `objs` for the menu, filling its
+// name, whether it is a file, and its key, which spots repeats and makes a
+// pinned entry's tile id; false for separators and those with no readable
+// name. `trace`, when given, gets how the name was found, never the name.
+//
+// TODO: Phone Link's, Wino Mail's and Discord's links have no title, and
+// are left out until the trace's key list shows where the taskbar reads
+// their names from (#116).
+bool DescribeJumpObject(IUnknown* unk, JumpObjects const& objs, JumpEntry& entry,
+                        std::wstring* trace = nullptr) {
     PWSTR str = nullptr;
+    std::wstring& key = entry.key;
     winrt::com_ptr<IShellItem> item;
     if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))) {
-        if (FAILED(item->GetDisplayName(SIGDN_NORMALDISPLAY, &str))) return false;
-        entry.name = str;
-        CoTaskMemFree(str);
+        entry.name = JumpFileName(item.get(), trace);
         key = Lower(ItemName(item.get(), SIGDN_DESKTOPABSOLUTEPARSING));
         entry.file = true;
-        return true;
+        // Game Bar's recent ms-gamingoverlay:// launches have no other name.
+        return !entry.name.empty() && !IsLinkName(entry.name);
     }
     winrt::com_ptr<IShellLinkW> link;
     if (FAILED(unk->QueryInterface(IID_PPV_ARGS(link.put())))) return false;
@@ -4827,27 +5882,60 @@ bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
                          v.vt == VT_BOOL && v.boolVal;
         PropVariantClear(&v);
         if (separator) return false;
-        entry.name = LoadIndirect(StoreString(store.get(), kPkeyTitle), package);
+    }
+    // Loads `raw` and keeps it only if it reads as words.
+    auto readable = [&](std::wstring const& raw) {
+        std::wstring s = LoadIndirect(raw, objs.package);
+        return wcscmp(NameKind(s), L"name") ? std::wstring() : s;
+    };
+    std::wstring title = StoreString(store.get(), kPkeyTitle);
+    entry.name = readable(title);
+    // INFOTIPSIZE, the longest description a link holds.
+    wchar_t buf[1024] = {};
+    std::wstring description;
+    if (SUCCEEDED(link->GetDescription(buf, ARRAYSIZE(buf)))) description = buf;
+    if (entry.name.empty()) entry.name = readable(description);
+    if (trace) {
+        // Names what kind of text a raw string is.
+        auto kind = [](std::wstring const& s) {
+            return s.empty()               ? L"empty"
+                   : s.starts_with(L"@")   ? L"@"
+                   : IsResourceString(s)   ? L"ms-resource"
+                                           : L"text";
+        };
+        buf[0] = 0;
+        link->GetArguments(buf, ARRAYSIZE(buf));
+        *trace = std::wstring(L"link title=") + kind(title) + L" description=" +
+                 kind(description) + L" args=" + (buf[0] ? L"1" : L"0") +
+                 L" got=" + NameKind(entry.name);
+        if (title.empty()) *trace += L" keys=" + StoreKeys(store.get());
     }
     std::wstring target;
     PIDLIST_ABSOLUTE pidl = nullptr;
     if (SUCCEEDED(link->GetIDList(&pidl)) && pidl) {
-        if (entry.name.empty() &&
-            SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_NORMALDISPLAY, &str))) {
-            entry.name = str;
-            CoTaskMemFree(str);
-        }
         if (SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
             target = Lower(str);
             CoTaskMemFree(str);
         }
+        // A target names the entry only when it is not the app itself, such
+        // as a document; an app's own name is the same on every entry.
+        if (entry.name.empty() &&
+            SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_NORMALDISPLAY, &str))) {
+            std::wstring name = str;
+            CoTaskMemFree(str);
+            bool names = TargetNamesEntry(target, name, objs.appId);
+            if (trace) *trace += std::wstring(L" target=") + (names ? L"used" : L"app");
+            if (names) entry.name = name;
+        }
         CoTaskMemFree(pidl);
     }
-    // A packaged app's links all target the app and differ only in title and
-    // activation context, so a repeat must match in all four.
-    key = entry.name + L"|" + target + L"|" +
+    // The raw title, not the loaded name, so that a pinned task keeps its tile
+    // id across a change of display language; a packaged app's links all
+    // target the app, so a repeat must also match in the rest.
+    key = title + L"|" + description + L"|" + target + L"|" +
           StoreString(store.get(), kPkeyLinkArguments) + L"|" +
           StoreString(store.get(), kPkeyActivationContext);
+    if (trace) *trace += entry.name.empty() ? L" dropped" : L" shown";
     return !entry.name.empty();
 }
 
@@ -4953,17 +6041,431 @@ void TrimJumpList(JumpData& data, JumpObjects& objs) {
 }
 
 
+// ICON HANDLE READER
+// Reads `icon` drawn `px` square into `out`'s premultiplied pixels, taking an
+// icon with no alpha channel as opaque where its mask is black.
+bool ReadIconHandle(HICON icon, int px, HDC dc, AppEntry& out) {
+    BITMAPINFO bi{};
+    bi.bmiHeader = {sizeof(BITMAPINFOHEADER), px, -px, 1, 32, BI_RGB};
+    void* bits = nullptr;
+    HBITMAP dib = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    if (!dib) {
+        return false;
+    }
+    HDC mem = CreateCompatibleDC(dc);
+    HGDIOBJ old = SelectObject(mem, dib);
+    auto* p = (uint8_t*)bits;
+    size_t size = (size_t)px * px * 4;
+    memset(p, 0, size);
+    // Drawn over transparent black, an alpha icon comes out premultiplied.
+    bool ok = DrawIconEx(mem, 0, 0, icon, px, px, 0, nullptr, DI_NORMAL);
+    GdiFlush();
+    out.bgra.assign(p, p + size);
+    bool alpha = false;
+    for (size_t i = 3; i < size; i += 4) alpha |= out.bgra[i] != 0;
+    if (ok && !alpha) {
+        memset(p, 0, size);
+        DrawIconEx(mem, 0, 0, icon, px, px, 0, nullptr, DI_MASK);
+        GdiFlush();
+        for (size_t i = 0; i < size; i += 4) {
+            // The mask is white where the icon is transparent.
+            bool clear = p[i] != 0;
+            if (clear) out.bgra[i] = out.bgra[i + 1] = out.bgra[i + 2] = 0;
+            out.bgra[i + 3] = clear ? 0 : 255;
+        }
+    }
+    SelectObject(mem, old);
+    DeleteDC(mem);
+    DeleteObject(dib);
+    out.w = out.h = px;
+    return ok;
+}
+
+
+// IMAGE FILE DECODER
+// Decodes image file `path` into `icon`'s premultiplied pixels, scaled down
+// with Fant filtering to fit `px` square, as the shell's thumbnail blurred
+// small logos; false when it cannot.
+bool DecodeImageFile(std::wstring const& path, int px, AppEntry& icon) {
+    winrt::com_ptr<IWICImagingFactory> factory;
+    winrt::com_ptr<IWICBitmapDecoder> decoder;
+    winrt::com_ptr<IWICBitmapFrameDecode> frame;
+    UINT w = 0, h = 0;
+    if (FAILED(CoCreateInstance(kClsidWicFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(factory.put()))) ||
+        FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                  WICDecodeMetadataCacheOnDemand,
+                                                  decoder.put())) ||
+        FAILED(decoder->GetFrame(0, frame.put())) || FAILED(frame->GetSize(&w, &h)) ||
+        !w || !h) {
+        return false;
+    }
+    winrt::com_ptr<IWICBitmapSource> source = frame;
+    if ((int)std::max(w, h) > px) {
+        UINT sw = std::max(1u, (UINT)((uint64_t)w * px / std::max(w, h)));
+        UINT sh = std::max(1u, (UINT)((uint64_t)h * px / std::max(w, h)));
+        winrt::com_ptr<IWICBitmapScaler> scaler;
+        if (FAILED(factory->CreateBitmapScaler(scaler.put())) ||
+            FAILED(scaler->Initialize(source.get(), sw, sh,
+                                      WICBitmapInterpolationModeFant))) {
+            return false;
+        }
+        source = scaler;
+        w = sw;
+        h = sh;
+    }
+    winrt::com_ptr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateFormatConverter(converter.put())) ||
+        FAILED(converter->Initialize(source.get(), kWicPbgra, WICBitmapDitherTypeNone,
+                                     nullptr, 0, WICBitmapPaletteTypeCustom))) {
+        return false;
+    }
+    icon.w = (int)w;
+    icon.h = (int)h;
+    icon.bgra.assign((size_t)w * h * 4, 0);
+    return SUCCEEDED(converter->CopyPixels(nullptr, w * 4, (UINT)icon.bgra.size(),
+                                           icon.bgra.data()));
+}
+
+
+// JUMP LOGO READER
+// Reads the ms-appx logo a packaged app gave a Jump List link, as Phone
+// Link's tasks have, `px` square into `icon`, from package `package` (a full
+// name); false when it gave none or no file reads.
+bool ReadJumpLogo(IUnknown* unk, std::wstring const& package, int px,
+                  AppEntry& icon) {
+    // PKEY_AppUserModel_DestListLogoUri.
+    static const PROPERTYKEY kLogo = {
+        {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}},
+        29};
+    winrt::com_ptr<IPropertyStore> store;
+    if (package.empty() || FAILED(unk->QueryInterface(IID_PPV_ARGS(store.put())))) {
+        return false;
+    }
+    PROPVARIANT v;
+    PropVariantInit(&v);
+    std::wstring uri;
+    if (SUCCEEDED(store->GetValue(kLogo, &v)) && v.vt == VT_LPWSTR && v.pwszVal) {
+        uri = v.pwszVal;
+    }
+    PropVariantClear(&v);
+    if (!Lower(uri).starts_with(L"ms-appx:")) {
+        return false;
+    }
+    // ms-appx:///Assets/x.png or ms-appx://<package>/Assets/x.png.
+    std::wstring path = uri.substr(8);
+    if (path.starts_with(L"//")) {
+        size_t slash = path.find(L'/', 2);
+        path = slash == std::wstring::npos ? L"" : path.substr(slash);
+    }
+    path = path.substr(0, path.find_first_of(L"?#"));
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    path.erase(0, path.find_first_not_of(L'\\'));
+    wchar_t family[128];
+    UINT32 n = ARRAYSIZE(family);
+    if (path.empty() || path.find(L"..") != std::wstring::npos ||
+        PackageFamilyNameFromFullName(package.c_str(), &n, family) != ERROR_SUCCESS) {
+        return false;
+    }
+    // Twice the slot, as menus draw it blurred when it lands 1:1 (BitmapIcon).
+    AssetContext ctx = ReadAssetContext();
+    ctx.scale *= 2;
+    std::wstring file = FindPackageFile(PackageDirs(family), path, ctx);
+    if (file.empty() || !DecodeImageFile(file, px * 2, icon)) {
+        return false;
+    }
+    // A package asset's name, never personal; says which variant was picked.
+    Log(L"[jumpname] logo %s, %dx%d for %dpx", PathFindFileNameW(file.c_str()),
+        icon.w, icon.h, px);
+    return true;
+}
+
+
+// JUMP ICON READER
+// Reads a Jump List object's icon `px` square into `icon`: a file's or
+// folder's icon for its type, else a link's logo (ReadJumpLogo) from package
+// `package`, else its own (IExtractIconW, which gives its target's when it
+// set none), else its target's; false when none reads.
+bool ReadJumpIcon(IUnknown* unk, std::wstring const& package, int px, HDC dc,
+                  AppEntry& icon) {
+    winrt::com_ptr<IShellItem> item;
+    if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))) {
+        return ReadIcon(item.get(), px, dc, icon);
+    }
+    if (ReadJumpLogo(unk, package, px, icon)) {
+        return true;
+    }
+    winrt::com_ptr<IExtractIconW> extract;
+    if (SUCCEEDED(unk->QueryInterface(kIidExtractIcon, extract.put_void()))) {
+        wchar_t file[MAX_PATH] = {};
+        int index = 0;
+        UINT flags = 0;
+        if (SUCCEEDED(extract->GetIconLocation(GIL_FORSHELL, file, MAX_PATH,
+                                               &index, &flags))) {
+            HICON large = nullptr, small = nullptr;
+            HRESULT hr = extract->Extract(file, index, &large, &small,
+                                          MAKELONG(px, px));
+            // S_FALSE leaves the extracting to the caller.
+            if (hr == S_FALSE && !(flags & GIL_NOTFILENAME) && file[0]) {
+                SHDefExtractIconW(file, index, 0, &large, &small, MAKELONG(px, px));
+            }
+            bool ok = large && ReadIconHandle(large, px, dc, icon);
+            if (large) DestroyIcon(large);
+            if (small) DestroyIcon(small);
+            if (ok) return true;
+        }
+    }
+    winrt::com_ptr<IShellLinkW> link;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    bool ok = false;
+    if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(link.put()))) &&
+        SUCCEEDED(link->GetIDList(&pidl)) && pidl) {
+        winrt::com_ptr<IShellItem> target;
+        if (SUCCEEDED(SHCreateItemFromIDList(pidl, IID_PPV_ARGS(target.put())))) {
+            ok = ReadIcon(target.get(), px, dc, icon);
+        }
+        CoTaskMemFree(pidl);
+    }
+    return ok;
+}
+
+
+// JUMP ICON FOLDER NAMER
+// Names the folder beside layout.json that holds Jump List icons as PNGs, ""
+// when %LOCALAPPDATA% cannot be read.
+std::wstring JumpIconDir() {
+    std::wstring layout = LayoutPath();
+    return layout.empty() ? L"" : layout.substr(0, layout.rfind(L'\\')) + L"\\jumpicons";
+}
+
+
+// JUMP ICON SAVER
+// Saves an icon's pixels as a PNG in JumpIconDir, or `dir` when given, under
+// a name hashed from them, returning its file URI, or "" when it cannot; jump
+// thread only, as BitmapIcon, the only menu icon that draws in color, loads
+// only from a URI. A file already in `dir` is always stamped as new.
+std::wstring SaveJumpIcon(AppEntry const& icon, std::wstring dir = {}) {
+    // Paths stamped this session, so that PruneJumpIcons spares them.
+    static std::set<std::wstring> stamped;
+    bool own = dir.empty();
+    if (own) dir = JumpIconDir();
+    if (dir.empty() || icon.bgra.empty()) {
+        return {};
+    }
+    size_t hash = std::hash<std::string_view>{}(
+        std::string_view((char const*)icon.bgra.data(), icon.bgra.size()));
+    std::wstring name = std::to_wstring(icon.w) + L"-";
+    for (int i = 0; i < 16; i++, hash >>= 4) name += L"0123456789abcdef"[hash & 15];
+    std::wstring path = dir + L"\\" + name + L".png";
+    if (GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        if (stamped.insert(path).second || !own) {
+            HANDLE h = CreateFileW(path.c_str(), FILE_WRITE_ATTRIBUTES,
+                                   FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                   nullptr, OPEN_EXISTING, 0, nullptr);
+            if (h != INVALID_HANDLE_VALUE) {
+                FILETIME now;
+                GetSystemTimeAsFileTime(&now);
+                SetFileTime(h, nullptr, nullptr, &now);
+                CloseHandle(h);
+            }
+        }
+        return FileUri(path);
+    }
+    CreateDirectoryW(dir.c_str(), nullptr);
+    // PNG takes straight alpha.
+    std::vector<uint8_t> straight = icon.bgra;
+    for (size_t i = 0; i < straight.size(); i += 4) {
+        uint8_t a = straight[i + 3];
+        for (int c = 0; c < 3 && a; c++) {
+            straight[i + c] = (uint8_t)std::min(255, straight[i + c] * 255 / a);
+        }
+    }
+    std::wstring part = path + L".part";
+    winrt::com_ptr<IWICImagingFactory> factory;
+    winrt::com_ptr<IWICStream> stream;
+    winrt::com_ptr<IWICBitmapEncoder> encoder;
+    winrt::com_ptr<IWICBitmapFrameEncode> frame;
+    WICPixelFormatGUID format = kWicBgra;
+    UINT stride = (UINT)icon.w * 4;
+    bool ok =
+        SUCCEEDED(CoCreateInstance(kClsidWicFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                   IID_PPV_ARGS(factory.put()))) &&
+        SUCCEEDED(factory->CreateStream(stream.put())) &&
+        SUCCEEDED(stream->InitializeFromFilename(part.c_str(), GENERIC_WRITE)) &&
+        SUCCEEDED(factory->CreateEncoder(kWicPng, nullptr, encoder.put())) &&
+        SUCCEEDED(encoder->Initialize(stream.get(), WICBitmapEncoderNoCache)) &&
+        SUCCEEDED(encoder->CreateNewFrame(frame.put(), nullptr)) &&
+        SUCCEEDED(frame->Initialize(nullptr)) &&
+        SUCCEEDED(frame->SetSize(icon.w, icon.h)) &&
+        SUCCEEDED(frame->SetPixelFormat(&format)) && format == kWicBgra &&
+        SUCCEEDED(frame->WritePixels(icon.h, stride, (UINT)straight.size(),
+                                     straight.data())) &&
+        SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
+    // The file is closed before it is renamed.
+    frame = nullptr;
+    encoder = nullptr;
+    stream = nullptr;
+    if (!ok || !MoveFileExW(part.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+        DeleteFileW(part.c_str());
+        return {};
+    }
+    stamped.insert(path);
+    return FileUri(path);
+}
+
+
+// How long a Jump List icon no read has used stays in JumpIconDir.
+constexpr ULONGLONG kJumpIconKeepMs = 30ULL * 24 * 60 * 60 * 1000;
+// The icons a jump thread remembers before it forgets them all and reads
+// them again.
+constexpr size_t kJumpIconCacheMax = 2000;
+
+
+// JUMP ICON PRUNER
+// Prunes the icons in JumpIconDir that no read has saved or used in
+// kJumpIconKeepMs, and any half-written ones; run as the jump thread starts.
+void PruneJumpIcons() {
+    std::wstring dir = JumpIconDir();
+    if (dir.empty()) {
+        return;
+    }
+    FILETIME nowFt;
+    GetSystemTimeAsFileTime(&nowFt);
+    ULONGLONG now = ((ULONGLONG)nowFt.dwHighDateTime << 32) | nowFt.dwLowDateTime;
+    WIN32_FIND_DATAW fd;
+    HANDLE find = FindFirstFileW((dir + L"\\*.png*").c_str(), &fd);
+    if (find == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    int pruned = 0;
+    do {
+        ULONGLONG at = ((ULONGLONG)fd.ftLastWriteTime.dwHighDateTime << 32) |
+                       fd.ftLastWriteTime.dwLowDateTime;
+        bool part = std::wstring_view(fd.cFileName).ends_with(L".part");
+        // FILETIME counts 100ns ticks.
+        if ((part || now - at > kJumpIconKeepMs * 10000) &&
+            DeleteFileW((dir + L"\\" + fd.cFileName).c_str())) {
+            pruned++;
+        }
+    } while (FindNextFileW(find, &fd));
+    FindClose(find);
+    if (pruned) Log(L"[jumplist] pruned %d unused icons", pruned);
+}
+
+
+// JUMP TYPE ICON READER
+// Reads the icon of a file named `name`'s type `px` square into `icon`, by
+// its extension alone; false when it has none or no icon reads.
+bool ReadTypeIcon(std::wstring const& name, int px, HDC dc, AppEntry& icon) {
+    size_t dot = name.rfind(L'.');
+    if (dot == std::wstring::npos || dot == 0 || dot + 1 == name.size()) {
+        return false;
+    }
+    SHFILEINFOW info = {};
+    UINT size = px > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON;
+    if (!SHGetFileInfoW(name.substr(dot).c_str(), FILE_ATTRIBUTE_NORMAL, &info,
+                        sizeof(info), SHGFI_ICON | SHGFI_USEFILEATTRIBUTES | size) ||
+        !info.hIcon) {
+        return false;
+    }
+    bool ok = ReadIconHandle(info.hIcon, px, dc, icon);
+    DestroyIcon(info.hIcon);
+    return ok;
+}
+
+
+// ICON BLANK TESTER
+// Tests whether an icon read has no visible pixel.
+bool IconBlank(AppEntry const& icon) {
+    for (size_t i = 3; i < icon.bgra.size(); i += 4) {
+        if (icon.bgra[i]) return false;
+    }
+    return true;
+}
+
+
+// WHITE GLYPH DARKENER
+// Darkens an icon whose every visible pixel is white, as Phone Link's
+// Fluent glyphs are, to black for a light menu; returns whether it did.
+bool DarkenWhiteGlyph(AppEntry& icon) {
+    bool any = false;
+    for (size_t i = 0; i + 3 < icon.bgra.size(); i += 4) {
+        int a = icon.bgra[i + 3];
+        if (!a) continue;
+        // Premultiplied, so white is each channel near its alpha.
+        for (int c = 0; c < 3; c++) {
+            if (icon.bgra[i + c] * 10 < a * 9) return false;
+        }
+        any = true;
+    }
+    if (!any) return false;
+    for (size_t i = 0; i + 3 < icon.bgra.size(); i += 4) {
+        icon.bgra[i] = icon.bgra[i + 1] = icon.bgra[i + 2] = 0;
+    }
+    return true;
+}
+
+
+// JUMP ICON FILLER
+// Fills each entry's icon with its PNG's URI (SaveJumpIcon), read at 16 DIPs
+// for Start's DPI, through `cache`, by size, theme and entry key, "" for
+// none; a white glyph is darkened in the light theme (DarkenWhiteGlyph).
+void FillJumpIcons(JumpData& data, JumpObjects const& objs,
+                   std::map<std::wstring, std::wstring>& cache) {
+    int px = std::max(16, (int)std::lround(16.0 * WindowDpi(FindStartWindow()) / 96));
+    if (cache.size() > kJumpIconCacheMax) {
+        cache.clear();
+    }
+    HDC dc = GetDC(nullptr);
+    for (size_t c = 0; c < data.categories.size() && !g_unloading; c++) {
+        for (size_t e = 0; e < data.categories[c].entries.size(); e++) {
+            JumpEntry& entry = data.categories[c].entries[e];
+            bool light = !g_dark;
+            std::wstring key =
+                std::to_wstring(px) + (light ? L"|l|" : L"|d|") + entry.key;
+            auto it = entry.key.empty() ? cache.end() : cache.find(key);
+            if (it != cache.end()) {
+                entry.icon = it->second;
+                continue;
+            }
+            AppEntry icon;
+            bool read = ReadJumpIcon(objs.lists[c][e].get(), objs.package, px, dc, icon) &&
+                        !IconBlank(icon);
+            // Phone Link's files on the phone read blank, so their type's.
+            if (!read && (entry.file || data.categories[c].kind != kJumpTasks)) {
+                icon = {};
+                read = ReadTypeIcon(entry.name, px, dc, icon) && !IconBlank(icon);
+            }
+            if (read) {
+                if (light) DarkenWhiteGlyph(icon);
+                entry.icon = SaveJumpIcon(icon);
+            }
+            if (!entry.key.empty()) cache[key] = entry.icon;
+        }
+    }
+    ReleaseDC(nullptr, dc);
+}
+
+
 // JUMP LIST READER
 // Reads an app's Jump List in menu order: Pinned, the app's own categories
 // (custom ones, Frequent, Recent) or Windows' default Recent when it set none,
-// then Tasks; leaves out all but Tasks, which holds no files or history,
-// while TrackDocsOn is off.
-JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
+// then Tasks, with their icons through `icons` (FillJumpIcons); leaves out
+// all but Tasks, which holds no files or history, while TrackDocsOn is off.
+JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs,
+                      std::map<std::wstring, std::wstring>& icons) {
     objs.appId = JumpAppId(id, objs.package);
     std::wstring const& appId = objs.appId;
     bool track = TrackDocsOn();
     g_trackDocs = track;
+    TraceRecentItemsKeys(track);
     JumpData data;
+    data.track = track;
+    // TODO: remove the [jumpname] trace, which logs each app's entries once
+    // a session, once #116 knows which apps and names it affects.
+    static std::set<std::wstring> traced;
+    bool trace = !traced.contains(appId), logged = false;
+    std::wstring who = objs.package.empty() ? L"desktop app" : objs.package;
     // An item already shown, pinned say, is left out of later categories.
     std::set<std::wstring> seen;
     // Adds a category of the objects in `list`, unless it has none.
@@ -4975,10 +6477,18 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
         for (UINT i = 0; i < n; i++) {
             winrt::com_ptr<IUnknown> unk;
             JumpEntry entry;
-            std::wstring key;
-            if (FAILED(list->GetAt(i, IID_PPV_ARGS(unk.put()))) || !unk ||
-                !DescribeJumpObject(unk.get(), objs.package, entry, key) ||
-                (!key.empty() && !seen.insert(key).second)) {
+            std::wstring how;
+            if (FAILED(list->GetAt(i, IID_PPV_ARGS(unk.put()))) || !unk) {
+                continue;
+            }
+            bool named = DescribeJumpObject(unk.get(), objs, entry,
+                                            trace ? &how : nullptr);
+            if (trace && !how.empty()) {
+                Log(L"[jumpname] %s, category kind %d, entry %u: %s", who.c_str(),
+                    kind, i, how.c_str());
+                logged = true;
+            }
+            if (!named || (!entry.key.empty() && !seen.insert(entry.key).second)) {
                 continue;
             }
             cat.entries.push_back(std::move(entry));
@@ -5005,8 +6515,15 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
             continue;
         }
         if (cat.type == 0 && cat.name) {
-            std::wstring name = LoadIndirect(cat.name, objs.package);
+            std::wstring raw = cat.name;
             CoTaskMemFree(cat.name);
+            std::wstring name = LoadIndirect(raw, objs.package);
+            if (trace) {
+                Log(L"[jumpname] %s, custom category %u: title %s, got %s", who.c_str(),
+                    i, NameKind(raw), NameKind(name));
+            }
+            // An unreadable name leaves the category without a header.
+            if (wcscmp(NameKind(name), L"name")) name.clear();
             winrt::com_ptr<IObjectCollection> list;
             if (track) {
                 custom->EnumerateCategoryDestinations(i, IID_PPV_ARGS(list.put()));
@@ -5028,7 +6545,9 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs) {
         custom->EnumerateCategoryDestinations(tasks, IID_PPV_ARGS(list.put()));
         add(L"Tasks", kJumpTasks, list.get());
     }
+    if (logged) traced.insert(appId);
     TrimJumpList(data, objs);
+    FillJumpIcons(data, objs, icons);
     size_t items = 0;
     for (auto const& c : data.categories) items += c.entries.size();
     Log(L"[jumplist] %s -> appid %s: %zu items", id.c_str(), appId.c_str(), items);
@@ -5205,26 +6724,52 @@ bool InvokeJumpLink(IUnknown* unk) {
 }
 
 
+// KEPT ENTRY FINDER
+// Finds the object a JumpTask names among the kept reads, and the read in
+// `objs`: by its place in read `gen`, else, once that read is gone, by its
+// key in the newest read; null when neither holds it.
+IUnknown* FindKeptEntry(JumpTask const& task,
+                        std::map<std::wstring, std::deque<JumpObjects>> const& objects,
+                        JumpObjects const*& objs) {
+    objs = nullptr;
+    auto it = objects.find(task.id);
+    if (it == objects.end() || it->second.empty()) return nullptr;
+    for (auto const& o : it->second) {
+        if (o.gen != task.gen) continue;
+        objs = &o;
+        if (task.category < o.lists.size() && task.entry < o.lists[task.category].size()) {
+            return o.lists[task.category][task.entry].get();
+        }
+        return nullptr;
+    }
+    if (task.key.empty()) return nullptr;
+    // A menu or picker left open while Start reopened outlives kJumpKeep reads.
+    objs = &it->second.front();
+    for (auto const& list : objs->lists) {
+        for (auto const& unk : list) {
+            JumpEntry entry;
+            DescribeJumpObject(unk.get(), *objs, entry);
+            if (entry.key == task.key) return unk.get();
+        }
+    }
+    return nullptr;
+}
+
+
 // JUMP ENTRY LAUNCHER
 // Launches the entry a menu click asked for, from whichever kept read its
-// menu was built from, then closes Start on the UI thread.
+// menu was built from (FindKeptEntry), then closes Start on the UI thread.
 void LaunchJumpEntry(JumpTask const& task,
                      std::map<std::wstring, std::deque<JumpObjects>> const& objects) {
     if (g_unloading) {
         return;
     }
     JumpObjects const* objs = nullptr;
-    if (auto it = objects.find(task.id); it != objects.end()) {
-        for (auto const& o : it->second) {
-            if (o.gen == task.gen) objs = &o;
-        }
-    }
-    if (!objs || task.category >= objs->lists.size() ||
-        task.entry >= objs->lists[task.category].size()) {
-        Log(L"[jumplist] %s: entry gone, its read is no longer kept", task.id.c_str());
+    IUnknown* unk = FindKeptEntry(task, objects, objs);
+    if (!unk) {
+        Log(L"[jumplist] %s: entry gone, no kept read holds it", task.id.c_str());
         return;
     }
-    IUnknown* unk = objs->lists[task.category][task.entry].get();
     winrt::com_ptr<IShellItem> item;
     bool ok = SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))
                   ? OpenJumpFile(task.id, objs->appId, item.get())
@@ -5239,10 +6784,326 @@ void LaunchJumpEntry(JumpTask const& task,
 }
 
 
+// CLSID_ShellLink, which a task's saved link is made again from (MakeJumpLink).
+const CLSID kClsidShellLink = {
+    0x00021401, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
+// The side, in DIPs, a Jump List tile's icon is read at, about a Large tile's.
+constexpr double kJumpTileIconDips = 96;
+
+void AddJumpTile(std::shared_ptr<JumpPin const> const& pin, std::wstring const& id,
+                 std::wstring const& name, std::wstring const& icon, uint64_t group);
+extern std::mutex g_siteIconMutex;
+
+
+// JUMP PIN DESCRIBER
+// Describes a Jump List object as what a tile needs to open it later: a
+// file's parsing name, or a link's target, arguments, folder, icon,
+// AppUserModelID and activation context; false when it is neither.
+bool DescribeJumpPin(IUnknown* unk, JumpPin& pin) {
+    winrt::com_ptr<IShellItem> item;
+    if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))) {
+        pin.file = true;
+        pin.path = ItemName(item.get(), SIGDN_DESKTOPABSOLUTEPARSING);
+        return !pin.path.empty();
+    }
+    winrt::com_ptr<IShellLinkW> link;
+    if (FAILED(unk->QueryInterface(IID_PPV_ARGS(link.put())))) return false;
+    PIDLIST_ABSOLUTE pidl = nullptr;
+    PWSTR str = nullptr;
+    if (SUCCEEDED(link->GetIDList(&pidl)) && pidl) {
+        if (SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
+            pin.target = str;
+            CoTaskMemFree(str);
+        }
+        CoTaskMemFree(pidl);
+    }
+    // INFOTIPSIZE, the longest arguments a link holds.
+    wchar_t buf[1024] = {};
+    if (SUCCEEDED(link->GetArguments(buf, ARRAYSIZE(buf)))) pin.args = buf;
+    buf[0] = 0;
+    if (SUCCEEDED(link->GetWorkingDirectory(buf, ARRAYSIZE(buf)))) pin.dir = buf;
+    buf[0] = 0;
+    int index = 0;
+    if (SUCCEEDED(link->GetIconLocation(buf, ARRAYSIZE(buf), &index)) && buf[0]) {
+        pin.icon = buf;
+        pin.iconIndex = index;
+    }
+    winrt::com_ptr<IPropertyStore> store;
+    link->QueryInterface(IID_PPV_ARGS(store.put()));
+    pin.linkAppId = StoreString(store.get(), kPkeyAppUserModelId);
+    pin.context = StoreString(store.get(), kPkeyActivationContext);
+    return !pin.target.empty() || !pin.linkAppId.empty();
+}
+
+
+// JUMP LINK MAKER
+// Makes a Jump List task's link again from its saved JumpPin, for
+// InvokeJumpLink to run as the Jump List would; null when it cannot.
+winrt::com_ptr<IUnknown> MakeJumpLink(JumpPin const& pin) {
+    winrt::com_ptr<IShellLinkW> link;
+    if (FAILED(CoCreateInstance(kClsidShellLink, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(link.put())))) {
+        return nullptr;
+    }
+    if (!pin.target.empty()) {
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (FAILED(SHParseDisplayName(pin.target.c_str(), nullptr, &pidl, 0, nullptr)) ||
+            !pidl) {
+            return nullptr;
+        }
+        HRESULT hr = link->SetIDList(pidl);
+        CoTaskMemFree(pidl);
+        if (FAILED(hr)) return nullptr;
+    }
+    if (!pin.args.empty()) link->SetArguments(pin.args.c_str());
+    if (!pin.dir.empty()) link->SetWorkingDirectory(pin.dir.c_str());
+    if (!pin.icon.empty()) link->SetIconLocation(pin.icon.c_str(), pin.iconIndex);
+    winrt::com_ptr<IPropertyStore> store;
+    if (SUCCEEDED(link->QueryInterface(IID_PPV_ARGS(store.put())))) {
+        // Sets a string property; SetValue copies it.
+        auto set = [&](PROPERTYKEY const& key, std::wstring const& value) {
+            if (value.empty()) return;
+            PROPVARIANT v;
+            PropVariantInit(&v);
+            v.vt = VT_LPWSTR;
+            v.pwszVal = const_cast<wchar_t*>(value.c_str());
+            store->SetValue(key, v);
+        };
+        set(kPkeyAppUserModelId, pin.linkAppId);
+        set(kPkeyActivationContext, pin.context);
+        store->Commit();
+    }
+    return link.as<IUnknown>();
+}
+
+
+// JUMP ENTRY TILE ID MAKER
+// Makes the JumpTileId an entry of app `app`'s Jump List is pinned under, by
+// its key, else its name.
+std::wstring JumpEntryTileId(std::wstring const& app, JumpEntry const& entry) {
+    return JumpTileId(app, entry.key.empty() ? entry.name : entry.key);
+}
+
+
+// JUMP PICK LISTER
+// Lists the entries of `data` outside its Tasks category, or with `tasks`
+// those in it, that `pinned` lacks (JumpEntryTileId), in menu order, as Pin a
+// recent file's or Pin a task's choices: "category/entry" and the name.
+//
+// By category, not JumpEntry::file, as many apps keep recent files as links.
+std::vector<std::pair<std::wstring, std::wstring>> JumpPickChoices(
+    JumpData const& data, std::wstring const& app,
+    std::set<std::wstring> const& pinned, bool tasks) {
+    std::vector<std::pair<std::wstring, std::wstring>> choices;
+    for (size_t c = 0; c < data.categories.size(); c++) {
+        auto const& entries = data.categories[c].entries;
+        for (size_t e = 0; e < entries.size(); e++) {
+            if ((data.categories[c].kind == kJumpTasks) != tasks ||
+                pinned.contains(JumpEntryTileId(app, entries[e]))) {
+                continue;
+            }
+            choices.emplace_back(std::to_wstring(c) + L"/" + std::to_wstring(e),
+                                 entries[e].name);
+        }
+    }
+    return choices;
+}
+
+
+// JUMP PICK PARSER
+// Parses a JumpPickChoices id back into its category and entry; false for
+// anything else.
+bool ParseJumpPick(std::wstring const& pick, size_t& category, size_t& entry) {
+    size_t slash = pick.find(L'/');
+    if (slash == 0 || slash == std::wstring::npos || slash + 1 == pick.size() ||
+        pick.size() > 12) {
+        return false;
+    }
+    for (size_t i = 0; i < pick.size(); i++) {
+        if (i != slash && !iswdigit(pick[i])) return false;
+    }
+    category = std::stoul(pick.substr(0, slash));
+    entry = std::stoul(pick.substr(slash + 1));
+    return true;
+}
+
+
+// JUMP ENTRY PINNER
+// Pins the entry a Pin to Start asked for, from whichever kept read its menu
+// or dialog was built from (FindKeptEntry): describes it (DescribeJumpPin),
+// saves its icon at a tile's size beside the website icons, which
+// PruneSiteFiles keeps while a tile uses it, and hands both to AddJumpTile on
+// the UI thread.
+void PinJumpEntry(JumpTask const& task,
+                  std::map<std::wstring, std::deque<JumpObjects>> const& objects) {
+    JumpObjects const* objs = nullptr;
+    IUnknown* unk = FindKeptEntry(task, objects, objs);
+    if (!unk) {
+        Log(L"[jumppin] %s: entry gone, no kept read holds it", task.id.c_str());
+        return;
+    }
+    auto pin = std::make_shared<JumpPin>();
+    pin->app = task.id;
+    pin->appId = objs->appId;
+    JumpEntry entry;
+    if (!DescribeJumpObject(unk, *objs, entry) || !DescribeJumpPin(unk, *pin)) {
+        Log(L"[jumppin] %s: entry %zu/%zu cannot be pinned", task.id.c_str(),
+            task.category, task.entry);
+        return;
+    }
+    std::wstring icon;
+    std::wstring layout = LayoutPath();
+    int px = (int)std::lround(kJumpTileIconDips * WindowDpi(FindStartWindow()) / 96);
+    HDC dc = GetDC(nullptr);
+    AppEntry pixels;
+    if (!layout.empty() && ReadJumpIcon(unk, objs->package, px, dc, pixels)) {
+        PadIcon(pixels, px);
+        // Held while SaveJumpIcon adopts or stamps the file, so that
+        // PruneSiteFiles' re-check sees it as new.
+        std::lock_guard lock(g_siteIconMutex);
+        icon = SaveJumpIcon(pixels, layout.substr(0, layout.rfind(L'\\')) + L"\\sites");
+    }
+    ReleaseDC(nullptr, dc);
+    std::wstring id = JumpEntryTileId(task.id, entry);
+    Log(L"[jumppin] %s: pinning a %s as %s, icon %s", objs->appId.c_str(),
+        pin->file ? L"file" : L"task", id.c_str(), icon.empty() ? L"none" : L"read");
+    if (task.dispatcher && !g_unloading) {
+        std::shared_ptr<JumpPin const> saved = pin;
+        task.dispatcher.RunAsync(
+            wui::Core::CoreDispatcherPriority::Normal,
+            [saved, id, name = entry.name, icon, group = task.group] {
+                if (!g_unloading && g_injected) AddJumpTile(saved, id, name, icon, group);
+            });
+    }
+}
+
+
+// JUMP TARGET TESTER
+// Tests whether a saved task's target `target` is the app's own exe `exe`,
+// or, unless `exe` is in Windows' folder `windir`, a file beside or below it.
+//
+// Example: with exe "C:\Apps\Co\Co.exe", "C:\Apps\Co\app-2\Co.exe" passes
+// and "C:\Apps\Co\..\Other.exe" fails; with exe "C:\Windows\notepad.exe",
+// only that exe passes, not "C:\Windows\System32\cmd.exe".
+bool JumpTargetInApp(std::wstring const& target, std::wstring const& exe,
+                     std::wstring const& windir) {
+    std::wstring t = Lower(target), x = Lower(exe), w = Lower(windir);
+    if (t.empty() || x.empty() || t.find(L"..") != std::wstring::npos ||
+        t.find(L'/') != std::wstring::npos) {
+        return false;
+    }
+    if (t == x) return true;
+    size_t slash = x.rfind(L'\\');
+    if (slash == std::wstring::npos) return false;
+    std::wstring dir = x.substr(0, slash + 1);
+    // Beside an exe of Windows' own, a sibling could be any Windows program.
+    if (!w.empty() && dir.starts_with(w + L"\\")) return false;
+    return t.starts_with(dir);
+}
+
+
+// JUMP TASK CHECKER
+// Checks a Jump List tile's saved task against the app it names, and returns
+// what may run of it: a packaged app's task by its activation context alone,
+// or a desktop app's whose target is the app's (JumpTargetInApp); null for
+// anything else, as layout.json is a file anyone can hand the user.
+std::optional<JumpPin> CheckJumpTask(JumpPin const& pin) {
+    std::wstring package;
+    std::wstring appId = JumpAppId(pin.app, package);
+    winrt::com_ptr<IShellItem2> app;
+    ULONG modern = 0;
+    if (!pin.linkAppId.empty() && !_wcsicmp(pin.linkAppId.c_str(), appId.c_str()) &&
+        SUCCEEDED(SHCreateItemInKnownFolder(FOLDERID_AppsFolder, 0, appId.c_str(),
+                                            IID_PPV_ARGS(app.put()))) &&
+        SUCCEEDED(app->GetUInt32(kPkeyHostEnvironment, &modern)) && modern) {
+        // InvokeJumpLink activates the app; a link with no target runs nothing else.
+        JumpPin run;
+        run.linkAppId = appId;
+        run.context = pin.context;
+        return run;
+    }
+    std::wstring exe = ItemString(ParseAppItem(pin.app).get(), kPkeyLinkTarget);
+    wchar_t windir[MAX_PATH] = {};
+    GetWindowsDirectoryW(windir, ARRAYSIZE(windir));
+    if (!JumpTargetInApp(pin.target, exe, windir)) return std::nullopt;
+    JumpPin run = pin;
+    run.appId = appId;
+    return run;
+}
+
+
+// JUMP TILE RUNNER
+// Opens a Jump List tile's saved entry as its Jump List would, a file in the
+// app it came from (OpenJumpFile) and a task through its link made again
+// (MakeJumpLink), or with kJumpLocate shows the file in File Explorer, then
+// closes Start; logs the app, never the path. A task runs only as far as
+// CheckJumpTask allows, and a file of a type Windows calls dangerous never
+// opens, since a layout file (#64's import) could name anything.
+void RunJumpTile(JumpTask const& task) {
+    JumpPin const& pin = *task.saved;
+    bool ok = false;
+    std::wstring package;
+    if (task.action != kJumpLocate && pin.file &&
+        AssocIsDangerous(PathFindExtensionW(pin.path.c_str()))) {
+        Log(L"[jumppin] %s refused: its file runs as a program", task.id.c_str());
+        return;
+    }
+    if (task.action == kJumpLocate) {
+        PIDLIST_ABSOLUTE pidl = nullptr;
+        if (SUCCEEDED(SHParseDisplayName(pin.path.c_str(), nullptr, &pidl, 0, nullptr)) &&
+            pidl) {
+            ok = SUCCEEDED(SHOpenFolderAndSelectItems(pidl, 0, nullptr, 0));
+            CoTaskMemFree(pidl);
+        }
+    } else if (pin.file) {
+        winrt::com_ptr<IShellItem> item;
+        if (SUCCEEDED(SHCreateItemFromParsingName(pin.path.c_str(), nullptr,
+                                                  IID_PPV_ARGS(item.put())))) {
+            // The app's id read now, not the saved one a layout file could set.
+            ok = OpenJumpFile(pin.app, JumpAppId(pin.app, package), item.get());
+        }
+    } else {
+        auto run = CheckJumpTask(pin);
+        if (!run) {
+            Log(L"[jumppin] %s refused: its task is not its app's", task.id.c_str());
+            return;
+        }
+        auto link = MakeJumpLink(*run);
+        ok = link && InvokeJumpLink(link.get());
+        // A link made again may lack what the shell's own had, so a task on
+        // a file system target also runs as its target and arguments.
+        bool path = run->target.size() > 2 &&
+                    (run->target[1] == L':' || run->target.starts_with(L"\\\\"));
+        if (!ok && path) {
+            SHELLEXECUTEINFOW info{sizeof(info)};
+            info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_FLAG_LOG_USAGE;
+            info.lpFile = run->target.c_str();
+            info.lpParameters = run->args.empty() ? nullptr : run->args.c_str();
+            info.lpDirectory = run->dir.empty() ? nullptr : run->dir.c_str();
+            info.nShow = SW_SHOWNORMAL;
+            ok = ShellExecuteExW(&info);
+        }
+    }
+    Log(L"[jumppin] %s: %s %s of %s", task.id.c_str(),
+        task.action == kJumpLocate ? L"locating" : L"opening",
+        pin.file ? L"a file" : L"a task", pin.appId.c_str());
+    if (!ok) {
+        Log(L"[jumppin] %s failed", task.id.c_str());
+        return;
+    }
+    if (task.dispatcher && !g_unloading) {
+        task.dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
+            if (!g_unloading && g_injected) CloseStart();
+        });
+    }
+}
+
+
 // THE JUMP THREAD
-// Runs the jump thread until the mod unloads: reads Jump Lists into
-// g_jumpCache as asked, with Recent files thumbnails for the tiles in
-// g_thumbIds, and launches entries with the objects only it holds.
+// Runs the jump thread until the mod unloads: reads Jump Lists and their
+// icons into g_jumpCache as asked, with Recent files thumbnails for the tiles
+// in g_thumbIds, launches and pins entries with the objects only it holds,
+// and opens Jump List tiles.
 void RunJumpThread() {
     HRESULT init = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     {
@@ -5251,7 +7112,9 @@ void RunJumpThread() {
         std::map<std::wstring, std::deque<JumpObjects>> objects;
         std::map<std::wstring, std::map<std::wstring, std::shared_ptr<JumpThumb const>>>
             thumbCache;
+        std::map<std::wstring, std::wstring> iconCache;
         int gen = 0;
+        PruneJumpIcons();
         for (;;) {
             JumpTask task;
             {
@@ -5264,7 +7127,14 @@ void RunJumpThread() {
             // An exception escaping a std::thread would end Start.
             try {
                 if (task.launch) {
-                    LaunchJumpEntry(task, objects);
+                    if (g_unloading) continue;
+                    if (task.saved) {
+                        RunJumpTile(task);
+                    } else if (task.action == kJumpPin) {
+                        PinJumpEntry(task, objects);
+                    } else {
+                        LaunchJumpEntry(task, objects);
+                    }
                     continue;
                 }
                 bool thumbs;
@@ -5273,7 +7143,7 @@ void RunJumpThread() {
                     thumbs = g_thumbIds.contains(task.id);
                 }
                 JumpObjects objs;
-                JumpData data = ReadJumpList(task.id, objs);
+                JumpData data = ReadJumpList(task.id, objs, iconCache);
                 data.gen = objs.gen = ++gen;
                 if (thumbs && g_trackDocs) {
                     data.thumbs = ReadThumbs(objs.appId, thumbCache[task.id]);
@@ -10082,13 +11952,50 @@ wui::Color MetroFill() {
 }
 
 
+// COLOR LAYERER
+// Layers `top` over `bottom`, both straight-alpha, and returns the one color
+// that draws the same as the two stacked.
+wui::Color LayerColors(wui::Color top, wui::Color bottom) {
+    double ta = top.A / 255.0;
+    double ba = bottom.A / 255.0 * (1 - ta);
+    double a = ta + ba;
+    if (a <= 0) {
+        return wui::ColorHelper::FromArgb(0, 0, 0, 0);
+    }
+    // Each channel weighted by how much of it shows, then unpremultiplied.
+    auto mix = [&](uint8_t t, uint8_t b) {
+        return (uint8_t)std::lround((t * ta + b * ba) / a);
+    };
+    return wui::ColorHelper::FromArgb((uint8_t)std::lround(a * 255),
+                                      mix(top.R, bottom.R), mix(top.G, bottom.G),
+                                      mix(top.B, bottom.B));
+}
+
+
+// BACKPLATE COLOR READER
+// Reads Tile backplate's color: the Acrylic tint's dark or light gray
+// (ApplyTheme), at one fixed opacity.
+wui::Color BackplateColor(bool dark) {
+    return dark ? wui::ColorHelper::FromArgb(0xB3, 0x1F, 0x1F, 0x1F)
+                : wui::ColorHelper::FromArgb(0xB3, 0xE6, 0xE6, 0xE6);
+}
+
+
 // TILE FILL MAKER
 // Makes a tile's fill for the tile style and theme: the accent in Metro, the
-// theme's surface color in Fluent; hover lights it from above (AddReveal).
+// theme's surface color in Fluent, over Tile backplate when it is on; hover
+// lights it from above (AddReveal).
 xm::Brush TileFill() {
-    if (g_layout.tileStyle.value == kFluent) {
+    if (g_layout.tileStyle == kFluent) {
         // Translucent, so the backdrop shows through as it does around tiles.
-        return g_dark ? Brush(0x1F, 0xFF, 0xFF, 0xFF) : Brush(0xB3, 0xFF, 0xFF, 0xFF);
+        auto fill = g_dark ? wui::ColorHelper::FromArgb(0x1F, 0xFF, 0xFF, 0xFF)
+                           : wui::ColorHelper::FromArgb(0xB3, 0xFF, 0xFF, 0xFF);
+        // Folded into the fill, which draws as the two layers would, so every
+        // card and AddTileBlur's Border carry it without a layer of its own.
+        if (g_layout.tileBackplate) {
+            fill = LayerColors(fill, BackplateColor(g_dark));
+        }
+        return xm::SolidColorBrush(fill);
     }
     return xm::SolidColorBrush(MetroFill());
 }
@@ -10485,6 +12392,12 @@ void Commit() {
 }
 
 
+// Jump List tiles whose file is gone, defined with CheckJumpTiles.
+extern std::set<std::wstring> g_jumpGone;
+// The opacity a Jump List tile whose file is gone is dimmed to (BuildTile).
+constexpr double kJumpGoneOpacity = 0.4;
+
+
 // DRAG FINISHER
 // Finishes a drag, dropped, cancelled or timed out: clears its state and the
 // drop preview, stops the edge scroll, undims the dragged tile, closes the
@@ -10492,6 +12405,7 @@ void Commit() {
 // ForgetApp it held back for once the current event finishes.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
+    bool gone = g_drag.kind == DragState::TileItem && g_jumpGone.contains(g_drag.appId);
     g_drag = {};
     g_dragActive = false;
     g_dragTouch = false;
@@ -10504,7 +12418,7 @@ void FinishDrag(wchar_t const* how) {
         g_edgeScrollTimer.Stop();
     }
     if (auto el = g_dragSource) {
-        el.Opacity(1);
+        el.Opacity(gone ? kJumpGoneOpacity : 1);
     }
     g_dragSource = nullptr;
     // A pending redraw replaces the tiles anyway; sliding them back first
@@ -11013,7 +12927,7 @@ bool MakeRevealLights(RevealRegion& rg, RevealItem& it) {
             rg.level = compositor.CreatePropertySet();
             rg.level.InsertScalar(L"Level", 0);
         }
-        bool fluent = g_layout.tileStyle.value == kFluent;
+        bool fluent = g_layout.tileStyle == kFluent;
         float reach = RevealReach(rg);
         // White on dark, black on light, as Windows 10 lit: a Metro tile is
         // dark in both themes (BuildTile), the backdrop and a Fluent tile
@@ -11127,8 +13041,8 @@ void PressReveal(RevealRegion& rg, bool pressed) {
 
 // REVEAL REGION DIMMER
 // Dims a region's lights until the pointer next moves over it, fading them
-// unless `animate` is false.
-void DimRevealIn(RevealRegion& rg, bool animate) {
+// over `ms` unless `animate` is false.
+void DimRevealIn(RevealRegion& rg, bool animate, int ms = 300) {
     rg.pointer.reset();
     if (!rg.level) {
         return;
@@ -11145,7 +13059,7 @@ void DimRevealIn(RevealRegion& rg, bool animate) {
     }
     rg.pressed = false;
     rg.lit = false;
-    FadeScalar(rg.level, L"Level", 0, animate ? 300 : 0);
+    FadeScalar(rg.level, L"Level", 0, animate ? ms : 0);
 }
 
 
@@ -11399,7 +13313,7 @@ constexpr double kRailInsetY = 2;
 // Insets a rail button to a rounded 40px square inside the 48px rail in the
 // Fluent tile style, or makes it the rail's 48px square in Metro.
 void InsetRailButton(xc::Button const& b) {
-    if (g_layout.tileStyle.value == kFluent) {
+    if (g_layout.tileStyle == kFluent) {
         b.Width(kRailWidth - 2 * kRailInsetX);
         b.Height(kRailWidth - 2 * kRailInsetX);
         b.Margin(ThicknessHelper::FromLengths(kRailInsetX, kRailInsetY,
@@ -11606,52 +13520,285 @@ void TrackRailMenu(xc::Primitives::FlyoutBase const& menu, wchar_t const* name,
 }
 
 
-// START FLYOUT FINDER
-// Finds the flyout on a button inside Start's own view of runtime class `cls`,
-// such as StartDocked.PowerOptionsView, in Start's hidden tree beside g_root;
-// returns null when this Windows has no such view or button.
-xc::Primitives::FlyoutBase FindStartFlyout(wchar_t const* cls) {
-    if (!g_frameRoot) {
-        return nullptr;
+// START TREE SEARCHER
+// Searches Start's own tree breadth first from `from`, skipping the mod's
+// (g_root), for the first element `match` accepts, calling it on every
+// element until then; returns null when none does within 20000 elements.
+template <typename Match>
+DependencyObject SearchStartTree(DependencyObject const& from, Match&& match) {
+    std::vector<DependencyObject> queue{from};
+    for (size_t i = 0; i < queue.size() && i < 20000; i++) {
+        if (match(queue[i])) return queue[i];
+        if (g_root && queue[i] == g_root) continue;
+        int n = xm::VisualTreeHelper::GetChildrenCount(queue[i]);
+        for (int c = 0; c < n; c++) {
+            queue.push_back(xm::VisualTreeHelper::GetChild(queue[i], c));
+        }
     }
-    // Breadth first, skipping the mod's own tree.
-    auto search = [](DependencyObject const& from, auto&& match) -> DependencyObject {
-        std::vector<DependencyObject> queue{from};
-        for (size_t i = 0; i < queue.size() && i < 20000; i++) {
-            if (match(queue[i])) return queue[i];
-            if (g_root && queue[i] == g_root) continue;
-            int n = xm::VisualTreeHelper::GetChildrenCount(queue[i]);
-            for (int c = 0; c < n; c++) {
-                queue.push_back(xm::VisualTreeHelper::GetChild(queue[i], c));
+    return nullptr;
+}
+
+
+// START TREE SURVEYOR
+// Surveys Start's own tree under g_frameRoot, logging under `tag` how many
+// elements it holds and each runtime class or x:Name containing any of
+// `words`, case ignored, with its count; for finding Windows' own parts on a
+// build where the names the mod expects are gone.
+void SurveyStartTree(wchar_t const* tag,
+                     std::initializer_list<wchar_t const*> words) {
+    if (!g_frameRoot) {
+        Log(L"[%s] survey: no FrameRoot", tag);
+        return;
+    }
+    std::map<std::wstring, int> found;
+    int walked = 0;
+    SearchStartTree(g_frameRoot, [&](DependencyObject const& d) {
+        walked++;
+        std::wstring cls(winrt::get_class_name(d));
+        auto fe = d.try_as<FrameworkElement>();
+        std::wstring name = fe ? std::wstring(fe.Name()) : std::wstring();
+        for (auto word : words) {
+            if (Lower(cls).find(word) != std::wstring::npos ||
+                Lower(name).find(word) != std::wstring::npos) {
+                found[name.empty() ? cls : cls + L"#" + name]++;
+                break;
             }
         }
+        return false;
+    });
+    std::wstring list;
+    for (auto const& [what, count] : found) {
+        list += (list.empty() ? L"" : L", ") + what +
+                (count > 1 ? L" x" + std::to_wstring(count) : L"");
+    }
+    Log(L"[%s] survey of Start's tree: %d elements, matching: %s", tag, walked,
+        list.empty() ? L"none" : list.c_str());
+}
+
+
+// START FLYOUT FINDER
+// Finds the flyout on a button inside Start's own view of runtime class `cls`,
+// such as StartDocked.PowerOptionsView, in Start's hidden tree beside g_root,
+// a class of that name in any namespace counting; returns null when this
+// Windows has no such view or button, logging which and why.
+xc::Primitives::FlyoutBase FindStartFlyout(wchar_t const* cls) {
+    if (!g_frameRoot) {
+        Log(L"[rail] %s not searched: no FrameRoot", cls);
         return nullptr;
-    };
-    auto view = search(g_frameRoot, [cls](DependencyObject const& d) {
-        return winrt::get_class_name(d) == cls;
+    }
+    // A newer Start may keep the view under another namespace.
+    std::wstring_view full(cls);
+    std::wstring tail(full.substr(full.rfind(L'.') + 1));
+    auto view = SearchStartTree(g_frameRoot, [&](DependencyObject const& d) {
+        std::wstring name(winrt::get_class_name(d));
+        return name == full || name.ends_with(L"." + tail);
     });
     if (!view) {
         Log(L"[rail] no %s in Start's tree", cls);
+        // Once a session, as it walks up to 20000 elements on the UI thread.
+        static bool surveyed = false;
+        if (!std::exchange(surveyed, true)) {
+            SurveyStartTree(L"rail", {L"power", L"shutdown"});
+        }
         return nullptr;
     }
     xc::Primitives::FlyoutBase flyout{nullptr};
-    search(view, [&flyout](DependencyObject const& d) {
-        if (auto b = d.try_as<xc::Button>(); b && b.Flyout()) {
+    // Every button met on the way, described for the log should none have one.
+    std::wstring buttons;
+    SearchStartTree(view, [&](DependencyObject const& d) {
+        if (auto b = d.try_as<xc::Button>()) {
             flyout = b.Flyout();
-        } else if (auto fe = d.try_as<FrameworkElement>()) {
+            buttons += (buttons.empty() ? L"" : L"; ") +
+                       std::wstring(winrt::get_class_name(b)) + L"#" +
+                       std::wstring(b.Name()) +
+                       (b.Command() ? L" with a command" : L"") +
+                       (b.ContextFlyout() ? L" with a context flyout" : L"") +
+                       L", " + std::to_wstring((int)b.ActualWidth()) + L" wide";
+        }
+        if (auto fe = d.try_as<FrameworkElement>(); fe && !flyout) {
             flyout = xc::Primitives::FlyoutBase::GetAttachedFlyout(fe);
         }
         return flyout != nullptr;
     });
-    Log(L"[rail] %s flyout %s", cls,
-        flyout ? winrt::get_class_name(flyout).c_str() : L"not found");
+    if (flyout) {
+        Log(L"[rail] %s flyout found: %s", std::wstring(
+            winrt::get_class_name(view)).c_str(),
+            winrt::get_class_name(flyout).c_str());
+    } else {
+        // A width of 0 means its tree was never laid out, as AnimationRoot is
+        // collapsed, so a menu made on click has nothing to show at.
+        Log(L"[rail] %s flyout not found; its buttons: %s",
+            std::wstring(winrt::get_class_name(view)).c_str(),
+            buttons.empty() ? L"none" : buttons.c_str());
+    }
     return flyout;
+}
+
+
+// What Windows' power menu offers now (ReadPowerState).
+struct PowerState {
+    bool sleep = true;       // the machine sleeps and Sleep is chosen to show
+    bool hibernate = false;  // it hibernates and Hibernate is chosen to show
+    bool update = false;     // an update waits to install on shut down
+};
+
+// The power menu's choices, in Windows 11's order (PowerChoices).
+enum PowerChoice {
+    kPowerSleep,
+    kPowerHibernate,
+    kPowerUpdateShutDown,
+    kPowerShutDown,
+    kPowerUpdateRestart,
+    kPowerRestart,
+};
+
+
+// POWER CHOICE LISTER
+// Lists the PowerChoices Windows 11's power menu shows in `state`, in its
+// order: Sleep, Hibernate, then Shut down and Restart, each after its Update
+// and variant while an update waits.
+std::vector<int> PowerChoices(PowerState const& state) {
+    std::vector<int> choices;
+    if (state.sleep) choices.push_back(kPowerSleep);
+    if (state.hibernate) choices.push_back(kPowerHibernate);
+    if (state.update) choices.push_back(kPowerUpdateShutDown);
+    choices.push_back(kPowerShutDown);
+    if (state.update) choices.push_back(kPowerUpdateRestart);
+    choices.push_back(kPowerRestart);
+    return choices;
+}
+
+
+// POWER STATE READER
+// Reads what Windows' power menu would offer now: Sleep and Hibernate as the
+// machine supports them and Control Panel's "Show in Power menu" boxes
+// choose, and the Update and choices while Windows Update waits on one.
+PowerState ReadPowerState() {
+    // Reads DWORD `name` of HKLM `key`, `fallback` when it is not there.
+    auto dword = [](wchar_t const* key, wchar_t const* name, DWORD fallback) {
+        DWORD value = 0, size = sizeof value;
+        return RegGetValueW(HKEY_LOCAL_MACHINE, key, name, RRF_RT_REG_DWORD,
+                            nullptr, &value, &size) == ERROR_SUCCESS
+                   ? value
+                   : fallback;
+    };
+    constexpr wchar_t kFlyout[] =
+        L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\FlyoutMenuSettings";
+    SYSTEM_POWER_CAPABILITIES caps{};
+    bool known = GetPwrCapabilities(&caps);
+    PowerState state;
+    // Modern Standby machines report no S3 but still sleep; MinGW names
+    // the SDK's AoAc flag spare2[2].
+    state.sleep = dword(kFlyout, L"ShowSleepOption", 1) &&
+                  (!known || caps.SystemS3 || caps.spare2[2]);
+    state.hibernate = dword(kFlyout, L"ShowHibernateOption", 0) && known &&
+                      caps.SystemS4 && caps.HiberFilePresent;
+    // Read by Windows' own shutdown choices, nonzero while an update waits.
+    DWORD flyout = dword(L"SOFTWARE\\Microsoft\\WindowsUpdate\\Orchestrator",
+                         L"ShutdownFlyoutOptions", 0);
+    HKEY reboot = nullptr;
+    bool required =
+        RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                      L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\WindowsUpdate"
+                      L"\\Auto Update\\RebootRequired",
+                      0, KEY_READ, &reboot) == ERROR_SUCCESS;
+    if (reboot) RegCloseKey(reboot);
+    state.update = flyout != 0 || required;
+    Log(L"[rail] power state: sleep %d, hibernate %d (S4 %d, file %d), "
+        L"update %d (ShutdownFlyoutOptions %u, RebootRequired %d)",
+        state.sleep, state.hibernate, known && caps.SystemS4,
+        known && caps.HiberFilePresent, state.update, flyout, required);
+    return state;
+}
+
+
+// SHUTDOWN STARTER
+// Starts a shut down, or a restart with `restart`, installing the waiting
+// updates first, as Update and shut down does, then closes Start; false when
+// Windows refuses.
+bool StartUpdateShutdown(bool restart) {
+    // Start's token holds the shutdown privilege, disabled until asked for.
+    HANDLE token = nullptr;
+    if (OpenProcessToken(GetCurrentProcess(),
+                         TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &token)) {
+        TOKEN_PRIVILEGES tp{1};
+        if (LookupPrivilegeValueW(nullptr, SE_SHUTDOWN_NAME,
+                                  &tp.Privileges[0].Luid)) {
+            tp.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+            AdjustTokenPrivileges(token, FALSE, &tp, 0, nullptr, nullptr);
+        }
+        CloseHandle(token);
+    }
+#ifndef SHUTDOWN_INSTALL_UPDATES
+#define SHUTDOWN_INSTALL_UPDATES 0x40
+#endif
+    DWORD flags = SHUTDOWN_INSTALL_UPDATES |
+                  (restart ? SHUTDOWN_RESTART : SHUTDOWN_POWEROFF);
+    DWORD error = InitiateShutdownW(
+        nullptr, nullptr, 0, flags,
+        SHTDN_REASON_MAJOR_OPERATINGSYSTEM | SHTDN_REASON_MINOR_UPGRADE |
+            SHTDN_REASON_FLAG_PLANNED);
+    Log(L"[rail] update and %s: %u", restart ? L"restart" : L"shut down",
+        error);
+    if (error != ERROR_SUCCESS) {
+        return false;
+    }
+    CloseStart();
+    return true;
+}
+
+
+// POWER MENU FILLER
+// Fills `menu`, the mod's own power menu, with the choices Windows' would
+// show now (ReadPowerState, PowerChoices), each doing what Windows' does.
+void FillPowerMenu(xc::MenuFlyout const& menu) {
+    menu.Items().Clear();
+    for (int choice : PowerChoices(ReadPowerState())) {
+        switch (choice) {
+            case kPowerSleep:
+                menu.Items().Append(MenuItem(L"Sleep", [] {
+                    SetSuspendState(FALSE, FALSE, FALSE);
+                }));
+                break;
+            case kPowerHibernate:
+                menu.Items().Append(MenuItem(L"Hibernate", [] {
+                    SetSuspendState(TRUE, FALSE, FALSE);
+                }));
+                break;
+            case kPowerUpdateShutDown:
+                menu.Items().Append(MenuItem(L"Update and shut down", [] {
+                    // Plain shut down rather than nothing, should it refuse.
+                    if (!StartUpdateShutdown(false)) {
+                        RunCommand(L"shutdown.exe", L"/s /t 0");
+                    }
+                }));
+                break;
+            case kPowerShutDown:
+                menu.Items().Append(MenuItem(L"Shut down", [] {
+                    RunCommand(L"shutdown.exe", L"/s /hybrid /t 0");
+                }));
+                break;
+            case kPowerUpdateRestart:
+                menu.Items().Append(MenuItem(L"Update and restart", [] {
+                    if (!StartUpdateShutdown(true)) {
+                        RunCommand(L"shutdown.exe", L"/r /t 0");
+                    }
+                }));
+                break;
+            case kPowerRestart:
+                menu.Items().Append(MenuItem(L"Restart", [] {
+                    RunCommand(L"shutdown.exe", L"/r /t 0");
+                }));
+                break;
+        }
+    }
 }
 
 
 // POWER MENU SHOWER
 // Shows Windows 11's own power menu at the rail's power button, with its
-// Update and shut down choices, or else `fallback`, the mod's own.
+// Update and shut down choices, or else `fallback`, the mod's own, filled
+// with the same choices (FillPowerMenu); the log says why it fell back.
 void ShowPowerMenu(xc::Button const& button, xc::MenuFlyout const& fallback) {
     if (auto flyout = FindStartFlyout(L"StartDocked.PowerOptionsView")) {
         try {
@@ -11662,6 +13809,8 @@ void ShowPowerMenu(xc::Button const& button, xc::MenuFlyout const& fallback) {
             Log(L"[rail] Windows' power menu failed: %08X", e.code().value);
         }
     }
+    Log(L"[rail] showing the mod's own power menu");
+    FillPowerMenu(fallback);
     fallback.ShowAt(button);
 }
 
@@ -11683,7 +13832,7 @@ void InsetRail() {
     };
     if (auto frame = g_rail.try_as<xc::Grid>()) {
         walk(frame, walk);
-        if (g_layout.tileStyle.value == kFluent) {
+        if (g_layout.tileStyle == kFluent) {
             frame.Padding(ThicknessHelper::FromLengths(0, kRailInsetY, 0,
                                                        kRailInsetY));
         } else {
@@ -11734,13 +13883,8 @@ UIElement BuildRail() {
     user.Items().Append(
         MenuItem(L"Sign out", [] { RunCommand(L"shutdown.exe", L"/l"); }));
 
+    // Filled on each opening, as an update may come to wait (FillPowerMenu).
     xc::MenuFlyout power;
-    power.Items().Append(
-        MenuItem(L"Sleep", [] { SetSuspendState(FALSE, FALSE, FALSE); }));
-    power.Items().Append(MenuItem(
-        L"Shut down", [] { RunCommand(L"shutdown.exe", L"/s /hybrid /t 0"); }));
-    power.Items().Append(
-        MenuItem(L"Restart", [] { RunCommand(L"shutdown.exe", L"/r /t 0"); }));
     TrackRailMenu(user, L"account", false);
     TrackRailMenu(power, L"power", false);
 
@@ -11958,14 +14102,17 @@ void PrefetchJumpLists() {
 
 // JUMP LIST GETTER
 // Gets an app's Jump List from g_jumpCache, asking for a new read when it is
-// older than kJumpFreshMs and waiting up to kJumpWait for it, else settling
-// for the older one; the shell is only ever called on the jump thread.
+// older than kJumpFreshMs or Windows' recent items setting has changed since,
+// and waiting up to kJumpWait for it, else settling for the older one; the
+// shell is only ever called on the jump thread.
 JumpData GetJumpList(std::wstring const& id) {
     ULONGLONG asked = GetTickCount64();
+    bool track = TrackDocsOn();
     {
         std::lock_guard lock(g_jumpMutex);
         auto it = g_jumpCache.find(id);
-        if (it != g_jumpCache.end() && asked - it->second.readAt < kJumpFreshMs) {
+        if (it != g_jumpCache.end() && asked - it->second.readAt < kJumpFreshMs &&
+            it->second.track == track) {
             return it->second;
         }
     }
@@ -11981,19 +14128,168 @@ JumpData GetJumpList(std::wstring const& id) {
 
 
 // JUMP ENTRY OPENER
-// Opens a Jump List entry from a menu click on the jump thread, which holds
-// its object, passing on Start's right to the foreground first.
-void OpenJumpEntry(std::wstring const& id, int gen, size_t category, size_t entry) {
+// Opens a Jump List entry, of JumpEntry::key `key`, from a menu click on the
+// jump thread, which holds its object, passing on Start's right to the
+// foreground first.
+void OpenJumpEntry(std::wstring const& id, int gen, size_t category, size_t entry,
+                   std::wstring const& key) {
     if (g_unloading) {
         return;
     }
     AllowSetForegroundWindow(ASFW_ANY);
     JumpTask task{id, true, gen, category, entry, g_dispatcher};
+    task.key = key;
     {
         std::lock_guard lock(g_jumpMutex);
         g_jumpQueue.push_front(std::move(task));
     }
     g_jumpCv.notify_all();
+}
+
+
+// Jump List tiles whose file a check found gone (CheckJumpTiles), dimmed and
+// opening nothing; UI thread only.
+std::set<std::wstring> g_jumpGone;
+
+
+// PINNED ID LISTER
+// Lists the ids of every tile in the layout, hidden missing tiles included.
+std::set<std::wstring> PinnedIds() {
+    std::set<std::wstring> ids;
+    for (auto const& g : g_layout.groups) {
+        for (auto const* tiles : {&g.tiles, &g.missing}) {
+            for (auto const& t : *tiles) ids.insert(t.id);
+        }
+    }
+    return ids;
+}
+
+
+// JUMP PIN REQUESTER
+// Asks the jump thread to pin entry `entry` of category `category` of app
+// `id`'s Jump List read `gen`, whose JumpEntry::key is `key`, to the end of
+// group `group` (MenuGroupTiles).
+void RequestJumpPin(std::wstring const& id, int gen, size_t category, size_t entry,
+                    std::wstring const& key, uint64_t group) {
+    if (g_unloading) {
+        return;
+    }
+    JumpTask task{id, true, gen, category, entry, g_dispatcher, kJumpPin, group};
+    task.key = key;
+    {
+        std::lock_guard lock(g_jumpMutex);
+        g_jumpQueue.push_front(std::move(task));
+    }
+    g_jumpCv.notify_all();
+}
+
+
+// JUMP TILE CHECKER
+// Checks off the UI thread whether each Jump List tile's file is still there,
+// redrawing the tiles when g_jumpGone changes; tasks are never gone.
+void CheckJumpTiles() {
+    auto files = std::make_shared<std::vector<std::pair<std::wstring, std::wstring>>>();
+    for (auto const& g : g_layout.groups) {
+        for (auto const& t : g.tiles) {
+            if (t.id.starts_with(kJumpPrefix) && t.jump.file) {
+                files->emplace_back(t.id, t.jump.path);
+            }
+        }
+    }
+    if (files->empty() && g_jumpGone.empty()) {
+        return;
+    }
+    auto gone = std::make_shared<std::set<std::wstring>>();
+    RunInBackground(
+        // A share that cannot be reached would block the UI thread.
+        [files, gone] {
+            for (auto const& [id, path] : *files) {
+                if (g_unloading) return;
+                // The shell, not GetFileAttributesW, so a parsing name outside
+                // the file system, such as a library's, is checked too.
+                winrt::com_ptr<IShellItem> item;
+                if (FAILED(SHCreateItemFromParsingName(path.c_str(), nullptr,
+                                                       IID_PPV_ARGS(item.put())))) {
+                    gone->insert(id);
+                }
+            }
+        },
+        [gone] {
+            if (*gone == g_jumpGone) return;
+            Log(L"[jumppin] %zu Jump List tiles not found", gone->size());
+            g_jumpGone = std::move(*gone);
+            if (g_dragActive) {
+                g_renderPending = true;
+            } else {
+                RenderTiles();
+            }
+        });
+}
+
+
+// JUMP TILE ADDER
+// Adds the Jump List tile the jump thread described (PinJumpEntry) as a
+// Medium tile at the end of group `group` (MenuGroupTiles), unless a tile of
+// its id is already there.
+void AddJumpTile(std::shared_ptr<JumpPin const> const& pin, std::wstring const& id,
+                 std::wstring const& name, std::wstring const& icon, uint64_t group) {
+    if (PinnedIds().contains(id)) {
+        Log(L"[jumppin] %s is pinned already", id.c_str());
+        return;
+    }
+    Tile tile = NewTile(id, 1);
+    tile.jump = *pin;
+    tile.siteName = name;
+    tile.siteIcon = icon;
+    AppendTile(MenuGroupTiles(group), tile);
+    Commit();
+    CheckJumpTiles();
+}
+
+
+// JUMP TILE OPENER
+// Opens a Jump List tile's entry, or with kJumpLocate shows its file, on the
+// jump thread (RunJumpTile); nothing for a tile whose file is gone.
+void OpenJumpTile(Tile const& tile, int action = kJumpRun) {
+    if (g_unloading || g_jumpGone.contains(tile.id)) {
+        return;
+    }
+    AllowSetForegroundWindow(ASFW_ANY);
+    JumpTask task;
+    task.id = tile.id;
+    task.launch = true;
+    task.dispatcher = g_dispatcher;
+    task.action = action;
+    task.saved = std::make_shared<JumpPin const>(tile.jump);
+    {
+        std::lock_guard lock(g_jumpMutex);
+        g_jumpQueue.push_front(std::move(task));
+    }
+    g_jumpCv.notify_all();
+}
+
+
+// JUMP PICKER SHOWER
+// Shows Pin a recent file, or with `tasks` Pin a task, a dialog listing app
+// `id`'s Jump List entries of that kind not pinned yet (JumpPickChoices),
+// which pins the one picked to the end of group `group` (RequestJumpPin).
+void ShowJumpPicker(std::wstring const& id, uint64_t group, bool tasks) {
+    JumpData data = GetJumpList(id);
+    auto spec = std::make_shared<DialogSpec>();
+    spec->title = tasks ? L"Pin a task" : L"Pin a recent file";
+    spec->placeholder = tasks ? L"Search tasks" : L"Search recent files";
+    spec->action = L"Pin";
+    spec->choices = JumpPickChoices(data, id, PinnedIds(), tasks);
+    spec->submit = [id, data, group](std::wstring const& pick) {
+        size_t c = 0, e = 0;
+        if (!ParseJumpPick(pick, c, e) || c >= data.categories.size() ||
+            e >= data.categories[c].entries.size()) {
+            return std::wstring(L"No item matches.");
+        }
+        RequestJumpPin(id, data.gen, c, e, data.categories[c].entries[e].key, group);
+        return std::wstring();
+    };
+    ShowDialog(spec);
 }
 
 
@@ -12006,37 +14302,108 @@ size_t JumpRows() {
 }
 
 
+// JUMP ICON MAKER
+// Makes a menu icon in color from a Jump List entry's icon PNG (SaveJumpIcon).
+xc::BitmapIcon JumpIcon(std::wstring const& uri) {
+    xc::BitmapIcon icon;
+    icon.ShowAsMonochrome(false);
+    icon.UriSource(wf::Uri(uri));
+    icon.Width(16);
+    icon.Height(16);
+    return icon;
+}
+
+
+// JUMP ENTRY MENU MAKER
+// Makes the menu a right-click on a Jump List entry inside an open tile or
+// app menu shows: Pin to Start, or Unpin from Start once `tile` is pinned.
+//
+// TODO: unverified in Start, which may not show a flyout over an open one;
+// the [jumppin] line on its opening says whether it does (#115).
+xc::MenuFlyout JumpEntryMenu(std::wstring const& id, int gen, size_t category,
+                             size_t entry, std::wstring const& key, uint64_t group,
+                             std::wstring const& tile, bool pinned) {
+    xc::MenuFlyout menu;
+    if (pinned) {
+        menu.Items().Append(MenuItem(L"Unpin from Start", [tile] {
+            UnpinEverywhere(tile);
+            Commit();
+        }, L"\uE77A"));
+    } else {
+        menu.Items().Append(MenuItem(L"Pin to Start", [id, gen, category, entry, key, group] {
+            RequestJumpPin(id, gen, category, entry, key, group);
+        }, L"\uE718"));
+    }
+    menu.Opening([](auto&&, auto&&) {
+        Log(L"[jumppin] entry menu opened");
+    });
+    return menu;
+}
+
+
 // JUMP ITEM ADDER
-// Adds an app's Jump List to `menu`, cut to JumpRows: each category's name as
-// a header that takes no clicks, its entries, then a separator; nothing when
-// it has none.
-void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id) {
+// Adds an app's Jump List to `menu`, cut to JumpRows, and returns the read it
+// showed: each category's name as a header that takes no clicks, unless it
+// has no readable name, its entries with their own icons, each with a menu
+// of its own to pin it to Start (JumpEntryMenu), then a separator; nothing
+// when it has none. Pins go to group `group`.
+JumpData AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id,
+                      uint64_t group = 0) {
     if (IsAppless(id) || g_unloading) {
-        return;
+        return {};
     }
     JumpData data = GetJumpList(id);
     auto counts = CountJumpRows(data, JumpRows());
     bool any = false;
+    auto pinned = PinnedIds();
     for (size_t c = 0; c < data.categories.size(); c++) {
         auto const& cat = data.categories[c];
         if (!counts[c]) {
             continue;
         }
         any = true;
-        xc::MenuFlyoutItem header;
-        header.Text(cat.name);
-        header.IsEnabled(false);
-        menu.Items().Append(header);
+        if (!cat.name.empty()) {
+            xc::MenuFlyoutItem header;
+            header.Text(cat.name);
+            header.IsEnabled(false);
+            menu.Items().Append(header);
+        }
         // Entries keep their indexes in the read, which OpenJumpEntry opens.
         for (size_t e = 0; e < counts[c]; e++) {
             int gen = data.gen;
-            menu.Items().Append(MenuItem(cat.entries[e].name.c_str(), [id, gen, c, e] {
-                OpenJumpEntry(id, gen, c, e);
-            }, cat.entries[e].file ? L"\uE8A5" : nullptr));
+            JumpEntry const& entry = cat.entries[e];
+            auto item = MenuItem(entry.name.c_str(), [id, gen, c, e, key = entry.key] {
+                OpenJumpEntry(id, gen, c, e, key);
+            }, entry.icon.empty() && entry.file ? L"\uE8A5" : nullptr);
+            if (!entry.icon.empty()) {
+                item.Icon(JumpIcon(entry.icon));
+            }
+            std::wstring tile = JumpEntryTileId(id, entry);
+            item.ContextFlyout(JumpEntryMenu(id, gen, c, e, entry.key, group, tile,
+                                             pinned.contains(tile)));
+            menu.Items().Append(item);
         }
     }
     if (any) {
         menu.Items().Append(xc::MenuFlyoutSeparator());
+    }
+    return data;
+}
+
+
+// JUMP PICK ITEM ADDER
+// Adds Pin a recent file... and Pin a task... to `more`, each opening its
+// picker (ShowJumpPicker) and only while `data`, app `id`'s read, has an
+// entry of that kind not pinned yet; pins go to group `group`.
+void AddJumpPickItems(xc::MenuFlyoutSubItem const& more, std::wstring const& id,
+                      uint64_t group, JumpData const& data) {
+    auto pinned = PinnedIds();
+    for (bool tasks : {false, true}) {
+        if (JumpPickChoices(data, id, pinned, tasks).empty()) continue;
+        more.Items().Append(MenuItem(tasks ? L"Pin a task..." : L"Pin a recent file...",
+                                     [id, group, tasks] {
+            ShowJumpPicker(id, group, tasks);
+        }, L"\uE718"));
     }
 }
 
@@ -12134,38 +14501,123 @@ constexpr wchar_t kSectionFrequent = 2;
 xc::VariableSizedWrapGrid g_jumpLetters{nullptr};
 // The All apps list's opacity behind the jump grid, which has no backdrop.
 constexpr double kJumpListOpacity = 0.05;
+// The jump grid's zoom, after Windows 10's semantic zoom: its length, the
+// list's scale behind the grid, and the grid's scale while away.
+constexpr int kJumpZoomMs = 200;
+constexpr float kJumpListScale = 0.9f;
+constexpr float kJumpGridScale = 1.1f;
+// Whether the jump grid is open or opening, and the timer that collapses it
+// once its closing zoom ends.
+bool g_jumpOpen = false;
+DispatcherTimer g_jumpCollapseTimer{nullptr};
 void FillJumpGrid();
+void ParkFocus();
+
+
+// JUMP GRID ZOOMER
+// Zooms the list and the jump grid toward the grid shown or away, from where
+// they are now, or with `animate` false sets them there at once; the grid
+// rests away (kJumpGridScale, transparent) while collapsed.
+//
+// XAML's own Scale and Opacity, as the list's OpacityTransition makes Windows
+// refuse its composition visual.
+void ZoomJumpGrid(bool show, bool animate) {
+    try {
+        // From the list, as the grid shares its row, and a collapsed grid
+        // has no size yet.
+        wf::Numerics::float3 centre{(float)g_appScroll.ActualWidth() / 2,
+                                    (float)g_appScroll.ActualHeight() / 2, 0};
+        g_appScroll.CenterPoint(centre);
+        g_jumpOverlay.CenterPoint(centre);
+        Vector3Transition scale{nullptr};
+        ScalarTransition fade{nullptr};
+        if (animate) {
+            scale = Vector3Transition();
+            scale.Duration(std::chrono::milliseconds(kJumpZoomMs));
+            fade = ScalarTransition();
+            fade.Duration(std::chrono::milliseconds(kJumpZoomMs));
+        }
+        g_appScroll.ScaleTransition(scale);
+        g_jumpOverlay.ScaleTransition(scale);
+        g_jumpOverlay.OpacityTransition(fade);
+        float list = show ? kJumpListScale : 1;
+        float grid = show ? 1 : kJumpGridScale;
+        g_appScroll.Scale({list, list, 1});
+        g_jumpOverlay.Scale({grid, grid, 1});
+        g_jumpOverlay.Opacity(show ? 1 : 0);
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[apps] jump grid zoom failed: %08X", e.code().value);
+    }
+}
 
 
 // JUMP OVERLAY TOGGLER
 // Shows or hides the letter grid that jumps to a section of the list, fading
 // the list it covers to kJumpListOpacity and dimming that list's Reveal, or
-// its own as it hides.
-void ShowJumpOverlay(bool show) {
+// its own as it hides; zooms between them (ZoomJumpGrid) unless `animate` is
+// false or Animation effects is off.
+void ShowJumpOverlay(bool show, bool animate = true) {
+    bool was = g_jumpOpen;
+    g_jumpOpen = show;
     if (show && g_jumpLetters) {
         FillJumpGrid();
     }
-    DimRevealIn(show ? g_listReveal : g_jumpReveal, false);
+    // Escape reaches WatchJumpEscape only with focus in Start's tree, and a
+    // letter header takes none.
+    if (show && !xi::FocusManager::GetFocusedElement()) {
+        ParkFocus();
+    }
+    bool zoom = animate && was != show && g_appScroll && g_jumpOverlay &&
+                AnimationsOn();
+    DimRevealIn(show ? g_listReveal : g_jumpReveal, zoom, kJumpZoomMs);
     if (g_appScroll) {
         g_appScroll.Opacity(show ? kJumpListOpacity : 1);
     }
-    if (g_jumpOverlay) {
+    if (g_jumpCollapseTimer) {
+        g_jumpCollapseTimer.Stop();
+    }
+    if (!g_jumpOverlay || !g_appScroll) {
+        if (g_jumpOverlay) {
+            g_jumpOverlay.Opacity(1);
+            g_jumpOverlay.Visibility(show ? Visibility::Visible
+                                          : Visibility::Collapsed);
+        }
+        return;
+    }
+    // A closing grid stays up for its zoom, but clicks go to the list.
+    g_jumpOverlay.IsHitTestVisible(show);
+    ZoomJumpGrid(show, zoom);
+    if (show || !zoom) {
         g_jumpOverlay.Visibility(show ? Visibility::Visible
                                       : Visibility::Collapsed);
+        return;
     }
+    if (!g_jumpCollapseTimer) {
+        g_jumpCollapseTimer = DispatcherTimer();
+        g_jumpCollapseTimer.Interval(std::chrono::milliseconds(kJumpZoomMs + 32));
+        g_jumpCollapseTimer.Tick([](auto&&, auto&&) {
+            g_jumpCollapseTimer.Stop();
+            if (!g_unloading && !g_jumpOpen && g_jumpOverlay) {
+                g_jumpOverlay.Visibility(Visibility::Collapsed);
+                ZoomJumpGrid(false, false);
+            }
+        });
+    }
+    g_jumpCollapseTimer.Start();
 }
 
 
 // LETTER JUMPER
-// Scrolls the app list so the letter's header is at the top.
+// Scrolls the app list at once so the letter's header is at the top, then
+// closes the jump grid, so the list zooms back in on that section.
 void JumpToLetter(wchar_t letter) {
-    ShowJumpOverlay(false);
     auto it = g_letterHeaders.find(letter);
-    if (it == g_letterHeaders.end() || !g_appScroll) {
-        return;
+    if (it != g_letterHeaders.end() && g_appScroll) {
+        auto pt = it->second.TransformToVisual(g_appList).TransformPoint({0, 0});
+        g_appScroll.ChangeView(nullptr, wf::IReference<double>(pt.Y), nullptr,
+                               true);
     }
-    auto pt = it->second.TransformToVisual(g_appList).TransformPoint({0, 0});
-    g_appScroll.ChangeView(nullptr, wf::IReference<double>(pt.Y), nullptr);
+    ShowJumpOverlay(false);
 }
 
 
@@ -12216,6 +14668,7 @@ xc::Grid BuildJumpOverlay() {
     // Clear, as the list fades instead, but still taking the dismissing tap.
     overlay.Background(Brush(0, 0, 0, 0));
     overlay.Visibility(Visibility::Collapsed);
+    g_jumpOpen = false;
 
     g_jumpLetters = xc::VariableSizedWrapGrid();
     g_jumpLetters.Orientation(xc::Orientation::Horizontal);
@@ -12232,12 +14685,30 @@ xc::Grid BuildJumpOverlay() {
 }
 
 
+// JUMP ESCAPE WATCHER
+// Watches `root` for Escape while the jump grid is open and closes the grid,
+// even when a focused text box saw the key first.
+void WatchJumpEscape(UIElement const& root) {
+    root.AddHandler(
+        UIElement::KeyDownEvent(),
+        winrt::box_value(xi::KeyEventHandler(
+            [](auto&&, xi::KeyRoutedEventArgs const& e) {
+                if (e.Key() == winrt::Windows::System::VirtualKey::Escape &&
+                    g_jumpOpen) {
+                    ShowJumpOverlay(false);
+                    e.Handled(true);
+                }
+            })),
+        true);
+}
+
+
 // APP ROW BUILDER
 // Builds one app row: icon and name, tap to launch, drag to pin, and the
 // app menu on right-click.
 UIElement BuildAppRow(AppEntry const& app) {
     xc::Grid row;
-    row.Height(40);
+    row.Height(FitTextRow(g_settings.appNameFont, 16, 40));
     row.Padding(ThicknessHelper::FromLengths(8, 0, 8, 0));
     auto c0 = xc::ColumnDefinition();
     c0.Width(GridLengthHelper::FromPixels(40));
@@ -12245,7 +14716,7 @@ UIElement BuildAppRow(AppEntry const& app) {
     row.ColumnDefinitions().Append(xc::ColumnDefinition());
 
     // Metro only: a Fluent list keeps bare glass icons.
-    bool plated = GlassIcons() && g_layout.tileStyle.value == kMetro;
+    bool plated = GlassIcons() && g_layout.tileStyle == kMetro;
     auto img = AppImage(app.id, plated ? 24 : 28, false, true);
     FrameworkElement icon = img;
     if (plated) {
@@ -12265,6 +14736,8 @@ UIElement BuildAppRow(AppEntry const& app) {
     row.Children().Append(icon);
     xc::TextBlock name;
     name.Text(app.name);
+    name.FontSize(g_settings.appNameFont);
+    name.FontWeight(MakeFontWeight(g_settings.appNameWeight));
     name.VerticalAlignment(VerticalAlignment::Center);
     name.TextTrimming(TextTrimming::CharacterEllipsis);
     xc::Grid::SetColumn(name, 1);
@@ -12277,8 +14750,9 @@ UIElement BuildAppRow(AppEntry const& app) {
     // Fills the app menu; the shell is asked only on opening, not per row.
     auto fillMenu = [id](xc::MenuFlyout const& menu, bool withApp) {
         menu.Items().Clear();
+        JumpData jump;
         if (withApp) {
-            AddJumpItems(menu, id);
+            jump = AddJumpItems(menu, id);
         }
         bool pinned = false;
         for (auto const& group : g_layout.groups) {
@@ -12298,7 +14772,9 @@ UIElement BuildAppRow(AppEntry const& app) {
             }, L"\uE718"));
         }
         if (withApp) {
-            AddAppItems(menu, xc::MenuFlyoutSubItem(), id);
+            xc::MenuFlyoutSubItem more;
+            AddJumpPickItems(more, id, 0, jump);
+            AddAppItems(menu, more, id);
         }
     };
     AttachMenu(row, fillMenu, true);
@@ -12319,14 +14795,16 @@ UIElement BuildAppRow(AppEntry const& app) {
 
 // LIST HEADER BUILDER
 // Builds an All apps header that opens the jump grid when tapped: a section
-// letter at `fontSize` 16, or the Recently added or Most used title at 12.
+// letter at `fontSize` 16, or the Recently added or Most used title at 12,
+// each scaled by the All apps list font size setting (ScaleAppListText).
 FrameworkElement BuildListHeader(std::wstring const& text, double fontSize) {
+    double size = ScaleAppListText(fontSize);
     xc::Grid header;
-    header.Height(40);
+    header.Height(FitTextRow(size, 16, 40));
     header.Padding(ThicknessHelper::FromLengths(12, 0, 0, 0));
     xc::TextBlock t;
     t.Text(text);
-    t.FontSize(fontSize);
+    t.FontSize(size);
     t.VerticalAlignment(VerticalAlignment::Center);
     header.Children().Append(t);
     header.Background(Brush(0, 0, 0, 0));
@@ -12339,6 +14817,10 @@ FrameworkElement BuildListHeader(std::wstring const& text, double fontSize) {
 // list was last rendered with (RefitAppList).
 constexpr double kAppColumnGap = 32;
 int g_appColumnsRendered = 1;
+// The All apps list font size and weight settings the list was last
+// rendered with.
+int g_appFontRendered = kAppNameFont;
+int g_appWeightRendered = kAppNameWeight;
 
 
 // APP LIST COLUMN COUNTER
@@ -12394,6 +14876,8 @@ void RenderAppList() {
     float top = 0;
     int across = AppListColumns();
     g_appColumnsRendered = across;
+    g_appFontRendered = g_settings.appNameFont;
+    g_appWeightRendered = g_settings.appNameWeight;
     // Rows waiting to be laid out `across`, as a grid placed before the next
     // header and at the end, so each letter starts a new row.
     std::vector<FrameworkElement> pending;
@@ -12488,10 +14972,13 @@ void RenderAppList() {
 
 // APP LIST REFITTER
 // Renders the app list again when its column count changed, as full screen
-// mode, its setting or the screen's width changes; never mid-drag, which
-// rebuilding the list would end.
+// mode, its setting or the screen's width changes, or its font size or weight
+// setting did; never mid-drag, which rebuilding the list would end.
 void RefitAppList() {
-    if (g_appList && !g_dragActive && AppListColumns() != g_appColumnsRendered) {
+    if (g_appList && !g_dragActive &&
+        (AppListColumns() != g_appColumnsRendered ||
+         g_settings.appNameFont != g_appFontRendered ||
+         g_settings.appNameWeight != g_appWeightRendered)) {
         RenderAppList();
     }
 }
@@ -12509,7 +14996,8 @@ UIElement BuildAppColumn() {
 
     xc::TextBox search;
     search.PlaceholderText(L"Type here to search");
-    search.Margin(ThicknessHelper::FromUniformLength(8));
+    // No side margin, so its edges meet the list rows' below.
+    search.Margin(ThicknessHelper::FromLengths(0, 8, 0, 8));
     search.TextChanged([](wf::IInspectable const& s, auto&&) {
         g_filter = std::wstring(s.as<xc::TextBox>().Text());
         RenderAppList();
@@ -12541,6 +15029,8 @@ UIElement BuildAppColumn() {
 
     RenderAppList();
     g_jumpOverlay = BuildJumpOverlay();
+    // Collapsed, so posed away, for its first zoom in.
+    ZoomJumpGrid(false, false);
     xc::Grid::SetRow(g_jumpOverlay, 1);
     col.Children().Append(g_jumpOverlay);
     g_appColumn = col;
@@ -12624,10 +15114,100 @@ void SetListWidth(double width) {
 }
 
 
+// Full screen's page slide (SlidePages): set while it runs, its progress at
+// the start and its goal, 0 the tiles and 1 All apps, when it started, how
+// long it takes, and the timer that ends it.
+bool g_pagesSliding = false;
+double g_pageFrom = 0;
+double g_pageTo = 0;
+std::chrono::steady_clock::time_point g_pageStart;
+int g_pageMs = 0;
+DispatcherTimer g_pageEndTimer{nullptr};
+
+// The page slide's ease-out, as x1, y1, x2, y2, and its full length.
+constexpr float kPageEase[4] = {0.1f, 0.9f, 0.2f, 1};
+constexpr int kPageSlideMs = 250;
+
+
+// EASE CURVE SAMPLER
+// Samples a cubic bezier ease from (0,0) to (1,1) with control points
+// (x1,y1) and (x2,y2) at time fraction `x`, returning its progress as a
+// composition CubicBezierEasingFunction plays it.
+double SampleEase(double x1, double y1, double x2, double y2, double x) {
+    if (x <= 0) {
+        return 0;
+    }
+    if (x >= 1) {
+        return 1;
+    }
+    // One coordinate of the curve at parameter t.
+    auto at = [](double a, double b, double t) {
+        double u = 1 - t;
+        return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t;
+    };
+    // x rises with t while x1 and x2 are within 0 to 1, so bisection finds t.
+    double lo = 0, hi = 1;
+    for (int i = 0; i < 40; i++) {
+        double mid = (lo + hi) / 2;
+        (at(x1, x2, mid) < x ? lo : hi) = mid;
+    }
+    return at(y1, y2, (lo + hi) / 2);
+}
+
+
+// PAGE PROGRESS ESTIMATOR
+// Estimates where a page slide from progress `from` to `to`, `lengthMs`
+// long, has the pages after `elapsedMs`, so a reversal starts there.
+double EstimatePageProgress(double from, double to, double elapsedMs,
+                            int lengthMs) {
+    double x = lengthMs > 0 ? elapsedMs / lengthMs : 1;
+    return from + (to - from) * SampleEase(kPageEase[0], kPageEase[1],
+                                           kPageEase[2], kPageEase[3], x);
+}
+
+
+// PAGE SLIDE RESTER
+// Rests full screen's pages where layout puts them, stopping a page slide
+// and giving both their input back; FitStart then hides the page not shown.
+void RestPages() {
+    if (g_pageEndTimer) {
+        g_pageEndTimer.Stop();
+    }
+    if (!g_pagesSliding) {
+        return;
+    }
+    g_pagesSliding = false;
+    std::vector<UIElement> pages;
+    if (g_tileColumns) pages.push_back(g_tileColumns);
+    if (g_appColumn) pages.push_back(g_appColumn);
+    for (auto const& el : pages) {
+        try {
+            auto v = Hosting::ElementCompositionPreview::GetElementVisual(el);
+            v.StopAnimation(L"Translation");
+            v.Properties().InsertVector3(L"Translation", {0, 0, 0});
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[full] resting a page failed: %08X", e.code().value);
+        }
+    }
+    if (g_tileScroll) g_tileScroll.IsHitTestVisible(true);
+    if (g_appColumn) g_appColumn.IsHitTestVisible(true);
+}
+
+
+// PAGE SLIDE ENDER
+// Ends full screen's page slide at once, on the page g_fullApps names; Start
+// hiding calls it (MarkHidden), so Start never opens mid-slide.
+void EndPageSlide() {
+    RestPages();
+    FitStart();
+}
+
+
 // SLIDE ENDER
 // Ends any running slide and puts the list where ListShown says, collapsing
-// it when hidden, and the tile area away behind full screen's All apps view;
-// opening Start calls it, so Start never opens mid-slide.
+// it when hidden, and the tile area away behind full screen's All apps view,
+// leaving both laid out while full screen's pages slide (SlidePages); opening
+// Start calls it, so Start never opens mid-slide.
 void EndSlide() {
     if (g_slideToken) {
         xm::CompositionTarget::Rendering(g_slideToken);
@@ -12637,15 +15217,24 @@ void EndSlide() {
     if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
         return;
     }
-    bool shown = ListShown();
+    bool full = IsFullScreen();
+    if (g_pagesSliding && !full) {
+        RestPages();
+    }
+    bool shown = ListShown() || g_pagesSliding;
     SetListWidth(shown ? ListColumnWidth() : 0);
     if (g_appColumn) {
         g_appColumn.Visibility(shown ? Visibility::Visible
                                      : Visibility::Collapsed);
     }
     if (g_tileScroll) {
-        g_tileScroll.Visibility(IsFullScreen() && g_fullApps ? Visibility::Collapsed
-                                                             : Visibility::Visible);
+        // In full screen over the list's column too, so the two pages slide
+        // over the same area; that column is 0 wide while the tiles show.
+        xc::Grid::SetColumn(g_tileScroll, full ? 1 : 2);
+        xc::Grid::SetColumnSpan(g_tileScroll, full ? 2 : 1);
+        g_tileScroll.Visibility(full && g_fullApps && !g_pagesSliding
+                                    ? Visibility::Collapsed
+                                    : Visibility::Visible);
     }
 }
 
@@ -12760,10 +15349,85 @@ void ShowAllApps(bool show, bool slide) {
 }
 
 
+// PAGE SLIDER
+// Slides full screen's pages toward the one g_fullApps names, All apps a page
+// below the tiles, from wherever a running slide has them, or switches at
+// once while Animation effects is off.
+void SlidePages() {
+    double to = g_fullApps ? 1 : 0;
+    if (!AnimationsOn() || !g_root || !g_tileScroll || !g_tileColumns ||
+        !g_appColumn) {
+        EndPageSlide();
+        return;
+    }
+    auto now = std::chrono::steady_clock::now();
+    double from = 1 - to;
+    if (g_pagesSliding) {
+        double ms = std::chrono::duration<double, std::milli>(now - g_pageStart).count();
+        from = EstimatePageProgress(g_pageFrom, g_pageTo, ms, g_pageMs);
+    }
+    // A reversal covers less ground than a full slide, so it takes less time.
+    g_pageMs = std::max(kMinSlideMs,
+                        (int)std::lround(kPageSlideMs * std::abs(to - from)));
+    g_pageFrom = from;
+    g_pageTo = to;
+    g_pageStart = now;
+    g_pagesSliding = true;
+    // Lays both pages out over the tile area (EndSlide).
+    FitStart();
+    // Hit-testing ignores composition, so the page leaving would take clicks.
+    g_tileScroll.IsHitTestVisible(to == 0);
+    g_appColumn.IsHitTestVisible(to == 1);
+    try {
+        // Each page is clipped to the tile area, the tiles by their
+        // ScrollViewer and the list by its Canvas (BuildAppColumn).
+        float h = (float)(g_root.ActualHeight() > 0 ? g_root.ActualHeight() : g_height);
+        using Hosting::ElementCompositionPreview;
+        auto compositor =
+            ElementCompositionPreview::GetElementVisual(g_root).Compositor();
+        auto ease = compositor.CreateCubicBezierEasingFunction(
+            {kPageEase[0], kPageEase[1]}, {kPageEase[2], kPageEase[3]});
+        // Moves a page from `a` to `b` below its place; Translation rather
+        // than Offset, which XAML's layout writes.
+        auto slide = [&](UIElement const& el, float a, float b) {
+            ElementCompositionPreview::SetIsTranslationEnabled(el, true);
+            auto anim = compositor.CreateVector3KeyFrameAnimation();
+            anim.InsertKeyFrame(0, {0, a, 0});
+            anim.InsertKeyFrame(1, {0, b, 0}, ease);
+            anim.Duration(std::chrono::milliseconds(g_pageMs));
+            ElementCompositionPreview::GetElementVisual(el).StartAnimation(
+                L"Translation", anim);
+        };
+        // The list sits one page below the tiles, so no gap opens between.
+        slide(g_tileColumns, (float)-from * h, (float)-to * h);
+        slide(g_appColumn, (float)(1 - from) * h, (float)(1 - to) * h);
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[full] page slide failed, switching at once: %08X", e.code().value);
+        EndPageSlide();
+        return;
+    }
+    if (!g_pageEndTimer) {
+        g_pageEndTimer = DispatcherTimer();
+        g_pageEndTimer.Tick([](auto&&, auto&&) {
+            g_pageEndTimer.Stop();
+            if (!g_unloading && g_pagesSliding) {
+                EndPageSlide();
+            }
+        });
+    }
+    g_pageEndTimer.Stop();
+    // A frame or two past the animation, so the page leaving is out of sight
+    // before it collapses.
+    g_pageEndTimer.Interval(std::chrono::milliseconds(g_pageMs + 32));
+    g_pageEndTimer.Start();
+}
+
+
 // FULL SCREEN VIEW SHOWER
 // Shows full screen's All apps view, the list in place of the tiles, when
 // `apps`, else its tiles, as Windows 10's Pinned tiles and All apps buttons
-// did; not saved, as Start opens on the tiles.
+// did, sliding between them (SlidePages); not saved, as Start opens on the
+// tiles.
 void ShowFullView(bool apps) {
     if (!IsFullScreen() || g_fullApps == apps) {
         return;
@@ -12771,8 +15435,8 @@ void ShowFullView(bool apps) {
     g_fullApps = apps;
     Log(L"[full] %s view", apps ? L"All apps" : L"tiles");
     // So the list never shows again under a jump grid left open.
-    ShowJumpOverlay(false);
-    FitStart();
+    ShowJumpOverlay(false, false);
+    SlidePages();
 }
 
 
@@ -12788,9 +15452,13 @@ void ShowFullView(bool apps) {
 struct TileChrome : std::enable_shared_from_this<TileChrome> {
     std::wstring id, name;
     std::wstring image;  // Tile::image, the custom icon
+    // An app whose icon brands the tile in place of its own: a Jump List
+    // tile's (AddBranding).
+    std::wstring brand;
     int size = 1;
     bool live = false;
     bool showName = true;  // Tile::showName, which AddBranding obeys
+    TileShade shade;  // Tile::shade, which ShadePicture obeys
     bool badgeOn = true;  // the Badge source is on
     winrt::weak_ref<xc::Grid> root;
     winrt::weak_ref<FrameworkElement> shown;  // the face on screen (MatchBadge)
@@ -12835,8 +15503,21 @@ NowPlayingMap g_nowPlaying;
 int g_toastsRendered = 0;
 // The steamNewsDays setting the tiles last rendered with, likewise.
 int g_newsDaysRendered = 0;
-// The liveTileAnimation setting the tiles last rendered with, likewise.
-int g_animationRendered = kAnimSlide;
+
+
+// TILE FONT READER
+// Reads the tile name, live face and group name font size and weight
+// settings, the ones the tiles render with.
+std::array<int, 8> TileFonts() {
+    return {g_settings.tileNameFont,      g_settings.liveHeadingFont,
+            g_settings.liveTextFont,      g_settings.groupNameFont,
+            g_settings.tileNameWeight,    g_settings.liveHeadingWeight,
+            g_settings.liveTextWeight,    g_settings.groupNameWeight};
+}
+
+
+// The TileFonts the tiles last rendered with, likewise.
+std::array<int, 8> g_tileFontsRendered{};
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 // Tile elements that only an image-load handler reaches, held strongly (see
@@ -13250,27 +15931,34 @@ xc::Image UriImage(std::wstring const& src, xm::Stretch stretch,
 
 
 // TEXT STYLER
-// Styles a TextBlock from an adaptive hint-style such as "subtitleSubtle".
+// Styles a TextBlock from an adaptive hint-style such as "subtitleSubtle":
+// headings by the Live face heading font settings (ScaleLiveHeading,
+// LiveTextWeight), captions and body by the Live face text font settings.
 void StyleText(xc::TextBlock const& t, std::wstring style) {
     bool subtle = style.ends_with(L"Subtle");
     if (subtle) style.resize(style.size() - 6);
     if (style.ends_with(L"Numeral")) style.resize(style.size() - 7);
-    struct S { wchar_t const* name; double size; bool semibold; };
+    struct S { wchar_t const* name; double size; int weight; bool heading; };
     static constexpr S kStyles[] = {
-        {L"caption", 12, false}, {L"body", 15, false},     {L"base", 15, true},
-        {L"subtitle", 20, false}, {L"title", 24, false},   {L"subheader", 34, false},
-        {L"header", 46, false},
+        {L"caption", 12, 400, false},  {L"body", 15, 400, false},
+        {L"base", 15, kHeadlineText, true}, {L"subtitle", 20, 400, true},
+        {L"title", 24, 400, true},     {L"subheader", 34, 400, true},
+        {L"header", 46, 400, true},
         // Not adaptive: the heading of this mod's own faces on Large tiles.
-        {L"largeHeading", 18, false},
+        {L"largeHeading", 18, kLargeHeadingText, true},
     };
-    double size = 12;
+    S const* found = &kStyles[0];
     for (auto const& s : kStyles) {
-        if (style == s.name) {
-            size = s.size;
-            if (s.semibold) t.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
-        }
+        if (style == s.name) found = &s;
     }
-    t.FontSize(size);
+    if (found->heading) {
+        t.FontSize(ScaleLiveHeading(found->size));
+        t.FontWeight(MakeFontWeight(
+            LiveTextWeight(found->weight, g_settings.liveHeadingWeight)));
+    } else {
+        t.FontSize(ScaleLiveText(found->size));
+        t.FontWeight(MakeFontWeight(g_settings.liveTextWeight));
+    }
     t.Opacity(subtle ? 0.6 : 1.0);
 }
 
@@ -13344,13 +16032,25 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
 }
 
 
-// A branding row on Medium and larger live tiles is this tall, sits this far
-// above the tile's bottom, and ends in a small app logo this size.
-constexpr double kBrandRow = 24;
+// A branding row on Medium and larger live tiles sits this far above the
+// tile's bottom, and ends in a small app logo this size.
 constexpr double kBrandBottom = 4;
 constexpr double kBrandLogo = 16;
-// Bottom margin that keeps face content above that strip.
-constexpr double kBrandRoom = kBrandBottom + kBrandRow + 2;
+
+
+// BRANDING ROW MEASURER
+// Measures a branding row's height: 24px, taller only for a tile name font
+// size whose line needs more.
+double BrandRow() {
+    return FitTextRow(g_settings.tileNameFont, 8, 24);
+}
+
+
+// BRANDING ROOM MEASURER
+// Measures the bottom margin that keeps face content above the branding row.
+double BrandRoom() {
+    return kBrandBottom + BrandRow() + 2;
+}
 
 
 // BADGE ROOM RESERVER
@@ -13363,7 +16063,7 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
     for (auto const& row : chrome.rows) {
         row.Margin(ThicknessHelper::FromLengths(8, 0, right, kBrandBottom));
     }
-    double bottom = badgeWidth > 0 ? kBrandRoom : 6;
+    double bottom = badgeWidth > 0 ? BrandRoom() : 6;
     for (auto const& stack : chrome.unbranded) {
         stack.Margin(ThicknessHelper::FromLengths(8, 6, 8, bottom));
     }
@@ -13376,12 +16076,14 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 // cropped to fill (to a circle when `circle`), or with `custom` decoded at
 // that size and fitted whole unless `cover`, then decoded for its shorter
 // side to fill; else, or when `src` may not be loaded (IsLoadableImageUri,
-// a file on a network path only with `network`), returns `appLogo` alone.
+// a file on a network path only with `network`), returns `appLogo` alone;
+// `opened`, when given, receives the overlay's BitmapImage, else stays null.
 FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
                              std::wstring const& src, bool circle,
                              double size = kBrandLogo, bool custom = false,
                              double height = 0, bool network = false,
-                             bool cover = false) {
+                             bool cover = false,
+                             xm::Imaging::BitmapImage* opened = nullptr) {
     if (!IsLoadableImageUri(src, network)) {
         return appLogo;
     }
@@ -13438,6 +16140,7 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
         xc::Grid box;
         box.Children().Append(appLogo);
         box.Children().Append(image);
+        if (opened) *opened = bitmap;
         return box;
     } catch (...) {
         return appLogo;
@@ -13445,14 +16148,25 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
 }
 
 
+// What a TileIcon shows: `shown`, a picture on the tile now, or `opened`, a
+// custom icon still loading, or neither, a glyph alone.
+struct IconPicture {
+    bool shown = false;
+    xm::Imaging::BitmapImage opened{nullptr};
+};
+
+
 // TILE ICON MAKER
 // Makes a tile's icon, the app's icon or, at `glyphSize`, a gallery tile's
-// folder glyph or an RSS or website tile's globe, overlaid by the tile's
-// custom icon or website's own icon once that loads: fitted whole in `size`
+// folder glyph, a Jump List tile's page or an RSS or website tile's globe,
+// overlaid by the tile's custom icon or the website's or entry's own icon
+// once that loads: fitted whole in `size`
 // square, or with `coverW` by `coverH` given (Fit tile) cropped to cover that
 // box instead; in glass while the glassIcons setting is on (GlassCustomIcon).
+// `picture`, when given, learns what it shows for ShadePicture (IconPicture).
 FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize,
-                          double coverW = 0, double coverH = 0) {
+                          double coverW = 0, double coverH = 0,
+                          IconPicture* picture = nullptr) {
     bool cover = coverW > 0 && coverH > 0;
     double w = cover ? coverW : size;
     double h = cover ? coverH : size;
@@ -13463,9 +16177,10 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
         box.Height(h);
         // A glyph larger than the box overflows it, for the clipped face
         // host (AttachLiveFaces) to crop.
-        auto g = Glyph(
-            chrome.id.starts_with(kGalleryPrefix) ? L"\uE8B7" : L"\uE774",
-            glyphSize);
+        auto g = Glyph(chrome.id.starts_with(kGalleryPrefix) ? L"\uE8B7"
+                       : chrome.id.starts_with(kJumpPrefix)  ? L"\uE8A5"
+                                                             : L"\uE774",
+                       glyphSize);
         g.HorizontalAlignment(HorizontalAlignment::Center);
         g.VerticalAlignment(VerticalAlignment::Center);
         box.Children().Append(g);
@@ -13479,17 +16194,32 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
         }
         icon = img;
     }
+    IconPicture shows;
+    shows.shown = !IsAppless(chrome.id);
+    FrameworkElement result{nullptr};
     // The user chose a custom icon, so it may be on a network path.
     if (GlassIcons()) {
-        return GlassCustomIcon(icon, chrome.image, w, h, cover, false, true);
+        result = GlassCustomIcon(icon, chrome.image, w, h, cover, false, true);
+        if (result != icon) {
+            shows.shown = true;
+        } else if (IsLoadableImageUri(chrome.image, true)) {
+            // Still decoding, so the tile redraws with it (GlassUriBitmap).
+            shows.shown = false;
+        }
+    } else {
+        result = OverlayLogo(icon, chrome.image, false, w, true, h, true, cover,
+                             &shows.opened);
+        if (shows.opened) shows.shown = false;
     }
-    return OverlayLogo(icon, chrome.image, false, w, true, h, true, cover);
+    if (picture) *picture = shows;
+    return result;
 }
 
 
 // BRANDING ADDER
-// Adds a branding row, the name then the small TileIcon at the bottom right
-// (left of any badge), to `face` on Medium and larger tiles, registered with
+// Adds a branding row, the name then the small TileIcon, or the icon of the
+// app chrome.brand names, at the bottom right (left of any badge), to `face`
+// on Medium and larger tiles, registered with
 // `chrome`; `logoSrc` overlays that icon (OverlayLogo), or replaces it in
 // glass (GlassCustomIcon). The name is left out while Show name is off.
 void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
@@ -13501,14 +16231,16 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
     xc::Grid row;
     row.VerticalAlignment(VerticalAlignment::Bottom);
     // A fixed height keeps the name at the same place with or without a logo.
-    row.Height(kBrandRow);
+    row.Height(BrandRow());
     xc::ColumnDefinition nameCol, logoCol;
     nameCol.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
     logoCol.Width(GridLengthHelper::Auto());
     row.ColumnDefinitions().Append(nameCol);
     row.ColumnDefinitions().Append(logoCol);
     if (logo) {
-        auto appLogo = TileIcon(chrome, kBrandLogo, 12);
+        FrameworkElement appLogo = chrome.brand.empty()
+                                       ? TileIcon(chrome, kBrandLogo, 12)
+                                       : AppImage(chrome.brand, kBrandLogo);
         auto icon = GlassIcons()
                         ? GlassCustomIcon(appLogo, logoSrc, kBrandLogo,
                                           kBrandLogo, true, logoCircle)
@@ -13521,7 +16253,8 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
     if (name) {
         xc::TextBlock label;
         label.Text(chrome.name);
-        label.FontSize(12);
+        label.FontSize(g_settings.tileNameFont);
+        label.FontWeight(MakeFontWeight(g_settings.tileNameWeight));
         label.TextTrimming(TextTrimming::CharacterEllipsis);
         label.VerticalAlignment(VerticalAlignment::Center);
         row.Children().Append(label);
@@ -13544,11 +16277,190 @@ void MatchBadge(TileChrome& chrome) {
 }
 
 
+// How dark most sources' Auto shade is, 45%, and how dark the gallery face's
+// Auto gradient ends, which a Custom Gradient at 50 matches.
+constexpr uint8_t kShadeAlpha = 45 * 255 / 100;
+constexpr uint8_t kGradientAlpha = 0x80;
+// Blur's standard deviation over the shorter side of the face at strength 50,
+// the closest fit to Steam's library_hero_blur.jpg on a Medium tile.
+//
+// TODO: unverified in Start; tune by eye against a game's
+// library_hero_blur.jpg side by side, and check the sprite is not blank.
+constexpr double kBlurPerSide = 0.05;
+
+
+// How one face's picture is shaded, as layers stacked in this order from the
+// picture up, each 0 for none.
+struct ShadeLook {
+    double blur = 0;       // Blur's sigma, as a multiple of ShadeBlurSigma's
+    uint8_t accent = 0;    // the accent's alpha (ShadeColor)
+    uint8_t darken = 0;    // black's alpha
+    uint8_t gradient = 0;  // black's alpha at the bottom, clear at the top
+    double band = 0;       // the gradient's height from the bottom, 0 for all
+    bool operator==(ShadeLook const&) const = default;
+
+    bool Empty() const { return blur <= 0 && !accent && !darken && !gradient; }
+};
+
+
+// SHADE RESOLVER
+// Resolves the tile's Tile shade into the layers a face draws: `autoLook`,
+// the source's own, while Auto, else the checked effects at their strengths,
+// an empty look always coming back as ShadeLook{}.
+ShadeLook ResolveShade(TileShade const& shade, ShadeLook const& autoLook) {
+    ShadeLook look = autoLook;
+    if (shade.custom) {
+        // An effect's strength while checked, else 0.
+        auto at = [&](int e) {
+            return shade.on >> e & 1 ? std::clamp(shade.strength[e], 0, 100)
+                                     : 0;
+        };
+        look = {};
+        look.blur = at(kShadeBlur) / 50.0;
+        look.accent = (uint8_t)(at(kShadeAccent) * 255 / 100);
+        look.darken = (uint8_t)(at(kShadeDarken) * 255 / 100);
+        // Scaled from kGradientAlpha, so 50 is the gallery face's exactly.
+        look.gradient =
+            (uint8_t)std::min(255, at(kShadeGradient) * kGradientAlpha / 50);
+    }
+    return look.Empty() ? ShadeLook{} : look;
+}
+
+
+// SHADE BLUR SIGMA SIZER
+// Sizes Blur's standard deviation in DIPs for a face `w` by `h`, kBlurPerSide
+// of its shorter side times `scale`, within what Direct2D's blur takes.
+float ShadeBlurSigma(double w, double h, double scale = 1) {
+    return (float)std::clamp(std::min(w, h) * kBlurPerSide * scale, 0.5,
+                             250.0);
+}
+
+
+// SHADE COLOR PICKER
+// Picks Accent color's color at `alpha`: the accent Metro tiles are
+// filled with, in either tile style.
+wui::Color ShadeColor(uint8_t alpha) {
+    wui::Color color = MetroFill();
+    color.A = alpha;
+    return color;
+}
+
+
+// BLUR LAYER MAKER
+// Makes Blur's layer for `picture`, a sprite of the picture as drawn on a face
+// `w` by `h`, through a Gaussian blur (BlurBrush) of ShadeBlurSigma times
+// `scale`, to lay over it.
+xc::Grid BlurLayer(FrameworkElement const& picture, double w, double h,
+                   double scale) {
+    xc::Grid layer;
+    layer.IsHitTestVisible(false);
+    auto compositor =
+        Hosting::ElementCompositionPreview::GetElementVisual(layer).Compositor();
+    // Captured as drawn, so a thumbnail and a full photo blur alike.
+    auto surface = compositor.CreateVisualSurface();
+    surface.SourceVisual(
+        Hosting::ElementCompositionPreview::GetElementVisual(picture));
+    surface.SourceSize({(float)w, (float)h});
+    auto sprite = compositor.CreateSpriteVisual();
+    sprite.Size({(float)w, (float)h});
+    sprite.Brush(BlurBrush(compositor, compositor.CreateSurfaceBrush(surface),
+                           ShadeBlurSigma(w, h, scale)));
+    Hosting::ElementCompositionPreview::SetElementChildVisual(layer, sprite);
+    return layer;
+}
+
+
+// PICTURE SHADER
+// Shades `picture`, just added to `face`, as the tile's Tile shade says, or as
+// `autoLook`, the source's own, while it is Auto (ResolveShade), and turns the
+// face's text white once `opened` opens, or at once when it is null; a
+// `staticFace` keeps its theme while unshaded, as Fit tile's and Auto's peek
+// faces do.
+void ShadePicture(xc::Grid const& face, FrameworkElement const& picture,
+                  xm::Imaging::BitmapImage const& opened, TileChrome& chrome,
+                  ShadeLook const& autoLook, bool staticFace = false) {
+    ShadeLook look = ResolveShade(chrome.shade, autoLook);
+    double w = kSpanCols[chrome.size] * g_grid.cell - g_grid.gap;
+    double h = kSpanRows[chrome.size] * g_grid.cell - g_grid.gap;
+    // One grid holds every layer, so they show together once loaded.
+    xc::Grid layer{nullptr};
+    if (!look.Empty()) {
+        layer = xc::Grid();
+        layer.IsHitTestVisible(false);
+    }
+    if (look.blur > 0) {
+        try {
+            layer.Children().Append(BlurLayer(picture, w, h, look.blur));
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[live] picture blur failed: %08X", e.code().value);
+        }
+    }
+    // Lays a layer filled with `fill` over those under it.
+    auto add = [&](xm::Brush const& fill) {
+        xc::Grid over;
+        over.Background(fill);
+        layer.Children().Append(over);
+        return over;
+    };
+    if (look.accent) {
+        add(xm::SolidColorBrush(ShadeColor(look.accent)));
+    }
+    if (look.darken) {
+        add(Brush(look.darken, 0, 0, 0));
+    }
+    if (look.gradient) {
+        xm::LinearGradientBrush fade;
+        fade.StartPoint({0, 0});
+        fade.EndPoint({0, 1});
+        for (auto [offset, alpha] :
+             {std::pair{0.0, 0}, std::pair{1.0, (int)look.gradient}}) {
+            xm::GradientStop stop;
+            stop.Offset(offset);
+            stop.Color(wui::ColorHelper::FromArgb((uint8_t)alpha, 0, 0, 0));
+            fade.GradientStops().Append(stop);
+        }
+        auto band = add(fade);
+        if (look.band > 0) {
+            band.Height(look.band);
+            band.VerticalAlignment(VerticalAlignment::Bottom);
+        }
+    }
+    bool themed = !staticFace || !look.Empty();
+    if (layer) {
+        face.Children().Append(layer);
+    }
+    if (!opened) {
+        if (themed) {
+            face.RequestedTheme(ElementTheme::Dark);
+        }
+        return;
+    }
+    winrt::weak_ref<xc::Grid> weakLayer;
+    if (layer) {
+        // Hidden until loaded, so a failed download or deleted file leaves a
+        // plain face rather than a shaded blank one.
+        layer.Visibility(Visibility::Collapsed);
+        g_held.push_back(layer);
+        weakLayer = winrt::make_weak(layer);
+    }
+    g_held.push_back(face);
+    WatchImageOpened(opened, [weakLayer,
+                              weakFace = winrt::make_weak(face), themed,
+                              weakChrome = chrome.weak_from_this()] {
+        if (auto l = weakLayer.get()) l.Visibility(Visibility::Visible);
+        if (auto f = weakFace.get(); f && themed) {
+            f.RequestedTheme(ElementTheme::Dark);
+        }
+        if (auto c = weakChrome.lock()) MatchBadge(*c);
+    });
+}
+
+
 // FACE FRAME MAKER
 // Makes an empty face of the tile's size, with an optional background image
-// darkened by `overlay` percent under white text once it loads, and a
-// branding row along the bottom whose app logo `logoSrc` may overlay
-// (AddBranding).
+// under white text once it loads, shaded by ShadePicture, Auto darkening it
+// by `overlay` percent, and a branding row along the bottom whose app logo
+// `logoSrc` may overlay (AddBranding).
 xc::Grid FaceFrame(std::wstring const& background, int overlay,
                    TileChrome& chrome, bool name, bool logo,
                    std::wstring const& logoSrc = {}, bool logoCircle = false) {
@@ -13556,27 +16468,10 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
     if (auto img = UriImage(background, xm::Stretch::UniformToFill,
                             FaceDecodeWidth(chrome.size, true))) {
         face.Children().Append(img);
-        xc::Grid shade;
-        shade.Background(Brush((uint8_t)(std::clamp(overlay, 0, 100) * 255 / 100), 0, 0, 0));
-        // Hidden until loaded, so a failed download or deleted file leaves a
-        // plain face rather than a darkened blank one.
-        shade.Visibility(Visibility::Collapsed);
-        face.Children().Append(shade);
-        g_held.push_back(shade);
-        g_held.push_back(face);
-        if (auto bitmap = img.Source().try_as<xm::Imaging::BitmapImage>()) {
-            WatchImageOpened(bitmap, [weak = winrt::make_weak(shade),
-                                      weakFace = winrt::make_weak(face),
-                                      weakChrome = chrome.weak_from_this()] {
-                if (auto s = weak.get()) s.Visibility(Visibility::Visible);
-                // White text on the darkened image, also on a Fluent tile in
-                // the light theme.
-                if (auto f = weakFace.get()) {
-                    f.RequestedTheme(ElementTheme::Dark);
-                }
-                if (auto c = weakChrome.lock()) MatchBadge(*c);
-            });
-        }
+        auto alpha = (uint8_t)(std::clamp(overlay, 0, 100) * 255 / 100);
+        ShadePicture(face, img,
+                     img.Source().try_as<xm::Imaging::BitmapImage>(), chrome,
+                     {.darken = alpha});
     }
     AddBranding(face, chrome, name, logo, logoSrc, logoCircle);
     return face;
@@ -13588,13 +16483,14 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
 // branding row when the face has one.
 xc::StackPanel ContentStack(bool roomForBranding) {
     xc::StackPanel stack;
-    double bottom = roomForBranding ? kBrandRoom : 6;
+    double bottom = roomForBranding ? BrandRoom() : 6;
     stack.Margin(ThicknessHelper::FromLengths(8, 6, 8, bottom));
     return stack;
 }
 
 
-// A feed face's description has lines this tall, this far below the headline.
+// A feed face's description has lines this tall at the default Live face
+// font size, this far below the headline.
 constexpr double kDescriptionLine = 16;
 constexpr double kDescriptionGap = 2;
 
@@ -13608,7 +16504,7 @@ xc::Grid DescriptionBody(xc::TextBlock const& headline,
                          std::wstring const& description,
                          bool roomForBranding) {
     xc::Grid body;
-    double bottom = roomForBranding ? kBrandRoom : 6;
+    double bottom = roomForBranding ? BrandRoom() : 6;
     body.Margin(ThicknessHelper::FromLengths(8, 6, 8, bottom));
     xc::RowDefinition top, rest;
     top.Height(GridLengthHelper::Auto());
@@ -13622,7 +16518,7 @@ xc::Grid DescriptionBody(xc::TextBlock const& headline,
     StyleText(text, L"captionSubtle");
     // Evenly spaced whatever the glyphs.
     text.LineStackingStrategy(LineStackingStrategy::BlockLineHeight);
-    text.LineHeight(kDescriptionLine);
+    text.LineHeight(ScaleLiveText(kDescriptionLine));
     if (headline) {
         body.Children().Append(headline);
         text.Margin(ThicknessHelper::FromLengths(0, kDescriptionGap, 0, 0));
@@ -13638,8 +16534,8 @@ xc::Grid DescriptionBody(xc::TextBlock const& headline,
 // NOW PLAYING FACE MAKER
 // Makes a tile's Now playing face: the album art darkened under the title,
 // the artist and, on Large, the album, or those alone without art; with
-// `bare`, or on a Small tile, the art alone, unshaded and unbranded, and no
-// face without art (nullptr).
+// `bare`, or on a Small tile, the art alone, unbranded and unshaded under
+// Auto, and no face without art (nullptr).
 FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
                                 TileChrome& chrome, bool bare) {
     if (bare || tile.size == 0) {
@@ -13661,9 +16557,8 @@ FrameworkElement NowPlayingFace(NowPlaying const& np, Tile const& tile,
 
 // RECENT FILE FACE MAKER
 // Makes a Recent files face as a feed tile draws a headline: the file's
-// thumbnail filling it, under a 45% shade, black, or the accent in Metro,
-// while `tile`'s Show overlay is on, and its name at the top while its Show
-// file name is.
+// thumbnail filling it, Auto shading it 45%, black, or the accent in Metro,
+// and its name at the top while `tile`'s Show file name is on.
 xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
                         Tile const& tile) {
     xc::Grid face;
@@ -13676,21 +16571,15 @@ xc::Grid RecentFileFace(JumpThumb const& thumb, TileChrome& chrome,
         img = UriImage(thumb.uri, xm::Stretch::UniformToFill,
                        FaceDecodeWidth(chrome.size, true), true);
     }
+    face.RequestedTheme(ElementTheme::Dark);
     if (img) {
         face.Children().Append(img);
+        ShadeLook own = g_layout.tileStyle == kMetro
+                            ? ShadeLook{.accent = kShadeAlpha}
+                            : ShadeLook{.darken = kShadeAlpha};
+        ShadePicture(face, img, img.Source().try_as<xm::Imaging::BitmapImage>(),
+                     chrome, own);
     }
-    if (tile.recentShade) {
-        // FaceFrame's shade at the 45% a feed headline uses.
-        auto color = wui::ColorHelper::FromArgb(0, 0, 0, 0);
-        if (g_layout.tileStyle.value == kMetro) {
-            color = TileFill().as<xm::SolidColorBrush>().Color();
-        }
-        color.A = 45 * 255 / 100;
-        xc::Grid shade;
-        shade.Background(xm::SolidColorBrush(color));
-        face.Children().Append(shade);
-    }
-    face.RequestedTheme(ElementTheme::Dark);
     AddBranding(face, chrome, true, true);
     if (!tile.recentNames) {
         return face;
@@ -13725,7 +16614,8 @@ xm::Imaging::WriteableBitmap GalleryBitmap(
 
 // GALLERY FACE MAKER
 // Makes a gallery tile's face for one picture, cropped to fill the tile, with
-// the tile's name over a shade along its bottom while Show name is on.
+// the tile's name over it while Show name is on, Auto shading only a band
+// under the name, so the picture shows as it is.
 xc::Grid GalleryFace(std::shared_ptr<JumpThumb const> const& thumb,
                      TileChrome& chrome) {
     xc::Grid face;
@@ -13738,27 +16628,17 @@ xc::Grid GalleryFace(std::shared_ptr<JumpThumb const> const& thumb,
         img = UriImage(thumb->uri, xm::Stretch::UniformToFill,
                        FaceDecodeWidth(chrome.size, true), true);
     }
+    face.RequestedTheme(ElementTheme::Dark);
     if (img) {
         face.Children().Append(img);
-    }
-    if (chrome.size != 0 && chrome.showName) {
-        // Shaded only under the name, so the picture shows as it is.
-        xm::LinearGradientBrush fade;
-        fade.StartPoint({0, 0});
-        fade.EndPoint({0, 1});
-        for (auto [offset, alpha] : {std::pair{0.0, 0}, std::pair{1.0, 0x80}}) {
-            xm::GradientStop stop;
-            stop.Offset(offset);
-            stop.Color(wui::ColorHelper::FromArgb((uint8_t)alpha, 0, 0, 0));
-            fade.GradientStops().Append(stop);
+        ShadeLook band;
+        if (chrome.size != 0 && chrome.showName) {
+            band = ShadeLook{.gradient = kGradientAlpha,
+                             .band = BrandRoom() + 16};
         }
-        xc::Grid shade;
-        shade.Height(kBrandRoom + 16);
-        shade.VerticalAlignment(VerticalAlignment::Bottom);
-        shade.Background(fade);
-        face.Children().Append(shade);
+        ShadePicture(face, img, img.Source().try_as<xm::Imaging::BitmapImage>(),
+                     chrome, band);
     }
-    face.RequestedTheme(ElementTheme::Dark);
     AddBranding(face, chrome, true, false);
     return face;
 }
@@ -13772,7 +16652,7 @@ xc::Grid NoteFace(Note const& note, Tile const& tile, TileChrome& chrome) {
     namespace wt = winrt::Windows::UI::Text;
     auto face = FaceFrame({}, 0, chrome, true, true);
     xc::Grid body;
-    body.Margin(ThicknessHelper::FromLengths(8, 6, 8, kBrandRoom));
+    body.Margin(ThicknessHelper::FromLengths(8, 6, 8, BrandRoom()));
     xc::RowDefinition titleRow;
     titleRow.Height(GridLengthHelper::Auto());
     body.RowDefinitions().Append(titleRow);
@@ -13785,7 +16665,9 @@ xc::Grid NoteFace(Note const& note, Tile const& tile, TileChrome& chrome) {
     // One block for every line, so the last line that fits ends in an
     // ellipsis and the rest is cut.
     xc::RichTextBlock text;
-    text.FontSize(12);
+    // Caption size, as StyleText gives the other faces' small text.
+    text.FontSize(ScaleLiveText(12));
+    text.FontWeight(MakeFontWeight(g_settings.liveTextWeight));
     text.TextWrapping(TextWrapping::WrapWholeWords);
     text.TextTrimming(TextTrimming::CharacterEllipsis);
     text.IsTextSelectionEnabled(false);
@@ -13799,7 +16681,10 @@ xc::Grid NoteFace(Note const& note, Tile const& tile, TileChrome& chrome) {
                        bool strike = false, bool glyph = false) {
             xd::Run r;
             r.Text(s);
-            if (bold) r.FontWeight(wt::FontWeights::SemiBold());
+            if (bold) {
+                r.FontWeight(MakeFontWeight(
+                    LiveTextWeight(kHeadlineText, g_settings.liveHeadingWeight)));
+            }
             if (italic) r.FontStyle(wt::FontStyle::Italic);
             if (strike) r.TextDecorations(wt::TextDecorations::Strikethrough);
             if (glyph) r.FontFamily(xm::FontFamily(kIconFont));
@@ -14157,6 +17042,10 @@ std::vector<FrameworkElement> BuildLiveFaces(Tile const& tile, TileChrome& chrom
                                      FaceDecodeWidth(tile.size, true))) {
                 xc::Grid face;
                 face.Children().Append(peek);
+                // A static face, so Auto leaves its theme and badge as before.
+                ShadePicture(face, peek,
+                             peek.Source().try_as<xm::Imaging::BitmapImage>(),
+                             chrome, {}, true);
                 faces.push_back(face);
             }
             auto face = FaceFrame(b.background, b.overlay, chrome,
@@ -14333,7 +17222,7 @@ FrameworkElement MakeBadge(std::wstring const& value) {
     // on a Small tile too, which shows no name.
     badge.VerticalAlignment(VerticalAlignment::Center);
     xc::Grid slot;
-    slot.Height(kBrandRow);
+    slot.Height(BrandRow());
     slot.HorizontalAlignment(HorizontalAlignment::Right);
     slot.VerticalAlignment(VerticalAlignment::Bottom);
     slot.Margin(ThicknessHelper::FromLengths(0, 0, 8, kBrandBottom));
@@ -14641,7 +17530,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
                            : std::vector<FrameworkElement>{};
 
     xc::Grid host;
-    if (g_layout.tileStyle.value == kFluent) {
+    if (g_layout.tileStyle == kFluent) {
         // Here, not on the tile, whose shadow reaches past it (AddElevation).
         try {
             RoundCorners(Hosting::ElementCompositionPreview::GetElementVisual(host),
@@ -14659,7 +17548,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
         host.Children().Append(iconFace);
     } else {
         flip = std::make_shared<FlipState>();
-        flip->turn = g_animationRendered == kAnimFlip;
+        flip->turn = g_layout.tileAnimation == kAnimFlip;
         namespace wfn = winrt::Windows::Foundation::Numerics;
         wfn::float3 centre{(float)w / 2, (float)h / 2, 0};
         // From 3 tile heights away: steep enough to read as 3D, and a turning
@@ -14674,7 +17563,7 @@ std::shared_ptr<FlipState> AttachLiveFaces(xc::Grid const& tileRoot, Tile const&
             // keeps a clear fill for hit-testing.
             auto fill = tileRoot.Background();
             tileRoot.Background(Brush(0, 0, 0, 0));
-            bool fluent = g_layout.tileStyle.value == kFluent;
+            bool fluent = g_layout.tileStyle == kFluent;
             for (auto& face : faces) {
                 xc::Grid card;
                 card.Background(fill);
@@ -15972,8 +18861,9 @@ std::wstring FeedTitle(std::wstring const& url) {
 // TILE NAMER
 // Names a tile as it shows everywhere: its custom name, unless `custom` is
 // false, else the app's name, an RSS tile's FeedTitle, a gallery tile's
-// folder's name (PathTitle) or a website tile's name from its page, else its
-// host until that is read (SiteHost), else its id.
+// folder's name (PathTitle), a website tile's name from its page, else its
+// host until that is read (SiteHost), or a Jump List tile's entry's name,
+// else its id.
 std::wstring TileName(Tile const& tile, bool custom = true) {
     if (custom && !tile.label.empty()) {
         return tile.label;
@@ -15986,6 +18876,9 @@ std::wstring TileName(Tile const& tile, bool custom = true) {
     }
     if (std::wstring url = SiteUrl(tile.id); !url.empty()) {
         return tile.siteName.empty() ? SiteHost(url) : tile.siteName;
+    }
+    if (tile.id.starts_with(kJumpPrefix)) {
+        return tile.siteName.empty() ? L"Jump List item" : tile.siteName;
     }
     auto it = g_names.find(tile.id);
     return it != g_names.end() ? it->second : tile.id;
@@ -16463,9 +19356,9 @@ void ShowSteamPicker(uint64_t key) {
 
 // TILE BUILDER
 // Builds one tile at its cell on the group canvas: the tile style's fill,
-// corners and elevation (TileFill, AddElevation), Reveal (AddReveal), icon,
-// label or a Steam game's art (SteamArtFace), tap to launch, drag to move,
-// and the tile menu on right-click;
+// corners, elevation and blur (TileFill, AddElevation, AddTileBlur), Reveal
+// (AddReveal), icon, label or a Steam game's art (SteamArtFace), tap to
+// launch, drag to move, and the tile menu on right-click;
 // `revealFrame` is the group canvas's frame in the tile area's Reveal, and a
 // `preview`, Customize Tile's (BuildTilePreview), is only looked at, so it
 // has no Reveal, tooltip, tap, menu or drag.
@@ -16482,7 +19375,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     xc::Canvas::SetTop(t, tile.row * g_grid.cell);
     // Moved by PreviewDrop during a drag.
     t.RenderTransform(xm::TranslateTransform());
-    bool fluent = g_layout.tileStyle.value == kFluent;
+    bool fluent = g_layout.tileStyle == kFluent;
     if (fluent) {
         // Rounds the fill; AttachLiveFaces rounds the faces and images on it.
         t.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
@@ -16499,11 +19392,15 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     auto chrome = std::make_shared<TileChrome>();
     chrome->id = tile.id;
     chrome->name = name;
-    // A website's own icon is drawn as a custom icon, under any the user set.
+    // A website's or Jump List entry's own icon is drawn as a custom icon,
+    // under any the user set.
     chrome->image = tile.image.empty() ? tile.siteIcon : tile.image;
+    bool jump = tile.id.starts_with(kJumpPrefix);
+    if (jump) chrome->brand = tile.jump.app;
     chrome->size = tile.size;
     chrome->live = tile.live;
     chrome->showName = tile.showName;
+    chrome->shade = tile.shade;
     chrome->badgeOn = TileSources(tile) & kSourceBadge;
     chrome->root = winrt::make_weak(t);
     g_chromes.push_back(chrome);
@@ -16514,12 +19411,13 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     // Unzoomed, so full screen's larger tiles keep their icons' size.
     double scale = g_grid.small / g_grid.zoom / 48;
     // The strip AddBranding keeps for the name, which a Small tile never shows.
-    double nameRoom = tile.showName && tile.size != 0 ? kBrandRoom : 0;
+    double nameRoom = tile.showName && tile.size != 0 ? BrandRoom() : 0;
     FrameworkElement icon{nullptr};
+    IconPicture picture;
     if (tile.iconSize == kIconFit) {
-        // Edge to edge, under a name and badge that get no shade.
+        // Edge to edge, under the name and badge, shaded as Tile shade says.
         double side = std::max(w, h);
-        icon = TileIcon(*chrome, side, side, w, h);
+        icon = TileIcon(*chrome, side, side, w, h, &picture);
     } else {
         // Sized for a 48px Small tile, scaled with the tileSize setting, and
         // shrunk where a small tileSize leaves less room above the name.
@@ -16540,12 +19438,30 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     icon.HorizontalAlignment(HorizontalAlignment::Center);
     icon.VerticalAlignment(VerticalAlignment::Center);
     iconFace.Children().Append(icon);
-    AddBranding(iconFace, *chrome, true, false);
+    // Unshaded under Auto, so only a Custom Tile shade adds one, and
+    // only over a picture, waiting for a custom icon to load.
+    if (tile.iconSize == kIconFit && (picture.shown || picture.opened)) {
+        ShadePicture(iconFace, icon, picture.opened, *chrome, {}, true);
+    }
+    // A Jump List tile names its app by the app's icon.
+    AddBranding(iconFace, *chrome, true, jump);
     // A custom icon replaces a Steam game's art, as it does any app's icon.
     auto steam = tile.image.empty() ? FindSteamInfo(tile.id) : nullptr;
     auto staticFace = steam ? SteamArtFace(iconFace, *steam, tile, *chrome, w, h)
                             : iconFace;
     auto flip = AttachLiveFaces(t, tile, chrome, staticFace);
+    // Off while SwitchBackdrop shows Flat color, as Windows' blur is.
+    if (fluent && g_layout.tileBlur && g_backdropTransparency) {
+        // A 3D flip's cards hold the fill and turn, so each gets the blur; a
+        // flip whose turn failed blurs the clear tile under its filled cards.
+        if (flip && flip->turn) {
+            for (auto const& card : flip->faces) {
+                AddTileBlur(card.as<xc::Grid>(), w, h);
+            }
+        } else {
+            AddTileBlur(t, w, h);
+        }
+    }
     if (fluent) {
         // A 3D flip's cards carry the stroke, and its turn fades the shadow.
         bool turns = flip && flip->turn;
@@ -16559,15 +19475,24 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         return t;
     }
     AddReveal(t, revealFrame, tile);
-    xc::ToolTipService::SetToolTip(t, winrt::box_value(name));
+    bool gone = g_jumpGone.contains(tile.id);
+    xc::ToolTipService::SetToolTip(
+        t, winrt::box_value(gone ? name + L" (not found)" : name));
+    if (gone) {
+        t.Opacity(kJumpGoneOpacity);
+    }
 
     std::wstring id = tile.id;
     std::wstring folder = GalleryFolder(id);
     // An RSS tile's feed or a website tile's page, opened in the browser.
     std::wstring own = id.starts_with(L"rss:") ? id.substr(4) : SiteUrl(id);
     bool site = !SiteUrl(id).empty();
-    t.Tapped([id, own, site, folder, flip](auto&&, auto&&) {
+    t.Tapped([id, own, site, folder, flip, gi, ti](auto&&, auto&&) {
         if (g_unloading) {
+            return;
+        }
+        if (id.starts_with(kJumpPrefix)) {
+            if (Tile const* tile = TileAt(gi, ti, id)) OpenJumpTile(*tile);
             return;
         }
         // A website tile opens its page even on a feed face, else a feed face
@@ -16610,8 +19535,9 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         if (!tile) {
             return;
         }
+        JumpData jump;
         if (withApp) {
-            AddJumpItems(menu, id);
+            jump = AddJumpItems(menu, id, g_layout.groups[gi].key);
         }
         xc::MenuFlyoutSubItem resize;
         resize.Text(L"Resize");
@@ -16648,12 +19574,19 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
                 CopyText(url);
             }, L"\uE71B"));
         }
+        if (tile->id.starts_with(kJumpPrefix) && tile->jump.file &&
+            !g_jumpGone.contains(id)) {
+            more.Items().Append(MenuItem(L"Open file location", [gi, ti, id] {
+                if (Tile const* t = TileAt(gi, ti, id)) OpenJumpTile(*t, kJumpLocate);
+            }, L"\uE838"));
+        }
         if (uint32_t appid = SteamAppId(id)) {
             more.Items().Append(MenuItem(L"Open in Steam", [appid] {
                 Launch(L"steam://nav/games/details/" + std::to_wstring(appid));
             }, L"\uE7FC"));
         }
         if (withApp) {
+            AddJumpPickItems(more, id, g_layout.groups[gi].key, jump);
             AddAppItems(menu, more, id);
         } else if (more.Items().Size() > 0) {
             more.Text(L"More");
@@ -16843,7 +19776,7 @@ UIElement BuildGroup(int gi) {
     panel.Children().Append(insert);
 
     xc::Grid header;
-    header.Height(kGroupHeaderHeight);
+    header.Height(g_grid.header);
     header.ColumnDefinitions().Append(xc::ColumnDefinition());
     auto gripCol = xc::ColumnDefinition();
     gripCol.Width(GridLengthHelper::FromPixels(32));
@@ -16854,7 +19787,12 @@ UIElement BuildGroup(int gi) {
     name.PlaceholderText(L"Name group");
     name.Background(Brush(0, 0, 0, 0));
     name.BorderThickness(ThicknessHelper::FromUniformLength(0));
-    name.FontSize(13);
+    // Inset by the tile's half gap, so the name starts at the first tile's
+    // edge, not its text; editing gives back TextBox's own padding.
+    double inset = g_grid.gap / 2;
+    name.Padding(ThicknessHelper::FromLengths(inset, 5, 6, 6));
+    name.FontSize(g_settings.groupNameFont);
+    name.FontWeight(MakeFontWeight(g_settings.groupNameWeight));
     // Only as tall as its text, which TextBox's 32px minimum held to the top
     // of the header, so it centers on the drag handle.
     name.MinHeight(0);
@@ -16879,14 +19817,17 @@ UIElement BuildGroup(int gi) {
         }
     });
     name.GotFocus([key = group.key](wf::IInspectable const& s, auto&&) {
-        g_nameBox = winrt::make_weak(s.as<xc::TextBox>());
+        auto box = s.as<xc::TextBox>();
+        box.Padding(ThicknessHelper::FromLengths(10, 5, 6, 6));
+        g_nameBox = winrt::make_weak(box);
         g_nameKey = key;
     });
     // By key, as the group at its index may be another by the time a box
     // that a redraw replaced loses focus.
-    name.LostFocus([key = group.key](wf::IInspectable const& s, auto&&) {
+    name.LostFocus([key = group.key, inset](wf::IInspectable const& s, auto&&) {
         auto box = s.as<xc::TextBox>();
         box.IsTabStop(false);
+        box.Padding(ThicknessHelper::FromLengths(inset, 5, 6, 6));
         if (g_nameBox.get() == box) {
             g_nameBox = nullptr;
         }
@@ -17048,7 +19989,7 @@ UIElement BuildGroup(int gi) {
     xc::Border slot;
     slot.BorderThickness(ThicknessHelper::FromUniformLength(2));
     slot.BorderBrush(g_dark ? Brush(0xB3, 0xFF, 0xFF, 0xFF) : Brush(0x99, 0, 0, 0));
-    if (g_layout.tileStyle.value == kFluent) {
+    if (g_layout.tileStyle == kFluent) {
         slot.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
     }
     slot.IsHitTestVisible(false);
@@ -17143,7 +20084,8 @@ UIElement BuildNewGroupZone(int column) {
 
 
 // GRID READER
-// Reads the tile grid the settings ask for, in px, zoomed in full screen mode.
+// Reads the tile grid the settings and the layout's Tiles per group ask for,
+// in px, zoomed in full screen mode.
 TileGrid GridFromSettings() {
     TileGrid grid;
     // Windows 10 drew larger tiles in full screen, with icons and names as is.
@@ -17151,19 +20093,22 @@ TileGrid GridFromSettings() {
     grid.small = g_settings.tileSize * grid.zoom;
     grid.gap = g_settings.tileGap * grid.zoom;
     grid.cell = grid.small + grid.gap;
-    grid.cells = g_settings.groupCells;
+    grid.cells = g_layout.groupCells;
     grid.groupWidth = grid.cell * grid.cells;
     grid.columnGap = g_settings.columnGap * grid.zoom;
     grid.groupGap = g_settings.groupGap * grid.zoom;
+    // Its TextBox pads the name 5px above and 6px below.
+    grid.header = FitTextRow(g_settings.groupNameFont, 11, kGroupHeaderHeight);
     return grid;
 }
 
 
 // GRID SYNCER
-// Syncs g_grid to the settings, or during a drag marks the tiles to redraw
-// once it ends instead; returns true when the cells across a group changed,
-// after reflowing every group in g_layout (ReflowTiles) for the caller to save.
-bool SyncGrid() {
+// Syncs g_grid to GridFromSettings, or during a drag marks the tiles to
+// redraw once it ends instead; returns true when the cells across a group
+// changed, after reflowing every group in g_layout (ReflowTiles) unless not
+// asked to `reflow`, for the caller to save.
+bool SyncGrid(bool reflow) {
     TileGrid next = GridFromSettings();
     if (next == g_grid) {
         return false;
@@ -17178,7 +20123,7 @@ bool SyncGrid() {
     Log(L"[grid] %.0fpx tiles, %.0fpx apart, %d cells a group, columns %.0fpx "
         L"apart, groups %.0fpx apart",
         g_grid.small, g_grid.gap, g_grid.cells, g_grid.columnGap, g_grid.groupGap);
-    if (regroup) {
+    if (regroup && reflow) {
         for (auto& g : g_layout.groups) ReflowTiles(g.tiles);
     }
     return regroup;
@@ -17199,7 +20144,7 @@ double FullScreenPadding() {
 // Example: the default 4px tile gap, 24px gap strip and 32px group header
 // space groups 2 + 24 + 32 + 2 = 60px apart, tile edge to tile edge.
 double GroupSpacing() {
-    return g_grid.gap / 2 + g_grid.groupGap + kGroupHeaderHeight + g_grid.gap / 2;
+    return g_grid.gap / 2 + g_grid.groupGap + g_grid.header + g_grid.gap / 2;
 }
 
 
@@ -17245,7 +20190,7 @@ void PadTileArea() {
         // insets the clip and left a band where scrolled tiles vanished.
         // The first group header counts toward the top, and the last group's
         // gap strip toward the bottom, besides half a tile gap each.
-        double top = GroupSpacing() - kGroupHeaderHeight - g_grid.gap / 2;
+        double top = GroupSpacing() - g_grid.header - g_grid.gap / 2;
         double bottom = GroupSpacing() - g_grid.groupGap - g_grid.gap / 2;
         g_tileColumns.Margin(ThicknessHelper::FromLengths(
             TileAreaLeft(g_listWidth), top, TileAreaRight() - g_grid.columnGap, bottom));
@@ -17337,7 +20282,7 @@ void RenderTiles() {
     g_chromes.clear();
     g_toastsRendered = g_settings.toasts;
     g_newsDaysRendered = g_settings.steamNewsDays;
-    g_animationRendered = g_settings.tileAnimation;
+    g_tileFontsRendered = TileFonts();
     HWND wnd = FindStartWindow();
     g_iconScale = WindowDpi(wnd) / 96.0;
     g_newGroupZones.clear();
@@ -17454,9 +20399,9 @@ void RefitColumns() {
 
 // TILE AREA BUILDER
 // Builds the scrolling tile area, which tracks the pointer for Reveal and whose
-// right-click menu opens Customize Start and adds feed, website, gallery and
-// Steam game tiles to the group right-clicked, else the first group
-// (MenuGroupTiles).
+// right-click menu opens Customize Start, turns full screen mode on and off,
+// and adds feed, website, gallery and Steam game tiles to the group
+// right-clicked, else the first group (MenuGroupTiles).
 UIElement BuildTileArea() {
     xc::ScrollViewer scroll;
     // Before RenderTiles, whose FitStart shows or hides it (EndSlide).
@@ -17477,6 +20422,14 @@ UIElement BuildTileArea() {
         menu.Items().Append(MenuItem(L"Customize...", [] {
             ShowCustomizeStart();
         }));
+        xc::ToggleMenuFlyoutItem full;
+        full.Text(kChoices[kFullScreenChoice].menu);
+        full.IsChecked(IsFullScreen());
+        full.Click([](auto&&, auto&&) {
+            ChooseAppearance(kFullScreenChoice,
+                             IsFullScreen() ? kWindowed : kFullScreen);
+        });
+        menu.Items().Append(full);
         menu.Items().Append(xc::MenuFlyoutSeparator());
         menu.Items().Append(MenuItem(L"Add RSS feed tile...", [key] {
             ShowFeedDialog(L"Add RSS feed tile", L"", L"Add tile",
@@ -17527,6 +20480,8 @@ constexpr wchar_t const* kIconTypes[] = {L".png", L".jpg", L".jpeg",
                                          L".gif", L".bmp", L".ico"};
 // A picker that answers sooner than this never showed (BrowseForPath).
 constexpr ULONGLONG kPickerShownMs = 500;
+// The name an exported layout file is offered under, before its extension.
+constexpr wchar_t kLayoutFileName[] = L"Metrology layout";
 
 // What a Browse of one PickKind offers.
 struct PickSpec {
@@ -17536,6 +20491,7 @@ struct PickSpec {
     wchar_t const* title;  // the Win32 file dialog's
     wchar_t const* label;  // the Browse button's
     bool documents;        // starts in Documents, else in Pictures
+    bool save = false;     // a save picker, naming a file to write
 };
 
 
@@ -17557,6 +20513,15 @@ PickSpec DescribePick(int kind) {
         case kPickNoteFolder:
             return {true, {}, L"", L"Choose a notes folder",
                     L"Browse folder...", true};
+        case kPickLayout:
+            return {false, {L".json", L".xml"}, L"Layout files",
+                    L"Import a layout", L"Import...", true};
+        case kPickStartXml:
+            return {false, {L".xml"}, L"Windows 10 Start layout",
+                    L"Import a Windows 10 Start layout", L"Browse...", true};
+        case kPickLayoutSave:
+            return {false, {L".json"}, L"Metrology layout", L"Export the layout",
+                    L"Export...", true, true};
         default:
             return {false, {std::begin(kIconTypes), std::end(kIconTypes)},
                     L"Images", L"Choose an icon", L"Browse...", false};
@@ -17749,10 +20714,10 @@ void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec, int kind) {
             std::wstring path;
             HRESULT hr;
             {
-                winrt::com_ptr<IFileOpenDialog> dialog;
-                hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr,
-                                      CLSCTX_INPROC_SERVER,
-                                      IID_PPV_ARGS(dialog.put()));
+                winrt::com_ptr<IFileDialog> dialog;
+                hr = CoCreateInstance(
+                    pick.save ? CLSID_FileSaveDialog : CLSID_FileOpenDialog,
+                    nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(dialog.put()));
                 if (SUCCEEDED(hr)) {
                     std::wstring pattern;
                     for (auto type : pick.types) {
@@ -17769,7 +20734,13 @@ void BrowseWithFileDialog(std::shared_ptr<DialogSpec> const& spec, int kind) {
                     dialog->GetOptions(&options);
                     dialog->SetOptions(
                         options | FOS_FORCEFILESYSTEM |
-                        (pick.folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST));
+                        (pick.save     ? FOS_OVERWRITEPROMPT
+                         : pick.folder ? FOS_PICKFOLDERS
+                                       : FOS_FILEMUSTEXIST));
+                    if (pick.save) {
+                        dialog->SetFileName(kLayoutFileName);
+                        dialog->SetDefaultExtension(pick.types[0] + 1);
+                    }
                     winrt::com_ptr<IShellItem> start;
                     if (SUCCEEDED(SHGetKnownFolderItem(
                             pick.documents ? FOLDERID_Documents
@@ -17875,6 +20846,15 @@ void BrowseForPath(std::shared_ptr<DialogSpec> const& spec, int kind) {
             picker.FileTypeFilter().Append(L"*");
             own(picker);
             picker.PickSingleFolderAsync().Completed(answered);
+        } else if (pick.save) {
+            wp::FileSavePicker picker;
+            picker.SuggestedStartLocation(location);
+            picker.FileTypeChoices().Insert(
+                pick.typesName,
+                winrt::single_threaded_vector<winrt::hstring>({pick.types[0]}));
+            picker.SuggestedFileName(kLayoutFileName);
+            own(picker);
+            picker.PickSaveFileAsync().Completed(answered);
         } else {
             wp::FileOpenPicker picker;
             picker.ViewMode(kind == kPickIcon ? wp::PickerViewMode::Thumbnail
@@ -17894,6 +20874,36 @@ void BrowseForPath(std::shared_ptr<DialogSpec> const& spec, int kind) {
 }
 
 
+// BUTTON PAINTER
+// Paints `button` filled with `fill` and labelled in `text`, through the
+// template's resource keys as well as its own brushes.
+void PaintButton(xc::Button const& button, wui::Color fill, wui::Color text) {
+    auto hover = fill;
+    hover.A = 0xE6;
+    auto pressed = fill;
+    pressed.A = 0xCC;
+    // Lightweight styling: the template's pointer-over and pressed states
+    // read these keys, where a local Background covers only the normal one.
+    auto resources = button.Resources();
+    for (auto [key, color] : std::initializer_list<
+             std::pair<wchar_t const*, wui::Color>>{
+             {L"ButtonBackground", fill},
+             {L"ButtonBackgroundPointerOver", hover},
+             {L"ButtonBackgroundPressed", pressed},
+             {L"ButtonBorderBrush", fill},
+             {L"ButtonBorderBrushPointerOver", hover},
+             {L"ButtonBorderBrushPressed", pressed},
+             {L"ButtonForeground", text},
+             {L"ButtonForegroundPointerOver", text},
+             {L"ButtonForegroundPressed", text}}) {
+        resources.Insert(winrt::box_value(key), xm::SolidColorBrush(color));
+    }
+    button.Background(xm::SolidColorBrush(fill));
+    button.BorderBrush(xm::SolidColorBrush(fill));
+    button.Foreground(xm::SolidColorBrush(text));
+}
+
+
 // DIALOG BUTTON MAKER
 // Makes a dialog button labelled `label` that runs `onClick`, with the tile
 // style's corners, and filled with the accent when `primary`.
@@ -17903,37 +20913,28 @@ xc::Button DialogButton(std::wstring const& label, bool primary,
     button.Content(winrt::box_value(label));
     button.MinWidth(96);
     button.CornerRadius(CornerRadiusHelper::FromUniformRadius(
-        g_layout.tileStyle.value == kFluent ? kTileRadius : 0));
+        g_layout.tileStyle == kFluent ? kTileRadius : 0));
     if (primary) {
         using wui::ViewManagement::UIColorType;
         auto accent = wui::ViewManagement::UISettings().GetColorValue(
             g_dark ? UIColorType::AccentLight2 : UIColorType::AccentDark1);
-        auto hover = accent;
-        hover.A = 0xE6;
-        auto pressed = accent;
-        pressed.A = 0xCC;
-        auto text = g_dark ? wui::Colors::Black() : wui::Colors::White();
-        // Lightweight styling: the template's pointer-over and pressed states
-        // read these keys, where a local Background covers only the normal one.
-        auto resources = button.Resources();
-        for (auto [key, color] : std::initializer_list<
-                 std::pair<wchar_t const*, wui::Color>>{
-                 {L"ButtonBackground", accent},
-                 {L"ButtonBackgroundPointerOver", hover},
-                 {L"ButtonBackgroundPressed", pressed},
-                 {L"ButtonBorderBrush", accent},
-                 {L"ButtonBorderBrushPointerOver", hover},
-                 {L"ButtonBorderBrushPressed", pressed},
-                 {L"ButtonForeground", text},
-                 {L"ButtonForegroundPointerOver", text},
-                 {L"ButtonForegroundPressed", text}}) {
-            resources.Insert(winrt::box_value(key), xm::SolidColorBrush(color));
-        }
-        button.Background(xm::SolidColorBrush(accent));
-        button.BorderBrush(xm::SolidColorBrush(accent));
-        button.Foreground(xm::SolidColorBrush(text));
+        PaintButton(button, accent,
+                    g_dark ? wui::Colors::Black() : wui::Colors::White());
     }
     button.Click([onClick](auto&&, auto&&) { onClick(); });
+    return button;
+}
+
+
+// DANGER BUTTON MAKER
+// Makes a dialog button (DialogButton) filled with Windows 11's critical
+// color, for an action that discards the layout.
+xc::Button DangerButton(std::wstring const& label, std::function<void()> onClick) {
+    auto button = DialogButton(label, false, std::move(onClick));
+    PaintButton(button,
+                g_dark ? wui::Color{0xFF, 0xFF, 0x99, 0xA4}
+                       : wui::Color{0xFF, 0xC4, 0x2B, 0x1C},
+                g_dark ? wui::Colors::Black() : wui::Colors::White());
     return button;
 }
 
@@ -18044,7 +21045,7 @@ xc::StackPanel BuildBrowseRow(DialogSpec const& spec) {
 // Builds the card for `spec`: its title, the text box, any Browse row or
 // pick list, an error line, then the primary button and Cancel.
 xc::Border BuildDialogCard(DialogSpec const& spec) {
-    bool fluent = g_layout.tileStyle.value == kFluent;
+    bool fluent = g_layout.tileStyle == kFluent;
     xc::Border card;
     card.MaxWidth(400);
     card.VerticalAlignment(VerticalAlignment::Center);
@@ -18185,7 +21186,7 @@ void DrawDialog() {
     lifted.Margin(card.Margin());
     card.Margin(ThicknessHelper::FromUniformLength(0));
     lifted.Children().Append(card);
-    auto const& spec = g_layout.tileStyle.value == kFluent ? kDialogShadow
+    auto const& spec = g_layout.tileStyle == kFluent ? kDialogShadow
                                                            : kSquareDialogShadow;
     auto shadow = AddShadow(lifted, spec);
     // Sized to the card, or it would stretch the Grid to the dialog layer.
@@ -18337,7 +21338,7 @@ void RunLater(std::function<void()> fn) {
 // Fluent, square in Metro.
 CornerRadius StyleCorners(double radius = kTileRadius) {
     return CornerRadiusHelper::FromUniformRadius(
-        g_layout.tileStyle.value == kFluent ? radius : 0);
+        g_layout.tileStyle == kFluent ? radius : 0);
 }
 
 
@@ -18624,6 +21625,29 @@ xc::Grid SettingsRow(std::wstring const& label, std::wstring const& description,
 }
 
 
+// ROW DISABLER
+// Disables a settings row: dims it, and disables every control in it, so
+// that neither the pointer nor Tab and the keyboard can change it.
+void DisableRow(xc::Panel const& row) {
+    row.Opacity(0.4);
+    row.IsHitTestVisible(false);
+    std::vector<UIElement> queue{row};
+    for (size_t i = 0; i < queue.size(); i++) {
+        if (auto control = queue[i].try_as<xc::Control>()) {
+            control.IsEnabled(false);
+        } else if (auto panel = queue[i].try_as<xc::Panel>()) {
+            for (auto const& child : panel.Children()) {
+                queue.push_back(child);
+            }
+        } else if (auto border = queue[i].try_as<xc::Border>()) {
+            if (border.Child()) {
+                queue.push_back(border.Child());
+            }
+        }
+    }
+}
+
+
 // ROW CARD BUILDER
 // Builds a settings row (SettingsRow) as a card of its own or, with
 // kRowChild, as a child row under its group, indented below a line.
@@ -18835,13 +21859,21 @@ xc::Button SettingsDropdown(std::vector<std::wstring> const& names,
     // Shared, so a pick shows at once and the list next opens on it, for a
     // caller that does not redraw the dialog.
     auto shown = std::make_shared<int>(selected);
-    button.Click([names, shown, set, weak = winrt::make_weak(text)](
-                     wf::IInspectable const& sender, auto&&) {
-        ShowDropList(sender.as<xc::Control>(), names, *shown,
-                     [names, shown, set, weak](int v) {
+    button.Click([names, shown, set](wf::IInspectable const& sender, auto&&) {
+        // The label is found from the button the list was opened from, held
+        // only while the list is, so no handler keeps its own button alive.
+        auto from = sender.as<xc::Button>();
+        ShowDropList(from, names, *shown, [names, shown, set, from](int v) {
             *shown = v;
-            if (auto t = weak.get(); t && v >= 0 && v < (int)names.size()) {
-                t.Text(names[v]);
+            auto face = from.Content().try_as<xc::Grid>();
+            auto label = face && face.Children().Size() > 0
+                             ? face.Children().GetAt(0).try_as<xc::TextBlock>()
+                             : nullptr;
+            if (label && v >= 0 && v < (int)names.size()) {
+                label.Text(names[v]);
+            } else {
+                Log(L"[dialog] dropdown picked %d, but its label was not found",
+                    v);
             }
             set(v);
         });
@@ -18852,14 +21884,17 @@ xc::Button SettingsDropdown(std::vector<std::wstring> const& names,
 
 // SLIDER MAKER
 // Makes a settings slider from `min` to `max` in whole steps at `value`,
-// its value shown left of it, that hands each change to `set`.
+// its value shown left of it followed by `unit`, that hands each change to
+// `set`; the panel holds the value's TextBlock, then the Slider.
 xc::StackPanel SettingsSlider(int min, int max, int value,
-                              std::function<void(int)> set) {
+                              std::function<void(int)> set,
+                              std::wstring const& unit = {}) {
     xc::StackPanel panel;
     panel.Orientation(xc::Orientation::Horizontal);
     xc::TextBlock shown;
-    shown.Text(std::to_wstring(value));
-    shown.MinWidth(20);
+    shown.Text(std::to_wstring(value) + unit);
+    // Room for "100%", so the slider does not shift as the value grows.
+    shown.MinWidth(unit.empty() ? 20 : 36);
     shown.TextAlignment(TextAlignment::Right);
     shown.VerticalAlignment(VerticalAlignment::Center);
     shown.Margin(ThicknessHelper::FromLengths(0, 0, 12, 0));
@@ -18875,12 +21910,17 @@ xc::StackPanel SettingsSlider(int min, int max, int value,
     slider.Value(value);
     slider.VerticalAlignment(VerticalAlignment::Center);
     namespace xp = xc::Primitives;
-    slider.ValueChanged([set, weak = winrt::make_weak(shown)](
-                            auto&&,
-                            xp::RangeBaseValueChangedEventArgs const& e) {
+    // The number is found through the slider's panel: a weak reference to it
+    // never resolves in Start, as SettingsDropdown found for its label.
+    slider.ValueChanged([set, unit](wf::IInspectable const& sender,
+                                    xp::RangeBaseValueChangedEventArgs const& e) {
         int now = (int)std::lround(e.NewValue());
         if (now == (int)std::lround(e.OldValue())) return;
-        if (auto text = weak.get()) text.Text(std::to_wstring(now));
+        auto row = sender.as<FrameworkElement>().Parent().try_as<xc::Panel>();
+        auto text = row && row.Children().Size() > 0
+                        ? row.Children().GetAt(0).try_as<xc::TextBlock>()
+                        : nullptr;
+        if (text) text.Text(std::to_wstring(now) + unit);
         set(now);
     });
     panel.Children().Append(slider);
@@ -19111,7 +22151,7 @@ void SubmitSettings() {
 // SETTINGS CARD BUILDER
 // Builds the card for `spec`'s settings page: its title, the rows scrolling
 // under it with any preview fixed beside them or, in a narrow Start, above
-// them, then OK and Cancel.
+// them, then OK and Cancel unless the page leaves them out.
 xc::Border BuildSettingsCard(DialogSpec const& spec) {
     auto const& page = *spec.page;
     double room = g_root ? g_root.ActualWidth() : 0;
@@ -19193,6 +22233,11 @@ xc::Border BuildSettingsCard(DialogSpec const& spec) {
     body.Children().Append(scroll);
     grid.Children().Append(body);
 
+    if (!page.buttons) {
+        card.Child(grid);
+        page.fill(rows);
+        return card;
+    }
     xc::Grid buttons;
     xc::Grid::SetRow(buttons, 2);
     buttons.Margin(ThicknessHelper::FromLengths(0, 20, 0, 0));
@@ -19202,7 +22247,10 @@ xc::Border BuildSettingsCard(DialogSpec const& spec) {
         cd.Width(w);
         buttons.ColumnDefinitions().Append(cd);
     }
-    auto ok = DialogButton(L"OK", true, [] { SubmitSettings(); });
+    std::wstring okLabel = spec.action.empty() ? L"OK" : spec.action;
+    auto ok = spec.page->danger
+                  ? DangerButton(okLabel, [] { SubmitSettings(); })
+                  : DialogButton(okLabel, true, [] { SubmitSettings(); });
     xc::Grid::SetColumn(ok, 1);
     buttons.Children().Append(ok);
     auto cancel = DialogButton(L"Cancel", false, [] {
@@ -19220,11 +22268,14 @@ xc::Border BuildSettingsCard(DialogSpec const& spec) {
 
 
 // SETTINGS DIALOG SHOWER
-// Shows `page` in a settings dialog titled `title` (ShowDialog).
+// Shows `page` in a settings dialog titled `title` (ShowDialog), its OK
+// button labelled `action` when given.
 void ShowSettings(std::wstring const& title,
-                  std::shared_ptr<SettingsPage> page) {
+                  std::shared_ptr<SettingsPage> page,
+                  std::wstring const& action = {}) {
     auto spec = std::make_shared<DialogSpec>();
     spec->title = title;
+    spec->action = action;
     spec->page = std::move(page);
     ShowDialog(spec);
 }
@@ -19235,7 +22286,7 @@ void ShowSettings(std::wstring const& title,
 // COMPOSITION EFFECTS
 // =============================================================================
 // Direct2D effects described for Windows.UI.Composition's effect factory,
-// which blur and saturate the acrylic backdrop (BackdropEffectBrush).
+// which blur and saturate the acrylic backdrop and blur face pictures.
 
 
 // Composition reads an effect graph through this interface, declared here
@@ -19332,12 +22383,11 @@ constexpr float kAcrylicBlur = 30;
 constexpr float kAcrylicSaturation = 1.25f;
 
 
-// BACKDROP EFFECT BRUSH MAKER
-// Makes acrylic's brush: what lies behind Start, from a backdrop brush,
-// blurred and saturated (kAcrylicBlur, kAcrylicSaturation).
-// A host backdrop brush showed only the tint in Start, while the Windows 11
-// Start Menu Styler's blur, a backdrop brush with the same effects, works.
-wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
+// BACKDROP EFFECT FACTORY MAKER
+// Makes the effect factory of acrylic's recipe, a blur then a saturation
+// (kAcrylicBlur, kAcrylicSaturation), whose brushes take what to blur as
+// their "backdrop" source.
+wc::CompositionEffectFactory BackdropEffectFactory(wc::Compositor const& compositor) {
     using wf::PropertyValue;
     wc::CompositionEffectSourceParameter backdrop(L"backdrop");
     // Optimization 1 is balanced; border mode 1 is hard, so edges stay opaque.
@@ -19363,11 +22413,87 @@ wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
                                 PropertyValue::CreateUInt32(1),
                                 PropertyValue::CreateBoolean(true)},
                                blur);
-    auto factory = compositor.CreateEffectFactory(
+    return compositor.CreateEffectFactory(
         saturate.as<winrt::Windows::Graphics::Effects::IGraphicsEffect>());
-    auto brush = factory.CreateBrush();
+}
+
+
+// BACKDROP EFFECT BRUSH MAKER
+// Makes acrylic's brush: what lies behind Start, from a backdrop brush,
+// blurred and saturated (BackdropEffectFactory).
+// A host backdrop brush showed only the tint in Start, while the Windows 11
+// Start Menu Styler's blur, a backdrop brush with the same effects, works.
+wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
+    auto brush = BackdropEffectFactory(compositor).CreateBrush();
     brush.SetSourceParameter(L"backdrop", compositor.CreateBackdropBrush());
     return brush;
+}
+
+
+// BLUR BRUSH MAKER
+// Makes a brush of `source` under a Gaussian blur of standard deviation
+// `sigma` DIPs, its edges kept opaque, for a face's Blur shade (BlurLayer).
+wc::CompositionBrush BlurBrush(wc::Compositor const& compositor,
+                               wc::CompositionBrush const& source, float sigma) {
+    using wf::PropertyValue;
+    wc::CompositionEffectSourceParameter picture(L"picture");
+    // Optimization 1 is balanced, border mode 1 hard, as for acrylic.
+    auto blur = MakeEffect(kGaussianBlurId,
+                           {PropertyValue::CreateSingle(sigma),
+                            PropertyValue::CreateUInt32(1),
+                            PropertyValue::CreateUInt32(1)},
+                           picture);
+    auto factory = compositor.CreateEffectFactory(
+        blur.as<winrt::Windows::Graphics::Effects::IGraphicsEffect>());
+    auto brush = factory.CreateBrush();
+    brush.SetSourceParameter(L"picture", source);
+    return brush;
+}
+
+
+// Tile blur's effect factory, compiled once for every tile's brush, and
+// whether a tile's blur has failed since, which stops every later try.
+wc::CompositionEffectFactory g_tileBlurFactory{nullptr};
+bool g_tileBlurFailed = false;
+
+
+// TILE BLUR ADDER
+// Adds Tile blur to `card`, a Fluent tile or a 3D flip's card `w` by `h` px:
+// moves its fill onto a rounded Border over a sprite that blurs what lies
+// behind it, both under its children; on failure it logs and leaves `card`,
+// as it does every card until the next injection (DropInjection).
+void AddTileBlur(xc::Grid const& card, double w, double h) {
+    if (g_tileBlurFailed) {
+        return;
+    }
+    try {
+        auto compositor =
+            Hosting::ElementCompositionPreview::GetElementVisual(card).Compositor();
+        if (!g_tileBlurFactory) {
+            g_tileBlurFactory = BackdropEffectFactory(compositor);
+        }
+        auto brush = g_tileBlurFactory.CreateBrush();
+        brush.SetSourceParameter(L"backdrop", compositor.CreateBackdropBrush());
+        auto sprite = compositor.CreateSpriteVisual();
+        sprite.Brush(brush);
+        sprite.Size({(float)w, (float)h});
+        RoundCorners(sprite, kTileRadius, {(float)w, (float)h});
+        xc::Grid blurHost;
+        blurHost.IsHitTestVisible(false);
+        Hosting::ElementCompositionPreview::SetElementChildVisual(blurHost, sprite);
+        xc::Border fill;
+        fill.Background(card.Background());
+        fill.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
+        fill.IsHitTestVisible(false);
+        // Clear, not null, so the card is still hit where its faces are not.
+        card.Background(Brush(0, 0, 0, 0));
+        card.Children().InsertAt(0, fill);
+        card.Children().InsertAt(0, blurHost);
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[tiles] tile blur failed, tiles left unblurred: %08X",
+            e.code().value);
+        g_tileBlurFailed = true;
+    }
 }
 
 
@@ -19383,8 +22509,8 @@ wc::CompositionBrush BackdropEffectBrush(wc::Compositor const& compositor) {
 // Detects whether Start is dark: the theme choice, or in Automatic whether
 // Windows apps use dark mode, from the app background colour.
 bool IsDarkMode() {
-    if (g_layout.theme.value != kAutomatic) {
-        return g_layout.theme.value == kDark;
+    if (g_layout.theme != kAutomatic) {
+        return g_layout.theme == kDark;
     }
     auto bg = wui::ViewManagement::UISettings().GetColorValue(
         wui::ViewManagement::UIColorType::Background);
@@ -19408,6 +22534,14 @@ void DropBackdrop() {
     g_backdropClip = nullptr;
     g_backdropAsked = -1;
     g_backdropPicture.clear();
+    g_wallpaperVisual = nullptr;
+    g_wallpaperSurface = nullptr;
+    g_wallpaperNext = nullptr;
+    g_wallpaperKey.clear();
+    g_wallpaperWanted = {};
+    // A read in flight for the old UI may never finish (RunInBackground).
+    g_wallpaperReading = false;
+    g_wallpaperAgain = false;
 }
 
 
@@ -19461,6 +22595,17 @@ void LogBackdropContext() {
 // gives text over 4.5:1 contrast.
 constexpr uint8_t kPictureTintDark = 0xA6;
 constexpr uint8_t kPictureTintLight = 0x99;
+
+
+// PICTURE TINT MEASURER
+// Measures the tint's opacity over a Picture or Wallpaper background: none
+// while Shade is off, else kPictureTintDark or kPictureTintLight.
+uint8_t PictureTint() {
+    if (!g_layout.shade) {
+        return 0;
+    }
+    return g_dark ? kPictureTintDark : kPictureTintLight;
+}
 // The most a background picture file may weigh, so a stray huge file cannot
 // fill memory.
 constexpr LONGLONG kPictureMaxBytes = 64LL << 20;
@@ -19730,30 +22875,580 @@ wc::CompositionBrush PictureBrush(wc::Compositor const& compositor,
 }
 
 
+// A rectangle in pixels, fractional where scaling makes it so.
+struct PixelRect {
+    double x = 0, y = 0, w = 0, h = 0;
+    bool operator==(PixelRect const&) const = default;
+};
+
+
+// Where CropWallpaper puts a wallpaper.
+struct WallpaperCrop {
+    PixelRect image;  // one copy of the image in screen px, a Tile's first
+    PixelRect start;  // Start's rect in the image's px, a Tile's wrapped into it
+};
+
+
+// WALLPAPER CROPPER
+// Crops a `w` by `h` px wallpaper as Windows places it on `monitor` by
+// `position`, a DWPOS value, across `screen`, the virtual screen, for Span:
+// returns where the image lies and where Start's rect `start` lies in it.
+WallpaperCrop CropWallpaper(int position, double w, double h, RECT monitor,
+                            RECT screen, RECT start) {
+    auto pixels = [](RECT r) {
+        return PixelRect{(double)r.left, (double)r.top,
+                         (double)(r.right - r.left), (double)(r.bottom - r.top)};
+    };
+    // Centers an image scaled by `k` on `area`, rounding as the desktop does,
+    // so the canvas PaintWallpaper paints lines up with it.
+    auto center = [w, h](PixelRect area, double k) {
+        double sw = std::round(w * k), sh = std::round(h * k);
+        return PixelRect{area.x + std::floor((area.w - sw) / 2),
+                         area.y + std::floor((area.h - sh) / 2), sw, sh};
+    };
+    WallpaperCrop crop;
+    if (w <= 0 || h <= 0) {
+        return crop;
+    }
+    PixelRect area = pixels(position == DWPOS_SPAN ? screen : monitor);
+    switch (position) {
+    case DWPOS_CENTER:
+        crop.image = center(area, 1);
+        break;
+    case DWPOS_TILE:
+        crop.image = {area.x, area.y, w, h};
+        break;
+    case DWPOS_STRETCH:
+        crop.image = area;
+        break;
+    case DWPOS_FIT:
+        crop.image = center(area, (std::min)(area.w / w, area.h / h));
+        break;
+    default:
+        // Fill, and Span, which fills the virtual screen.
+        crop.image = center(area, (std::max)(area.w / w, area.h / h));
+        break;
+    }
+    PixelRect s = pixels(start);
+    double kx = w / crop.image.w, ky = h / crop.image.h;
+    crop.start = {(s.x - crop.image.x) * kx, (s.y - crop.image.y) * ky,
+                  s.w * kx, s.h * ky};
+    if (position == DWPOS_TILE) {
+        crop.start.x -= std::floor(crop.start.x / w) * w;
+        crop.start.y -= std::floor(crop.start.y / h) * h;
+    }
+    return crop;
+}
+
+
+// The CLSID of Windows' DesktopWallpaper, shobjidl.h's CLSID_DesktopWallpaper,
+// copied so no uuid library need define it.
+constexpr GUID kDesktopWallpaperId = {
+    0xC2CF3110, 0x460E, 0x4FC1, {0xB9, 0xD0, 0x8A, 0x1C, 0x0C, 0x9C, 0xC4, 0xBD}};
+// The most pixels a wallpaper canvas, or a tiled wallpaper's image, may hold:
+// an 8K monitor's, so a stray huge file cannot fill memory.
+constexpr int64_t kWallpaperMaxPixels = 7680LL * 4320;
+
+
+// What ReadWallpaper found for a monitor.
+struct WallpaperRead {
+    std::wstring key;        // the desktop found, as g_wallpaperKey holds it
+    std::wstring why;        // why it cannot be shown, "" when it can
+    bool unchanged = false;  // the key is the one shown, so nothing was painted
+    COLORREF color = 0;      // the desktop's background color
+    std::wstring path;       // the wallpaper's file, "" for a solid color
+    int position = DWPOS_FILL;
+    // The monitor painted as Windows shows it, in BMP, null for a solid color.
+    wss::IRandomAccessStream canvas{nullptr};
+    WallpaperCrop crop;      // where the image lies, for the log
+};
+
+
+// WALLPAPER PAINTER
+// Paints `monitor` as Windows shows the wallpaper in `file` on it by `read`'s
+// position over its color, into its canvas as a BMP, with its crop for Start
+// at `start`, or gives the reason in its why; blocks, so call it off the UI
+// thread.
+void PaintWallpaper(wss::IRandomAccessStream const& file, RECT monitor,
+                    RECT screen, RECT start, WallpaperRead& read) {
+    auto decoder = wgi::BitmapDecoder::CreateAsync(file).get();
+    uint32_t w = decoder.PixelWidth(), h = decoder.PixelHeight();
+    int mw = monitor.right - monitor.left, mh = monitor.bottom - monitor.top;
+    if (!w || !h || mw <= 0 || mh <= 0 ||
+        (int64_t)mw * mh > kWallpaperMaxPixels) {
+        read.why = L"has no size, or the monitor is too large";
+        return;
+    }
+    read.crop = CropWallpaper(read.position, w, h, monitor, screen, start);
+    // BGRA as little-endian words, opaque.
+    COLORREF c = read.color;
+    uint32_t fill = 0xFF000000u | GetRValue(c) << 16 | GetGValue(c) << 8 |
+                    GetBValue(c);
+    std::vector<uint32_t> canvas((size_t)mw * mh, fill);
+    // The image's first copy on the canvas, in whole pixels.
+    long ox = std::lround(read.crop.image.x - monitor.left);
+    long oy = std::lround(read.crop.image.y - monitor.top);
+    long sw = std::lround(read.crop.image.w), sh = std::lround(read.crop.image.h);
+    using wgi::BitmapPixelFormat, wgi::BitmapAlphaMode;
+    auto exif = wgi::ExifOrientationMode::IgnoreExifOrientation;
+    auto color = wgi::ColorManagementMode::ColorManageToSRgb;
+    if (read.position == DWPOS_TILE) {
+        if ((int64_t)w * h > kWallpaperMaxPixels) {
+            read.why = L"is too large to tile";
+            return;
+        }
+        auto data = decoder
+                        .GetPixelDataAsync(BitmapPixelFormat::Bgra8,
+                                           BitmapAlphaMode::Ignore,
+                                           wgi::BitmapTransform(), exif, color)
+                        .get()
+                        .DetachPixelData();
+        if (data.size() < (size_t)w * h * 4) {
+            read.why = L"does not decode";
+            return;
+        }
+        auto image = reinterpret_cast<uint32_t const*>(data.data());
+        long iw = (long)w, ih = (long)h;
+        for (long y = 0; y < mh; y++) {
+            long sy = ((y - oy) % ih + ih) % ih;
+            uint32_t* row = canvas.data() + (size_t)y * mw;
+            // Copies the image's row in runs, from where the tiling puts x 0.
+            for (long x = 0, sx = (-ox % iw + iw) % iw; x < mw; sx = 0) {
+                long run = (std::min)(iw - sx, (long)mw - x);
+                std::copy_n(image + (size_t)sy * iw + sx, run, row + x);
+                x += run;
+            }
+        }
+    } else {
+        long left = (std::max)(ox, 0L), top = (std::max)(oy, 0L);
+        long right = (std::min)(ox + sw, (long)mw);
+        long bottom = (std::min)(oy + sh, (long)mh);
+        if (right > left && bottom > top) {
+            wgi::BitmapTransform transform;
+            transform.ScaledWidth((uint32_t)sw);
+            transform.ScaledHeight((uint32_t)sh);
+            transform.Bounds({(uint32_t)(left - ox), (uint32_t)(top - oy),
+                              (uint32_t)(right - left), (uint32_t)(bottom - top)});
+            transform.InterpolationMode(
+                sw < (long)w || sh < (long)h
+                    ? wgi::BitmapInterpolationMode::Fant
+                    : wgi::BitmapInterpolationMode::Cubic);
+            auto data = decoder
+                            .GetPixelDataAsync(BitmapPixelFormat::Bgra8,
+                                               BitmapAlphaMode::Ignore,
+                                               transform, exif, color)
+                            .get()
+                            .DetachPixelData();
+            size_t across = (size_t)(right - left);
+            if (data.size() < across * (bottom - top) * 4) {
+                read.why = L"does not decode";
+                return;
+            }
+            auto image = reinterpret_cast<uint32_t const*>(data.data());
+            for (long y = top; y < bottom; y++) {
+                std::copy_n(image + (y - top) * across, across,
+                            canvas.data() + (size_t)y * mw + left);
+            }
+        }
+    }
+    wss::InMemoryRandomAccessStream out;
+    auto encoder = wgi::BitmapEncoder::CreateAsync(
+                       wgi::BitmapEncoder::BmpEncoderId(), out)
+                       .get();
+    auto bytes = reinterpret_cast<uint8_t const*>(canvas.data());
+    encoder.SetPixelData(BitmapPixelFormat::Bgra8, BitmapAlphaMode::Ignore,
+                         (uint32_t)mw, (uint32_t)mh, 96, 96,
+                         winrt::array_view<uint8_t const>(
+                             bytes, bytes + canvas.size() * 4));
+    encoder.FlushAsync().get();
+    out.Seek(0);
+    read.canvas = out;
+}
+
+
+// WALLPAPER READER
+// Reads the desktop wallpaper Windows shows on `monitor`, its position and
+// background color, into `read`, painting the monitor for Start at `start`
+// (PaintWallpaper) unless its key is `shown`; blocks, so call it off the UI
+// thread.
+void ReadWallpaper(RECT monitor, RECT screen, RECT start,
+                   std::wstring const& shown, WallpaperRead& read) {
+    // Any throw gives a why, as RunInBackground would drop the read unfinished.
+    try {
+        HRESULT hr = S_OK;
+        // IDesktopWallpaper is a shell object, so it is asked on an STA.
+        RunOnSta([&] {
+            winrt::com_ptr<IDesktopWallpaper> desktop;
+            hr = CoCreateInstance(kDesktopWallpaperId, nullptr,
+                                  CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER,
+                                  IID_PPV_ARGS(desktop.put()));
+            if (FAILED(hr)) return;
+            // The monitor holding `monitor`'s middle, else the first.
+            POINT mid{(monitor.left + monitor.right) / 2,
+                      (monitor.top + monitor.bottom) / 2};
+            std::wstring id;
+            UINT count = 0;
+            desktop->GetMonitorDevicePathCount(&count);
+            for (UINT i = 0; i < count; i++) {
+                LPWSTR path = nullptr;
+                if (FAILED(desktop->GetMonitorDevicePathAt(i, &path))) continue;
+                RECT r{};
+                bool here = SUCCEEDED(desktop->GetMonitorRECT(path, &r)) &&
+                            PtInRect(&r, mid);
+                if (here || id.empty()) id = path;
+                CoTaskMemFree(path);
+                if (here) break;
+            }
+            LPWSTR file = nullptr;
+            hr = desktop->GetWallpaper(id.empty() ? nullptr : id.c_str(), &file);
+            if (file) {
+                read.path = file;
+                CoTaskMemFree(file);
+            }
+            if (FAILED(hr)) return;
+            // Asked for no monitor, Windows answers "" when monitors differ.
+            if (id.empty() && read.path.empty()) {
+                read.why = L"monitor cannot be found";
+                return;
+            }
+            DESKTOP_WALLPAPER_POSITION position = DWPOS_FILL;
+            if (SUCCEEDED(desktop->GetPosition(&position))) {
+                read.position = position;
+            }
+            desktop->GetBackgroundColor(&read.color);
+        });
+        if (FAILED(hr)) {
+            wchar_t code[16];
+            swprintf(code, std::size(code), L"%08X", (unsigned)hr);
+            read.why = L"cannot be asked for (" + std::wstring(code) + L")";
+            return;
+        }
+        WIN32_FILE_ATTRIBUTE_DATA data{};
+        if (!read.path.empty() &&
+            !GetFileAttributesExW(read.path.c_str(), GetFileExInfoStandard,
+                                  &data)) {
+            read.why = L"file cannot be found (error " +
+                       std::to_wstring(GetLastError()) + L")";
+            return;
+        }
+        // Span's canvas depends on the virtual screen too.
+        RECT span = read.position == DWPOS_SPAN ? screen : RECT{};
+        wchar_t key[160];
+        swprintf(key, std::size(key),
+                 L"|%08lX%08lX|%lu|%d|%06lX|%ld,%ld,%ld,%ld|%ld,%ld,%ld,%ld",
+                 data.ftLastWriteTime.dwHighDateTime,
+                 data.ftLastWriteTime.dwLowDateTime, data.nFileSizeLow,
+                 read.position, read.color, monitor.left, monitor.top,
+                 monitor.right, monitor.bottom, span.left, span.top,
+                 span.right, span.bottom);
+        read.key = read.path + key;
+        if (read.key == shown) {
+            read.unchanged = true;
+            return;
+        }
+        if (read.path.empty()) {
+            return;
+        }
+        auto stream = ReadPictureStream(read.path, read.why);
+        if (!stream) {
+            read.why = L"file " + read.why;
+            return;
+        }
+        PaintWallpaper(stream, monitor, screen, start, read);
+    } catch (winrt::hresult_error const& e) {
+        wchar_t code[16];
+        swprintf(code, std::size(code), L"%08X", (unsigned)e.code().value);
+        read.why = L"does not decode (" + std::wstring(code) + L")";
+        read.canvas = nullptr;
+    } catch (...) {
+        read.why = L"cannot be read";
+        read.canvas = nullptr;
+    }
+}
+
+
+// WALLPAPER FAILURE MARKER
+// Marks the wallpaper unreadable for the reason `why`, so Wallpaper shows
+// acrylic until a read succeeds, as the next opening tries (RequestWallpaper).
+void FailWallpaper(std::wstring const& why) {
+    g_wallpaperKey.clear();
+    g_wallpaperSurface = nullptr;
+    g_wallpaperNext = nullptr;
+    if (g_wallpaperFailed) {
+        return;
+    }
+    g_wallpaperFailed = true;
+    Log(L"[backdrop] wallpaper %s, showing acrylic", why.c_str());
+    // Waits for the dispatcher, as this can run inside ApplyTheme.
+    if (auto d = g_dispatcher) {
+        d.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
+            if (!g_unloading && g_injected) ApplyTheme();
+        });
+    }
+}
+
+
+// Start's rect on screen in px, and px per DIP, as AlignWallpaper last saw
+// them from PublishStartRect; an empty rect before the first.
+RECT g_wallpaperStart{};
+double g_wallpaperScale = 0;
+// How many wallpaper sprites ShowWallpaper has made, telling a new one apart.
+int g_wallpaperVisuals = 0;
+
+
+// WALLPAPER ALIGNER
+// Aligns the wallpaper canvas with the desktop around Start, whose rect is
+// `start` in px at `scale` px per DIP, cut to Start; reads the wallpaper
+// again (RequestWallpaper) when Start is on another monitor than the one read.
+void AlignWallpaper(RECT start, double scale) {
+    g_wallpaperStart = start;
+    g_wallpaperScale = scale;
+    if (scale <= 0 || IsRectEmpty(&start)) {
+        return;
+    }
+    // Checked during a read too, which then runs again after it.
+    MONITORINFO mi{sizeof mi};
+    if (g_layout.background == kWallpaper && g_backdropSprite &&
+        !g_wallpaperFailed && !IsRectEmpty(&g_wallpaperWanted) &&
+        GetMonitorInfoW(MonitorFromRect(&start, MONITOR_DEFAULTTONEAREST), &mi) &&
+        !EqualRect(&mi.rcMonitor, &g_wallpaperWanted)) {
+        RequestWallpaper();
+    }
+    if (!g_wallpaperVisual) {
+        return;
+    }
+    RECT const& m = g_wallpaperMonitor;
+    // What it was last aligned for, as Start lays out far more often than it
+    // moves.
+    static RECT placedStart{}, placedMonitor{};
+    static double placedScale = 0;
+    static int placedVisual = 0;
+    if (EqualRect(&start, &placedStart) && EqualRect(&m, &placedMonitor) &&
+        scale == placedScale && g_wallpaperVisuals == placedVisual) {
+        return;
+    }
+    placedStart = start;
+    placedMonitor = m;
+    placedScale = scale;
+    placedVisual = g_wallpaperVisuals;
+    float x = (float)((m.left - start.left) / scale);
+    float y = (float)((m.top - start.top) / scale);
+    float w = (float)((m.right - m.left) / scale);
+    float h = (float)((m.bottom - m.top) / scale);
+    float sw = (float)((start.right - start.left) / scale);
+    float sh = (float)((start.bottom - start.top) / scale);
+    g_wallpaperVisual.Offset({x, y, 0});
+    g_wallpaperVisual.Size({w, h});
+    // Metro's frame sets no clip on the backdrop sprite to cut it.
+    auto clip = g_wallpaperVisual.Clip().try_as<wc::InsetClip>();
+    if (!clip) {
+        clip = g_wallpaperVisual.Compositor().CreateInsetClip();
+        g_wallpaperVisual.Clip(clip);
+    }
+    clip.LeftInset((std::max)(0.0f, -x));
+    clip.TopInset((std::max)(0.0f, -y));
+    clip.RightInset((std::max)(0.0f, x + w - sw));
+    clip.BottomInset((std::max)(0.0f, y + h - sh));
+}
+
+
+// WALLPAPER SHOWER
+// Shows the wallpaper last read on the backdrop sprite, the canvas over the
+// desktop's color, which a solid color desktop shows alone; call only once a
+// read has succeeded.
+void ShowWallpaper() {
+    auto compositor = g_backdropSprite.Compositor();
+    if (!g_wallpaperVisual) {
+        g_wallpaperVisual = compositor.CreateSpriteVisual();
+        g_wallpaperVisuals++;
+        g_backdropSprite.Children().InsertAtTop(g_wallpaperVisual);
+    }
+    COLORREF c = g_wallpaperColor;
+    g_backdropSprite.Brush(compositor.CreateColorBrush(wui::ColorHelper::FromArgb(
+        0xFF, GetRValue(c), GetGValue(c), GetBValue(c))));
+    wc::CompositionSurfaceBrush brush{nullptr};
+    if (g_wallpaperSurface) {
+        brush = compositor.CreateSurfaceBrush(g_wallpaperSurface);
+        brush.Stretch(wc::CompositionStretch::Fill);
+    }
+    g_wallpaperVisual.Brush(brush);
+    AlignWallpaper(g_wallpaperStart, g_wallpaperScale);
+}
+
+
+// WALLPAPER DROPPER
+// Drops the wallpaper's sprite and canvas when the backdrop shows another.
+void DropWallpaper() {
+    if (g_wallpaperVisual && g_backdropSprite) {
+        g_backdropSprite.Children().Remove(g_wallpaperVisual);
+    }
+    g_wallpaperVisual = nullptr;
+    g_wallpaperSurface = nullptr;
+    g_wallpaperNext = nullptr;
+    g_wallpaperKey.clear();
+}
+
+
+// WALLPAPER ADOPTER
+// Adopts the read with key `key` of `monitor`, whose canvas is `surface`,
+// null for a solid `color` desktop, as the wallpaper shown, and shows it.
+void AdoptWallpaper(std::wstring const& key, RECT monitor, COLORREF color,
+                    xm::LoadedImageSurface const& surface) {
+    if (g_layout.background != kWallpaper || !g_backdropSprite) {
+        return;
+    }
+    // A throw here would end Start, as nothing above catches it.
+    try {
+        g_wallpaperKey = key;
+        g_wallpaperMonitor = monitor;
+        g_wallpaperColor = color;
+        g_wallpaperSurface = surface;
+        g_wallpaperFailed = false;
+        // Acrylic stood in until now, under acrylic's tint, so re-theme.
+        if (g_backdropShown != kWallpaper) {
+            ApplyTheme(false);
+        } else {
+            ShowWallpaper();
+        }
+    } catch (winrt::hresult_error const& e) {
+        FailWallpaper(L"cannot be shown (" + std::to_wstring(e.code().value) +
+                      L")");
+    }
+}
+
+
+// WALLPAPER TAKER
+// Takes a finished read of `monitor` (ReadWallpaper): shows it once its canvas
+// has loaded (AdoptWallpaper), marks it failed, or does nothing when it is
+// unchanged; then runs a read asked for meanwhile.
+void TakeWallpaper(WallpaperRead const& read, RECT monitor) {
+    g_wallpaperReading = false;
+    bool again = std::exchange(g_wallpaperAgain, false);
+    if (g_layout.background != kWallpaper || !g_backdropSprite) {
+        return;
+    }
+    if (!read.why.empty()) {
+        FailWallpaper(read.why);
+    } else if (!read.unchanged) {
+        PixelRect const &i = read.crop.image, &s = read.crop.start;
+        Log(L"[backdrop] wallpaper %s, position %d, color %06lX, image at "
+            L"%.0f,%.0f %.0fx%.0fpx, Start over its px %.0f,%.0f %.0fx%.0f",
+            read.path.empty() ? L"none (solid color)" : read.path.c_str(),
+            read.position, read.color, i.x, i.y, i.w, i.h, s.x, s.y, s.w, s.h);
+        g_wallpaperNext = nullptr;
+        if (!read.canvas) {
+            AdoptWallpaper(read.key, monitor, read.color, nullptr);
+        } else {
+            try {
+                g_wallpaperNext =
+                    xm::LoadedImageSurface::StartLoadFromStream(read.canvas);
+                g_wallpaperNext.LoadCompleted(
+                    [key = read.key, monitor, color = read.color](
+                        xm::LoadedImageSurface const& sender,
+                        xm::LoadedImageSourceLoadCompletedEventArgs const& e) {
+                        // A newer read, or a drop, has replaced this canvas.
+                        if (g_unloading || sender != g_wallpaperNext) {
+                            return;
+                        }
+                        g_wallpaperNext = nullptr;
+                        if (e.Status() == xm::LoadedImageSourceLoadStatus::Success) {
+                            AdoptWallpaper(key, monitor, color, sender);
+                        } else {
+                            FailWallpaper(L"canvas does not load");
+                        }
+                    });
+            } catch (winrt::hresult_error const& e) {
+                FailWallpaper(L"canvas cannot be loaded (" +
+                              std::to_wstring(e.code().value) + L")");
+            }
+        }
+    }
+    if (again) {
+        RequestWallpaper();
+    }
+}
+
+
+// WALLPAPER REQUESTER
+// Requests a read of the wallpaper on Start's monitor off the UI thread
+// (ReadWallpaper), shown when it finishes (TakeWallpaper); a request during
+// a read runs after it.
+void RequestWallpaper() {
+    if (g_wallpaperReading) {
+        g_wallpaperAgain = true;
+        return;
+    }
+    if (!g_dispatcher || g_unloading) {
+        return;
+    }
+    RECT start = g_wallpaperStart;
+    // The window, as the shell moves it to the opening monitor before Start
+    // lays out there and g_wallpaperStart follows.
+    HWND window = FindStartWindow();
+    HMONITOR hm = window ? MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST)
+                  : IsRectEmpty(&start)
+                      ? MonitorFromWindow(nullptr, MONITOR_DEFAULTTOPRIMARY)
+                      : MonitorFromRect(&start, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi{sizeof mi};
+    if (!GetMonitorInfoW(hm, &mi)) {
+        return;
+    }
+    RECT monitor = mi.rcMonitor;
+    g_wallpaperWanted = monitor;
+    RECT screen{GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN), 0, 0};
+    screen.right = screen.left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+    screen.bottom = screen.top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
+    g_wallpaperReading = true;
+    auto read = std::make_shared<WallpaperRead>();
+    std::wstring shown = g_wallpaperKey;
+    RunInBackground(
+        [read, monitor, screen, start, shown] {
+            ReadWallpaper(monitor, screen, start, shown, *read);
+        },
+        [read, monitor] { TakeWallpaper(*read, monitor); });
+}
+
+
 // BACKDROP SWITCHER
 // Switches the backdrop sprite to show `kind`, returning the Backdrop it
 // shows: acrylic where Windows lacks Mica's blurred wallpaper brush or there
-// is no usable picture, and Flat color while Transparency effects is off,
-// which a picture ignores.
+// is no usable picture or wallpaper read yet, and Flat color while
+// Transparency effects is off, which a picture and the wallpaper ignore.
 // On failure it drops the composition backdrop (DropBackdrop) and returns
 // what ApplyTheme's XAML fallback shows.
 int SwitchBackdrop(int kind) {
     std::wstring picture = kind == kPicture ? UsablePicture() : L"";
-    // A picture needs no blur, so Transparency effects never redraws it.
-    bool transparency = !picture.empty() || IsTransparencyOn();
+    bool wallpaper = kind == kWallpaper && !g_wallpaperKey.empty();
+    // Neither needs blur, so Transparency effects never redraws them.
+    bool transparency = !picture.empty() || wallpaper || IsTransparencyOn();
     if (kind == g_backdropAsked && transparency == g_backdropTransparency &&
-        picture == g_backdropPicture) {
+        picture == g_backdropPicture &&
+        wallpaper == g_backdropWallpaperReady) {
         return g_backdropShown;
     }
     try {
         auto compositor = g_backdropSprite.Compositor();
         wc::CompositionBrush brush{nullptr};
-        int shown = kind == kPicture && picture.empty() ? kAcrylic : kind;
-        if (kind == kPicture && picture.empty()) {
-            Log(L"[backdrop] no picture to show, using acrylic");
+        bool missing = (kind == kPicture && picture.empty()) ||
+                       (kind == kWallpaper && !wallpaper);
+        int shown = missing ? kAcrylic : kind;
+        // Not read yet, rather than unreadable, so TakeWallpaper will show it.
+        bool waiting = kind == kWallpaper && !wallpaper && !g_wallpaperFailed;
+        if (missing) {
+            Log(L"[backdrop] no %s to show, using acrylic",
+                kind == kPicture ? L"picture"
+                : waiting        ? L"wallpaper read yet"
+                                 : L"readable wallpaper");
         }
         if (!transparency) {
             shown = kFlat;
+        }
+        if (shown != kWallpaper && !waiting) {
+            DropWallpaper();
+        }
+        if (waiting && !g_wallpaperReading && !g_wallpaperNext) {
+            RequestWallpaper();
         }
         if (shown == kPicture) {
             brush = PictureBrush(compositor, picture);
@@ -19773,19 +23468,25 @@ int SwitchBackdrop(int kind) {
             brush = BackdropEffectBrush(compositor);
         }
         // Flat needs no brush, and a collapsed host costs DWM no blur.
-        g_backdropSprite.Brush(brush);
+        if (shown == kWallpaper) {
+            ShowWallpaper();
+        } else {
+            g_backdropSprite.Brush(brush);
+        }
         g_blurHost.Visibility(shown == kFlat ? Visibility::Collapsed
                                              : Visibility::Visible);
         g_backdropAsked = kind;
         g_backdropTransparency = transparency;
         g_backdropShown = shown;
         g_backdropPicture = picture;
+        g_backdropWallpaperReady = wallpaper;
         Log(L"[backdrop] asked %s, showing %s (%s), transparency effects %s",
             kChoices[2].names[kind], kChoices[2].names[shown],
-            shown == kAcrylic   ? L"backdrop brush, blurred and saturated"
-            : shown == kMica    ? L"blurred wallpaper brush"
-            : shown == kPicture ? picture.c_str()
-                                : L"no brush",
+            shown == kAcrylic     ? L"backdrop brush, blurred and saturated"
+            : shown == kMica      ? L"blurred wallpaper brush"
+            : shown == kPicture   ? picture.c_str()
+            : shown == kWallpaper ? L"the desktop wallpaper, unblurred"
+                                  : L"no brush",
             transparency ? L"on" : L"off");
     } catch (winrt::hresult_error const& e) {
         Log(L"[backdrop] switching to %s failed, using XAML acrylic: %08X",
@@ -19831,7 +23532,7 @@ void BuildBackdrop() {
         g_root.Children().Append(blurHost);
         g_root.Children().Append(tint);
         // Makes the first brush here, as a failing one drops the backdrop.
-        SwitchBackdrop(g_layout.background.value);
+        SwitchBackdrop(g_layout.background);
     } catch (winrt::hresult_error const& e) {
         Log(L"[backdrop] composition backdrop failed, using acrylic: %08X",
             e.code().value);
@@ -19848,7 +23549,7 @@ void BuildBackdrop() {
 void RoundFrame() {
     // Full screen meets the screen's edges, where rounding would show gaps.
     float radius =
-        g_layout.tileStyle.value == kFluent && !IsFullScreen() ? kFrameRadius : 0;
+        g_layout.tileStyle == kFluent && !IsFullScreen() ? kFrameRadius : 0;
     auto corners = CornerRadiusHelper::FromUniformRadius(radius);
     g_root.CornerRadius(corners);
     for (auto const& tint : {g_tintLayer, g_pictureTint}) {
@@ -19945,7 +23646,7 @@ void ApplyTheme(bool dialog) {
     if (!g_root) {
         return;
     }
-    int asked = g_layout.background.value;
+    int asked = g_layout.background;
     int shown = g_tintLayer ? SwitchBackdrop(asked)
                             : asked == kFlat ? kFlat : kAcrylic;
     // Checked after SwitchBackdrop, which drops the composition backdrop when
@@ -19968,12 +23669,12 @@ void ApplyTheme(bool dialog) {
             tint.A = g_dark ? 0xCC : 0x80;
         } else if (shown == kAcrylic) {
             tint.A = g_dark ? 0xA6 : 0x99;
-        } else if (shown == kPicture) {
-            tint.A = g_dark ? kPictureTintDark : kPictureTintLight;
+        } else if (shown == kPicture || shown == kWallpaper) {
+            tint.A = PictureTint();
         }
         g_tintLayer.Background(xm::SolidColorBrush(tint));
     } else if (shown == kPicture) {
-        tint.A = g_dark ? kPictureTintDark : kPictureTintLight;
+        tint.A = PictureTint();
         g_pictureTint.Background(xm::SolidColorBrush(tint));
     } else if (shown == kFlat) {
         g_root.Background(xm::SolidColorBrush(tint));
@@ -20036,17 +23737,18 @@ void ApplyScreenMode() {
 
 
 // APPEARANCE APPLIER
-// Applies a theme, tile style, background, full screen or icon style change
-// at once, without restarting Start: re-themes the root and redraws the
-// tiles, and the list where glass icons change it.
+// Applies a theme, tile style, background, full screen, icon style or live
+// tile animation change at once, without restarting Start: re-themes the
+// root and redraws the tiles, and the list where glass icons change it.
 void ApplyAppearance() {
     Log(L"[theme] theme %s, tiles %s, background %s, full screen %s, "
-        L"icons %s",
-        kChoices[0].names[g_layout.theme.value],
-        kChoices[1].names[g_layout.tileStyle.value],
-        kChoices[2].names[g_layout.background.value],
-        kChoices[kFullScreenChoice].names[g_layout.fullScreen.value],
-        kChoices[kIconStyleChoice].names[g_layout.iconStyle.value]);
+        L"icons %s, live tiles %s",
+        kChoices[0].names[g_layout.theme],
+        kChoices[1].names[g_layout.tileStyle],
+        kChoices[2].names[g_layout.background],
+        kChoices[kFullScreenChoice].names[g_layout.fullScreen],
+        kChoices[kIconStyleChoice].names[g_layout.iconStyle],
+        kChoices[kAnimationChoice].names[g_layout.tileAnimation]);
     // First, as the frame's corners follow it (RoundFrame).
     ApplyScreenMode();
     ApplyTheme();
@@ -20067,12 +23769,22 @@ void ApplyAppearance() {
 }
 
 
+// APPEARANCE CHOOSER
+// Chooses value `value` of kChoices[`choice`], saves it and applies it at once
+// (ApplyAppearance).
+void ChooseAppearance(int choice, int value) {
+    g_layout.*kChoices[choice].field = value;
+    if (g_layoutLoaded) {
+        SaveLayout();
+    }
+    ApplyAppearance();
+}
+
+
 // BACKGROUND PICTURE CHOOSER
 // Chooses `text`, a picture's path or http(s) URL, as the background picture
 // and shows it, turning Background to Picture, or clears it for blank text;
 // returns false, changing nothing, for text naming no picture (PictureSource).
-// Like Customize Start's choices, it holds until the backgroundPicture
-// setting next changes.
 bool ChooseBackgroundPicture(std::wstring const& text) {
     std::wstring picture = PictureSource(text);
     bool blank = Trim(text).empty();
@@ -20083,9 +23795,9 @@ bool ChooseBackgroundPicture(std::wstring const& text) {
     // Chosen again, even the same picture loads afresh.
     g_pictureFailed.clear();
     g_backdropAsked = -1;
-    bool switched = !blank && g_layout.background.value != kPicture;
+    bool switched = !blank && g_layout.background != kPicture;
     if (switched) {
-        g_layout.background.value = kPicture;
+        g_layout.background = kPicture;
     }
     Log(L"[backdrop] picture chosen: %s", blank ? L"none" : picture.c_str());
     if (g_layoutLoaded) {
@@ -20146,43 +23858,1729 @@ void OnColorValuesChanged() {
 // (ApplyAppearance), which also redraws the dialog in a new theme or style.
 void PreviewAppearance(int choice, int value) {
     auto& c = g_layout.*kChoices[choice].field;
-    if (c.value != value) {
-        c.value = value;
+    if (c != value) {
+        c = value;
         ApplyAppearance();
     }
 }
 
 
+// TILES PER GROUP PREVIEWER
+// Previews Tiles per group as `cells` across a group without saving it:
+// reflows the tiles into it, or on a return to `opening`, the cells on the
+// dialog's opening, restores `tileCells`, the tiles' cells then.
+void PreviewGroupCells(int cells, int opening, TileCells const& tileCells) {
+    if (cells == g_layout.groupCells) {
+        return;
+    }
+    g_layout.groupCells = cells;
+    // Synced here rather than by RenderTiles, which would save the reflow.
+    SyncGrid(cells != opening);
+    // Reflowing back would not undo the first reflow exactly, and only the
+    // cells go back, so a tile pinned or unpinned meanwhile stays so.
+    if (cells == opening) {
+        RestoreTileCells(g_layout.groups, tileCells);
+    }
+    RedrawTiles();
+}
+
+
+// A layout an import offers, held until its dialog's Import button takes it
+// in (ShowImportDialog).
+struct ImportOffer {
+    Layout layout;
+    int cells = 6;        // the cells across a group its tiles are arranged for
+    std::wstring source;  // where it came from, as the dialog names it
+    std::wstring note;    // what could not be read, "" for nothing
+    bool whole = true;    // a layout file, whose Replace takes its appearance
+    // Group columns its groups ask for, taken unless adding; 0 for none.
+    int columns = 0;
+    // What it is, for the log, which never names a file.
+    std::wstring origin = L"a layout file";
+};
+
+// What the Layout file rows of Customize Start last did, shown under each
+// row's description; cleared as the dialog opens.
+std::wstring g_exportNote;
+std::wstring g_importNote;
+
+
+// TILE INSTALL CHECKER
+// Checks whether a tile's app is installed, as ReconcileMissingTiles judges
+// it, every tile counting while the apps are not yet known.
+bool TileInstalled(std::wstring const& id) {
+    return IsAppless(id) || g_names.empty() || g_names.contains(id);
+}
+
+
+// INSTALLED TILE COUNTER
+// Counts the tiles of `layout`, hidden ones included, whose app is installed
+// (TileInstalled), which an import needs one of to change the layout.
+size_t CountInstalledTiles(Layout const& layout) {
+    size_t n = 0;
+    for (auto const& g : layout.groups) {
+        for (auto const* list : {&g.tiles, &g.missing}) {
+            for (auto const& t : *list) n += TileInstalled(t.id);
+        }
+    }
+    return n;
+}
+
+
+void ForgetFirstWelcome();
+
+
+// IMPORT APPLIER
+// Applies `offer` to g_layout as ImportLayout's `mode`, with its group
+// columns unless adding, logging what it took and left out, then shows and
+// saves the result.
+void ApplyImport(ImportOffer offer, int mode) {
+    auto result = ImportLayout(g_layout, std::move(offer.layout), offer.cells,
+                               mode, TileInstalled);
+    std::wstring absent;
+    for (auto const& id : result.absent) {
+        // A desktop id is a path, whose folders may name another PC's user.
+        absent += (absent.empty() ? L"" : L", ") +
+                  id.substr(id.find_last_of(L"\\/") + 1);
+    }
+    Log(L"[layout] imported %s by %s: %d groups, %d tiles, %d already pinned; "
+        L"not installed: %s",
+        offer.origin.c_str(), mode == kImportAdd ? L"adding" : L"replacing",
+        result.groups, result.tiles, result.pinned,
+        absent.empty() ? L"none" : absent.c_str());
+    g_layoutLoaded = true;
+    // The layout is chosen, so a first run's welcome screen is not needed.
+    g_welcomeDue = false;
+    ForgetFirstWelcome();
+    bool widen = mode != kImportAdd && offer.columns > 0;
+    if (widen) {
+        g_layout.columns = std::clamp(offer.columns, 1, kMaxColumns);
+    }
+    if (mode == kImportReplace || widen) {
+        // Chosen anew, so even the same picture loads afresh.
+        g_pictureFailed.clear();
+        g_backdropAsked = -1;
+        // Not reflowed: ImportLayout arranged the tiles for the new cells.
+        SyncGrid(false);
+        ApplyAppearance();
+        FitStart();
+    }
+    Commit();
+}
+
+
+// IMPORT DIALOG SHOWER
+// Shows the Import layout dialog for `offer`: what it holds and leaves out,
+// and whether to add its groups or replace the layout; Import applies it
+// (ApplyImport), and Cancel changes nothing.
+void ShowImportDialog(std::shared_ptr<ImportOffer> const& offer) {
+    auto replace = std::make_shared<bool>(false);
+    auto page = std::make_shared<SettingsPage>();
+    page->fill = [offer, replace](xc::StackPanel const& rows) {
+        size_t groups = 0, tiles = 0;
+        std::set<std::wstring> absent;
+        for (auto const& g : offer->layout.groups) {
+            size_t here = 0;
+            for (auto const* list : {&g.tiles, &g.missing}) {
+                for (auto const& t : *list) {
+                    if (TileInstalled(t.id)) {
+                        here++;
+                    } else {
+                        absent.insert(t.id);
+                    }
+                }
+            }
+            groups += here > 0;
+            tiles += here;
+        }
+        std::wstring summary = CountText(groups, L"group") + L" holding " +
+                               CountText(tiles, L"tile") + L".";
+        if (!absent.empty()) {
+            summary += L" " + CountText(absent.size(), L"app") +
+                       L" not installed on this PC " +
+                       (absent.size() == 1 ? L"is" : L"are") + L" left out.";
+        }
+        if (!offer->note.empty()) {
+            summary += L"\n" + offer->note;
+        }
+        rows.Children().Append(SettingsHeading(offer->source, true));
+        rows.Children().Append(RowCard(L"What it holds", summary, nullptr));
+        rows.Children().Append(RowCard(
+            L"Import as",
+            std::wstring(L"Add puts its groups after yours, leaving out apps "
+                         L"you have pinned already. Replace puts its groups "
+                         L"in place of yours") +
+                (offer->whole ? L", with its appearance choices." : L"."),
+            SettingsDropdown({L"Add its groups", L"Replace my layout"},
+                             *replace ? 1 : 0,
+                             [replace](int v) { *replace = v == 1; })));
+    };
+    page->ok = [offer, replace] {
+        int mode = !*replace     ? kImportAdd
+                   : offer->whole ? kImportReplace
+                                  : kImportGroups;
+        // Its callers refuse such an offer; the apps may have gone since.
+        if (mode != kImportAdd && !CountInstalledTiles(offer->layout)) {
+            Log(L"[layout] import refused: no app installed on this PC");
+            return;
+        }
+        ApplyImport(std::move(*offer), mode);
+    };
+    ShowSettings(L"Import layout", page, L"Import");
+}
+
+
+// IMPORT OFFERER
+// Offers `offer` for import, first closing Customize Start with its changes
+// kept (SubmitSettings) when `from` is that dialog and it still shows; drops
+// it while Customize Start refuses a text box's text or another dialog shows.
+void OfferImport(std::shared_ptr<DialogSpec> const& from,
+                 std::shared_ptr<ImportOffer> const& offer) {
+    if (from && g_dialogSpec == from) {
+        SubmitSettings();
+        if (g_dialogSpec == from) {
+            return;
+        }
+    }
+    // Replacing it would skip its cancel, leaving its previews unsaved.
+    if (g_dialogSpec) {
+        Log(L"[layout] import of %s dropped: %s shows", offer->origin.c_str(),
+            g_dialogSpec->title.c_str());
+        return;
+    }
+    ShowImportDialog(offer);
+}
+
+
+// One entry of Windows 11's Pinned list, as its Start layout export writes it.
+struct StartPin {
+    std::wstring id;    // a packaged or desktop app's id, "" for a shortcut
+    std::wstring link;  // a shortcut's path, environment variables unexpanded
+};
+
+// The class behind Export-StartLayout, in StartTileData.dll, and the
+// interface whose first method exports Start's Pinned list to a JSON file.
+const CLSID kClsidStartLayoutCmdlet = {
+    0x75AB852C, 0x0441, 0x46D4, {0xA2, 0x05, 0xEF, 0x0A, 0x33, 0xF9, 0x82, 0x55}};
+const IID kIidStartLayoutCmdlet = {
+    0x0BAC4102, 0x61E9, 0x48A5, {0x93, 0xDD, 0xD2, 0x95, 0xAB, 0xA6, 0x53, 0x69}};
+struct IStartLayoutCmdlet : ::IUnknown {
+    virtual HRESULT STDMETHODCALLTYPE ExportStartLayout(LPCWSTR path) = 0;
+};
+
+
+// START PIN PARSER
+// Parses Windows 11's Start layout export, {"pinnedList": [...]}, into its
+// pins in order, counting in `skipped` the entries that name no app, such
+// as a pinned website; nullopt when it does not parse.
+std::optional<std::vector<StartPin>> ParseStartPins(std::string const& utf8,
+                                                    int& skipped) {
+    skipped = 0;
+    wj::JsonObject root{nullptr};
+    if (!wj::JsonObject::TryParse(winrt::to_hstring(utf8), root)) {
+        return std::nullopt;
+    }
+    std::vector<StartPin> pins;
+    try {
+        for (auto const& v : root.GetNamedArray(L"pinnedList", wj::JsonArray())) {
+            auto entry = v.GetObject();
+            StartPin pin;
+            pin.id = entry.GetNamedString(L"packagedAppId",
+                                          entry.GetNamedString(L"desktopAppId", L""));
+            pin.link = entry.GetNamedString(L"desktopAppLink", L"");
+            if (pin.id.empty() && pin.link.empty()) {
+                skipped++;
+            } else {
+                pins.push_back(std::move(pin));
+            }
+        }
+    } catch (winrt::hresult_error const&) {
+        return std::nullopt;
+    }
+    return pins;
+}
+
+
+// START PIN MATCHER
+// Matches `pin` to an app in `names`, ids to display names: by its own id,
+// else by its shortcut's AppUserModelID `aumid`, its target `target` in
+// `targets` (lowercased target paths to ids), or its file name as an app's
+// name, case ignored throughout; "" when none matches.
+std::wstring MatchStartPin(StartPin const& pin, std::wstring const& aumid,
+                           std::wstring const& target,
+                           std::map<std::wstring, std::wstring> const& names,
+                           std::map<std::wstring, std::wstring> const& targets) {
+    for (auto const* id : {&pin.id, &aumid}) {
+        if (id->empty()) continue;
+        if (names.contains(*id)) return *id;
+        for (auto const& [known, name] : names) {
+            if (_wcsicmp(known.c_str(), id->c_str()) == 0) return known;
+        }
+    }
+    if (!target.empty()) {
+        if (auto it = targets.find(Lower(target)); it != targets.end()) {
+            return it->second;
+        }
+    }
+    if (!pin.link.empty()) {
+        std::wstring file = pin.link.substr(pin.link.find_last_of(L"\\/") + 1);
+        if (file.size() > 4 && _wcsicmp(file.c_str() + file.size() - 4, L".lnk") == 0) {
+            file.resize(file.size() - 4);
+        }
+        for (auto const& [known, name] : names) {
+            if (_wcsicmp(name.c_str(), file.c_str()) == 0) return known;
+        }
+    }
+    return {};
+}
+
+
+// START PINS EXPORTER
+// Exports Windows 11's Pinned list to JSON file `path` through the class
+// behind Export-StartLayout, else, should that fail, by running
+// Export-StartLayout in PowerShell; returns true once the file is there.
+bool ExportStartPins(std::wstring const& path) {
+    winrt::com_ptr<IStartLayoutCmdlet> cmdlet;
+    HRESULT hr = CoCreateInstance(kClsidStartLayoutCmdlet, nullptr,
+                                  CLSCTX_INPROC_SERVER, kIidStartLayoutCmdlet,
+                                  cmdlet.put_void());
+    if (SUCCEEDED(hr)) {
+        hr = cmdlet->ExportStartLayout(path.c_str());
+    }
+    Log(L"[import] Windows' Start layout export: %08X", hr);
+    if (SUCCEEDED(hr) && GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        return true;
+    }
+    wchar_t system[MAX_PATH];
+    UINT length = GetSystemDirectoryW(system, MAX_PATH);
+    if (!length || length >= MAX_PATH || path.find(L'\'') != std::wstring::npos) {
+        return false;
+    }
+    std::wstring exe = std::wstring(system) +
+                       L"\\WindowsPowerShell\\v1.0\\powershell.exe";
+    std::wstring command = L"\"" + exe +
+                           L"\" -NoProfile -NonInteractive -Command "
+                           L"\"Export-StartLayout -Path '" + path + L"'\"";
+    STARTUPINFOW si{sizeof(si)};
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        Log(L"[import] cannot run Export-StartLayout: %u", GetLastError());
+        return false;
+    }
+    DWORD waited = WaitForSingleObject(pi.hProcess, 30000);
+    DWORD code = 0;
+    GetExitCodeProcess(pi.hProcess, &code);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    bool there = GetFileAttributesW(path.c_str()) != INVALID_FILE_ATTRIBUTES;
+    Log(L"[import] Export-StartLayout %s, exit %u, file %s",
+        waited == WAIT_OBJECT_0 ? L"finished" : L"timed out", code,
+        there ? L"written" : L"missing");
+    return there;
+}
+
+
+// START TREE ITEMS SURVEYOR
+// Surveys the item lists in Start's own tree for the log: each ItemsControl's
+// class, name, item count and first item's class, for finding where Windows
+// keeps its Pinned folders (#65).
+void SurveyStartItems() {
+    if (!g_frameRoot) {
+        return;
+    }
+    std::wstring list;
+    SearchStartTree(g_frameRoot, [&](DependencyObject const& d) {
+        if (auto items = d.try_as<xc::ItemsControl>()) {
+            auto all = items.Items();
+            list += (list.empty() ? L"" : L"; ") +
+                    std::wstring(winrt::get_class_name(items)) + L"#" +
+                    std::wstring(items.Name()) + L" " +
+                    std::to_wstring(all.Size()) + L" items" +
+                    (all.Size() ? L" of " + std::wstring(winrt::get_class_name(
+                                                all.GetAt(0)))
+                                : L"");
+        }
+        return false;
+    });
+    Log(L"[import] item lists in Start's tree: %s",
+        list.empty() ? L"none" : list.c_str());
+    SurveyStartTree(L"import", {L"pinned", L"folder"});
+}
+
+
+// What an import read on a thread of its own: the offer, or an error to show.
+struct ImportRead {
+    std::shared_ptr<ImportOffer> offer;
+    std::wstring error;
+};
+
+
+// IMPORT THREAD STARTER
+// Starts `read` on a thread of its own, COM initialized, with a copy of the
+// apps' names, and hands what it read to `done` on Start's UI thread;
+// returns false when it could not start.
+bool ReadImportAsync(
+    std::function<ImportRead(std::map<std::wstring, std::wstring> const&)> read,
+    std::function<void(ImportRead)> done) {
+    auto dispatcher = g_dispatcher;
+    if (!dispatcher || g_unloading) {
+        return false;
+    }
+    std::thread([read = std::move(read), done = std::move(done), dispatcher,
+                 names = g_names]() mutable {
+        HRESULT init = CoInitializeEx(
+            nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        // Uninitializes last, after every COM release below.
+        struct ComScope {
+            bool on;
+            ~ComScope() {
+                if (on) CoUninitialize();
+            }
+        } com{SUCCEEDED(init)};
+        auto disp = std::move(dispatcher);
+        ImportRead got;
+        // An exception escaping a std::thread would end Start.
+        try {
+            got = read(names);
+        } catch (...) {
+            got = {nullptr, L"It could not be read."};
+            if (!g_unloading) Log(L"[import] reading thread threw");
+        }
+        if (g_unloading) {
+            return;
+        }
+        try {
+            disp.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
+                          [done = std::move(done), got = std::move(got)] {
+                if (!g_unloading) done(got);
+            });
+        } catch (...) {
+        }
+    }).detach();
+    return true;
+}
+
+
+// START PINS RESOLVER
+// Resolves each of `pins` to an installed app's id in `names`
+// (MatchStartPin), reading a shortcut pin's app id and target from the
+// shortcut; gives an id per pin, "" for none, and adds each unmatched pin's
+// id or shortcut file name to `unmatched`.
+std::vector<std::wstring> ResolveStartPins(
+    std::vector<StartPin> const& pins,
+    std::map<std::wstring, std::wstring> const& names,
+    std::vector<std::wstring>& unmatched) {
+    std::vector<std::wstring> ids(pins.size());
+    // Desktop apps' shortcut targets, read only when a pin is a shortcut.
+    std::map<std::wstring, std::wstring> targets;
+    if (std::any_of(pins.begin(), pins.end(),
+                    [](StartPin const& p) { return !p.link.empty(); })) {
+        for (auto const& [id, name] : names) {
+            if (g_unloading) return ids;
+            if (id.find(L'!') != std::wstring::npos) continue;
+            std::wstring target =
+                ItemString(ParseAppItem(id).get(), kPkeyLinkTarget);
+            if (!target.empty()) targets.emplace(Lower(target), id);
+        }
+    }
+    for (size_t i = 0; i < pins.size() && !g_unloading; i++) {
+        auto const& pin = pins[i];
+        std::wstring aumid, target;
+        if (!pin.link.empty()) {
+            wchar_t full[MAX_PATH];
+            DWORD len =
+                ExpandEnvironmentStringsW(pin.link.c_str(), full, MAX_PATH);
+            winrt::com_ptr<IShellItem2> item;
+            if (len && len <= MAX_PATH &&
+                SUCCEEDED(SHCreateItemFromParsingName(
+                    full, nullptr, IID_PPV_ARGS(item.put())))) {
+                aumid = ItemString(item.get(), kPkeyAppUserModelId);
+                target = ItemString(item.get(), kPkeyLinkTarget);
+            }
+        }
+        ids[i] = MatchStartPin(pin, aumid, target, names, targets);
+        if (ids[i].empty()) {
+            // A shortcut's file name alone, as its folder may name the user.
+            std::wstring const& what = pin.id.empty() ? pin.link : pin.id;
+            unmatched.push_back(what.substr(what.find_last_of(L"\\/") + 1));
+        }
+    }
+    return ids;
+}
+
+
+// UNMATCHED PIN LISTER
+// Lists unmatched pins for the log, "none" for no pins.
+std::wstring ListUnmatched(std::vector<std::wstring> const& unmatched) {
+    std::wstring list;
+    for (auto const& u : unmatched) {
+        list += (list.empty() ? L"" : L", ") + u;
+    }
+    return list.empty() ? L"none" : list;
+}
+
+
+// LEFT OUT NOTE WORDER
+// Words an import's note that `n` of its `what`s, not installed apps, are
+// left out; "" for none.
+std::wstring LeftOutNote(size_t n, std::wstring const& what) {
+    if (!n) return {};
+    wchar_t const* verb = n == 1 ? L"is" : L"are";
+    return CountText(n, what) + L" that " + verb + L" not an installed app " +
+           verb + L" left out.";
+}
+
+
+// WINDOWS PINS READER
+// Reads Windows 11's Pinned list (ExportStartPins) and matches each pin to an
+// app (ResolveStartPins), offering the apps as one Pinned group of Medium
+// tiles; for ReadImportAsync's thread.
+//
+// TODO: make each of Windows' Pinned folders a group (#65), once
+// SurveyStartItems' log shows where Start keeps them.
+ImportRead ReadWindowsPins(std::map<std::wstring, std::wstring> const& names) {
+    wchar_t temp[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, temp);
+    // Named for its thread, as two reads can overlap.
+    std::wstring path = std::wstring(temp, n && n < MAX_PATH ? n : 0) +
+                        L"metrology-start-pins-" +
+                        std::to_wstring(GetCurrentThreadId()) + L".json";
+    DeleteFileW(path.c_str());
+    std::string utf8;
+    std::optional<std::vector<StartPin>> pins;
+    int skipped = 0;
+    if (ExportStartPins(path) && ReadWholeFile(path, utf8) == FileRead::Read) {
+        pins = ParseStartPins(utf8, skipped);
+    }
+    DeleteFileW(path.c_str());
+    if (!pins) {
+        return {nullptr, L"Windows' Pinned list could not be read."};
+    }
+    std::vector<std::wstring> unmatched;
+    auto ids = ResolveStartPins(*pins, names, unmatched);
+    Group g{L"Pinned", 0, {}};
+    std::set<std::wstring> seen;
+    for (auto const& id : ids) {
+        if (!id.empty() && seen.insert(id).second) {
+            g.tiles.push_back(NewTile(id, 1));
+        }
+    }
+    Log(L"[import] Windows 11 Pinned list: %zu pins, %zu matched, %d not "
+        L"apps; not installed: %s",
+        pins->size(), g.tiles.size(), skipped, ListUnmatched(unmatched).c_str());
+    if (g.tiles.empty()) {
+        return {nullptr, L"Windows' Pinned list holds no installed app."};
+    }
+    auto offer = std::make_shared<ImportOffer>();
+    offer->layout.groups.push_back(std::move(g));
+    offer->whole = false;
+    offer->source = L"Windows 11 Start";
+    offer->origin = L"Windows 11 Start";
+    offer->note = L"Windows' Pinned folders are not read yet, so every pin "
+                  L"goes in one group.";
+    std::wstring left = LeftOutNote(unmatched.size() + skipped, L"pin");
+    if (!left.empty()) offer->note += L" " + left;
+    return {offer, {}};
+}
+
+
+// One tile of a Windows 10 Start layout, its app not matched yet.
+struct Win10Tile {
+    StartPin pin;
+    int size = 1;  // a kSizeNames index
+    int row = -1;  // its cell in its group, -1 for none, as in a tile folder
+    int col = -1;
+};
+
+// One tile group of a Windows 10 Start layout.
+struct Win10Group {
+    std::wstring name;
+    int column = -1;  // its group column, -1 where the source keeps none
+    int top = 0;      // its first cell row in that column
+    std::vector<Win10Tile> tiles;
+};
+
+// A Windows 10 Start layout, from LayoutModification.xml or the tile grid.
+struct Win10Layout {
+    int cells = 6;  // cells across a group
+    std::vector<Win10Group> groups;
+    // Kinds of tile left out, such as SecondaryTile, and how many of each.
+    std::map<std::wstring, int> skipped;
+};
+
+
+// WINDOWS 10 TILE SIZER
+// Sizes a Windows 10 tile `w` cells wide and `h` tall as a kSizeNames index,
+// Medium for a size Start has none of, such as the schema's 2x4.
+int Win10Size(int w, int h) {
+    if (w == 1 && h == 1) return 0;
+    if (w == 4 && h == 2) return 2;
+    if (w == 4 && h == 4) return 3;
+    return 1;
+}
+
+
+// START LAYOUT XML PARSER
+// Parses a Windows 10 LayoutModification.xml, as Export-StartLayout or an
+// organization writes it, in UTF-8 or UTF-16: each start:Group with its
+// apps' tiles, a tile folder's tiles flattened into its group, other tiles
+// counted in `skipped`; nullopt when it is not XML or has no group.
+std::optional<Win10Layout> ParseStartLayoutXml(std::string const& bytes) {
+    std::string utf8 = bytes;
+    if (bytes.size() >= 2 && (uint8_t)bytes[0] == 0xFF &&
+        (uint8_t)bytes[1] == 0xFE) {
+        std::wstring wide((bytes.size() - 2) / 2, L'\0');
+        memcpy(wide.data(), bytes.data() + 2, wide.size() * 2);
+        utf8 = winrt::to_string(wide);
+    }
+    utf8 = StripDoctype(utf8);
+    if (utf8.starts_with("\xEF\xBB\xBF")) {
+        utf8.erase(0, 3);
+    }
+    // Its encoding names the file's bytes, which a string no longer has.
+    if (utf8.starts_with("<?xml")) {
+        size_t end = utf8.find("?>");
+        utf8.erase(0, end == std::string::npos ? utf8.size() : end + 2);
+    }
+    wx::XmlDocument doc;
+    try {
+        wx::XmlLoadSettings settings;
+        settings.ResolveExternals(false);
+        doc.LoadXml(winrt::to_hstring(utf8), settings);
+    } catch (winrt::hresult_error const&) {
+        return std::nullopt;
+    }
+    // An element's name without its namespace prefix.
+    auto local = [](wx::IXmlNode const& node) {
+        std::wstring name(node.NodeName());
+        return name.substr(name.find(L':') + 1);
+    };
+    Win10Layout layout;
+    bool any = false;
+    // Adds tile `el` to `group`, or a folder's tiles, those without cells.
+    std::function<void(wx::IXmlNode const&, Win10Group&, bool)> addTile =
+        [&](wx::IXmlNode const& el, Win10Group& group, bool inFolder) {
+            std::wstring kind = local(el);
+            if (kind == L"Folder") {
+                for (auto const& c : el.ChildNodes()) {
+                    if (c.NodeType() == wx::NodeType::ElementNode) {
+                        addTile(c, group, true);
+                    }
+                }
+                return;
+            }
+            Win10Tile tile;
+            if (kind == L"Tile") {
+                tile.pin.id = Trim(Attr(el, L"AppUserModelID"));
+            } else if (kind == L"DesktopApplicationTile") {
+                tile.pin.id = Trim(Attr(el, L"DesktopApplicationID"));
+                tile.pin.link = Trim(Attr(el, L"DesktopApplicationLinkPath"));
+            }
+            if (tile.pin.id.empty() && tile.pin.link.empty()) {
+                layout.skipped[kind]++;
+                return;
+            }
+            std::wstring size = Attr(el, L"Size");
+            size_t x = size.find(L'x');
+            if (x != std::wstring::npos) {
+                tile.size = Win10Size(_wtoi(size.c_str()),
+                                      _wtoi(size.c_str() + x + 1));
+            }
+            if (!inFolder) {
+                std::wstring row = Attr(el, L"Row"), col = Attr(el, L"Column");
+                tile.row = row.empty() ? -1 : std::max(0, _wtoi(row.c_str()));
+                tile.col = col.empty() ? -1 : std::max(0, _wtoi(col.c_str()));
+            }
+            group.tiles.push_back(std::move(tile));
+        };
+    // Walks every element in document order, so groups keep theirs.
+    std::function<void(wx::IXmlNode const&)> walk =
+        [&](wx::IXmlNode const& node) {
+            for (auto const& c : node.ChildNodes()) {
+                if (c.NodeType() != wx::NodeType::ElementNode) continue;
+                std::wstring name = local(c);
+                if (name == L"LayoutOptions" || name == L"StartLayout") {
+                    std::wstring width =
+                        Attr(c, name == L"LayoutOptions"
+                                    ? L"StartTileGroupCellWidth"
+                                    : L"GroupCellWidth");
+                    if (!width.empty()) {
+                        layout.cells = _wtoi(width.c_str()) == 8 ? 8 : 6;
+                    }
+                }
+                if (name != L"Group") {
+                    walk(c);
+                    continue;
+                }
+                any = true;
+                Win10Group group;
+                group.name = Attr(c, L"Name");
+                for (auto const& t : c.ChildNodes()) {
+                    if (t.NodeType() == wx::NodeType::ElementNode) {
+                        addTile(t, group, false);
+                    }
+                }
+                layout.groups.push_back(std::move(group));
+            }
+        };
+    walk(doc);
+    if (!any) {
+        return std::nullopt;
+    }
+    return layout;
+}
+
+
+// Bond's Compact Binary type ids, the low 5 bits of each field's header.
+enum BondType {
+    kBondStop = 0,
+    kBondStopBase = 1,
+    kBondBool = 2,
+    kBondUInt8 = 3,
+    kBondUInt16 = 4,
+    kBondUInt32 = 5,
+    kBondUInt64 = 6,
+    kBondFloat = 7,
+    kBondDouble = 8,
+    kBondString = 9,
+    kBondStruct = 10,
+    kBondList = 11,
+    kBondSet = 12,
+    kBondMap = 13,
+    kBondInt8 = 14,
+    kBondInt16 = 15,
+    kBondInt32 = 16,
+    kBondInt64 = 17,
+    kBondWString = 18,
+};
+
+// A reader of Bond's Compact Binary v1, the encoding of the CloudStore's
+// Data values; a read past the end, or of a malformed value, sets `bad` and
+// reads zeros from then on.
+struct BondReader {
+    std::string_view data;
+    size_t pos = 0;
+    bool bad = false;
+
+    // BYTE READER
+    // Reads one byte.
+    uint8_t Byte() {
+        if (bad || pos >= data.size()) {
+            bad = true;
+            return 0;
+        }
+        return (uint8_t)data[pos++];
+    }
+
+    // BYTES LEFT COUNTER
+    // Counts the bytes left to read.
+    size_t Left() const {
+        return pos < data.size() ? data.size() - pos : 0;
+    }
+
+    // VARINT READER
+    // Reads an unsigned LEB128 varint.
+    uint64_t Varint() {
+        uint64_t v = 0;
+        for (int shift = 0; shift < 64 && !bad; shift += 7) {
+            uint8_t b = Byte();
+            v |= uint64_t(b & 0x7F) << shift;
+            if (!(b & 0x80)) return v;
+        }
+        bad = true;
+        return 0;
+    }
+
+    // BYTE SKIPPER
+    // Skips `n` bytes.
+    void Advance(uint64_t n) {
+        if (bad || n > Left()) {
+            bad = true;
+            return;
+        }
+        pos += (size_t)n;
+    }
+
+    // FIELD HEADER READER
+    // Reads the next field's header into `id` and `type`, passing a base
+    // struct's end; false at the struct's end or once bad.
+    bool Field(int& id, int& type) {
+        while (!bad) {
+            uint8_t h = Byte();
+            type = h & 0x1F;
+            id = h >> 5;
+            if (id == 6) {
+                id = Byte();
+            } else if (id == 7) {
+                id = Byte();
+                id |= Byte() << 8;
+            }
+            if (type != kBondStopBase) {
+                return type != kBondStop && !bad;
+            }
+        }
+        return false;
+    }
+
+    // CONTAINER HEADER READER
+    // Reads a list's or set's element type into `type` and gives its count,
+    // v2's packed count too; marks bad a count the bytes left cannot hold.
+    uint64_t Elements(int& type) {
+        uint8_t h = Byte();
+        type = h & 0x1F;
+        uint64_t n = (h >> 5) ? (h >> 5) - 1 : Varint();
+        if (n > Left()) bad = true;
+        return bad ? 0 : n;
+    }
+
+    // INTEGER READER
+    // Reads a value of any integer type as an integer, skipping one of any
+    // other type and giving 0.
+    int64_t Int(int type) {
+        switch (type) {
+            case kBondBool:
+            case kBondUInt8:
+                return Byte();
+            case kBondInt8:
+                return (int8_t)Byte();
+            case kBondUInt16:
+            case kBondUInt32:
+            case kBondUInt64:
+                return (int64_t)Varint();
+            case kBondInt16:
+            case kBondInt32:
+            case kBondInt64: {
+                uint64_t v = Varint();
+                return (int64_t)(v >> 1) ^ -(int64_t)(v & 1);
+            }
+            default:
+                Skip(type);
+                return 0;
+        }
+    }
+
+    // WIDE STRING READER
+    // Reads a UTF-16 string, skipping a value of any other type and giving "".
+    std::wstring WString(int type) {
+        if (type != kBondWString) {
+            Skip(type);
+            return {};
+        }
+        uint64_t n = Varint();
+        if (bad || n > Left() / 2) {
+            bad = true;
+            return {};
+        }
+        std::wstring s((size_t)n, L'\0');
+        for (size_t i = 0; i < n; i++) {
+            s[i] = (wchar_t)((uint8_t)data[pos] | (uint8_t)data[pos + 1] << 8);
+            pos += 2;
+        }
+        return s;
+    }
+
+    // VALUE SKIPPER
+    // Skips a value of `type`, nested no deeper than 32 structs and
+    // containers.
+    void Skip(int type, int depth = 0) {
+        if (bad || depth > 32) {
+            bad = true;
+            return;
+        }
+        int id = 0, t = 0;
+        switch (type) {
+            case kBondBool:
+            case kBondUInt8:
+            case kBondInt8:
+                Byte();
+                break;
+            case kBondUInt16:
+            case kBondUInt32:
+            case kBondUInt64:
+            case kBondInt16:
+            case kBondInt32:
+            case kBondInt64:
+                Varint();
+                break;
+            case kBondFloat:
+                Advance(4);
+                break;
+            case kBondDouble:
+                Advance(8);
+                break;
+            case kBondString:
+                Advance(Varint());
+                break;
+            case kBondWString: {
+                uint64_t n = Varint();
+                Advance(n > Left() ? Left() + 1 : n * 2);
+                break;
+            }
+            case kBondStruct:
+                while (Field(id, t)) Skip(t, depth + 1);
+                break;
+            case kBondList:
+            case kBondSet:
+                for (uint64_t n = Elements(t); n > 0 && !bad; n--) {
+                    Skip(t, depth + 1);
+                }
+                break;
+            case kBondMap: {
+                int k = Byte() & 0x1F, v = Byte() & 0x1F;
+                uint64_t n = Varint();
+                if (n > Left()) bad = true;
+                for (; n > 0 && !bad; n--) {
+                    Skip(k, depth + 1);
+                    Skip(v, depth + 1);
+                }
+                break;
+            }
+            default:
+                bad = true;
+        }
+    }
+};
+
+
+// TILE GRID PARSER
+// Parses the Data value of Windows 10 Start's tile grid (see CLAUDE.md,
+// "Windows 10 tile grid") into its groups in group column order, each tile
+// with its app, size and cell, counting in `skipped` tiles whose id names no
+// app; adds a summary with no names to `diag`; nullopt when it is not one.
+std::optional<Win10Layout> ParseTileGrid(std::string_view blob,
+                                         std::wstring& diag) {
+    // Bond's Compact Binary v1 marker, after a version, a FILETIME and 4 bytes.
+    size_t start = blob.substr(0, 64).find(std::string_view("CB\x01\x00", 4));
+    if (start == std::string_view::npos) {
+        diag = L"no Compact Binary marker";
+        return std::nullopt;
+    }
+    BondReader r{blob, start + 4};
+    Win10Layout layout;
+    struct GroupRead {
+        Win10Group group;
+        std::vector<std::wstring> keys;  // its tiles' keys in the tile map
+    };
+    std::map<std::wstring, Win10Tile> tiles;
+    std::map<std::wstring, GroupRead> groups;
+    // The groups' keys, in the grid's order.
+    std::vector<std::wstring> order;
+    // Tile field ids not read, for the log.
+    std::set<int> unknown;
+    std::map<std::wstring, int> kinds;
+    // Reads a struct of two ints, such as a cell or a size, absent ones 0.
+    auto pair = [&](int type, int& a, int& b) {
+        a = b = 0;
+        if (type != kBondStruct) {
+            r.Skip(type);
+            return;
+        }
+        int id, t;
+        while (r.Field(id, t)) {
+            if (id == 0) {
+                a = (int)r.Int(t);
+            } else if (id == 1) {
+                b = (int)r.Int(t);
+            } else {
+                r.Skip(t);
+            }
+        }
+    };
+    // Reads a list of wide strings onto `out`.
+    auto strings = [&](int type, std::vector<std::wstring>& out) {
+        if (type != kBondList && type != kBondSet) {
+            r.Skip(type);
+            return;
+        }
+        int et;
+        for (uint64_t n = r.Elements(et); n > 0 && !r.bad; n--) {
+            out.push_back(r.WString(et));
+        }
+    };
+    // Reads a map of wide string keys to structs, each struct by `value`.
+    auto map = [&](int type, std::function<void(std::wstring const&)> value) {
+        if (type != kBondMap) {
+            r.Skip(type);
+            return;
+        }
+        int k = r.Byte() & 0x1F, v = r.Byte() & 0x1F;
+        uint64_t n = r.Varint();
+        if (n > r.Left()) r.bad = true;
+        for (; n > 0 && !r.bad; n--) {
+            if (k == kBondWString && v == kBondStruct) {
+                value(r.WString(k));
+            } else {
+                r.Skip(k);
+                r.Skip(v);
+            }
+        }
+    };
+    int id, type;
+    while (r.Field(id, type)) {
+        if (id == 0 && type == kBondStruct) {
+            int f, t;
+            while (r.Field(f, t)) {
+                if (f == 20) {
+                    layout.cells = r.Int(t) == 8 ? 8 : 6;
+                } else if (f == 141) {
+                    strings(t, order);
+                } else {
+                    r.Skip(t);
+                }
+            }
+        } else if (id == 10) {
+            map(type, [&](std::wstring const& key) {
+                Win10Tile tile;
+                std::wstring tileId;
+                int w = 2, h = 2;
+                int f, t;
+                while (r.Field(f, t)) {
+                    if (f == 10) {
+                        tileId = r.WString(t);
+                    } else if (f == 20) {
+                        pair(t, tile.col, tile.row);
+                    } else if (f == 30) {
+                        pair(t, w, h);
+                    } else {
+                        // Field 0 is the tile's GUID; 50 and 200 are flags.
+                        if (f != 0 && f != 50 && f != 200) unknown.insert(f);
+                        r.Skip(t);
+                    }
+                }
+                tile.size = Win10Size(w, h);
+                // "P~" names a packaged app, "W~" a desktop one.
+                size_t tilde = tileId.find(L'~');
+                std::wstring kind = tilde == std::wstring::npos
+                                        ? L"none"
+                                        : tileId.substr(0, tilde);
+                kinds[kind]++;
+                if (kind == L"P" || kind == L"W") {
+                    tile.pin.id = tileId.substr(tilde + 1);
+                    tiles[key] = std::move(tile);
+                } else {
+                    layout.skipped[L"tile of kind " + kind]++;
+                }
+            });
+        } else if (id == 20) {
+            map(type, [&](std::wstring const& key) {
+                GroupRead g;
+                int f, t;
+                while (r.Field(f, t)) {
+                    if (f == 10) {
+                        g.group.name = r.WString(t);
+                    } else if (f == 30) {
+                        pair(t, g.group.column, g.group.top);
+                    } else if (f == 61) {
+                        strings(t, g.keys);
+                    } else {
+                        r.Skip(t);
+                    }
+                }
+                g.group.column = std::max(0, g.group.column);
+                groups[key] = std::move(g);
+            });
+        } else {
+            r.Skip(type);
+        }
+    }
+    if (r.bad) {
+        diag = L"malformed at byte " + std::to_wstring(r.pos);
+        return std::nullopt;
+    }
+    // A group's place in the grid's own order breaks a tie of column and row.
+    auto rank = [&](std::wstring const& key) {
+        return std::find(order.begin(), order.end(), key) - order.begin();
+    };
+    std::vector<std::pair<std::wstring, GroupRead*>> sorted;
+    for (auto& [key, g] : groups) sorted.emplace_back(key, &g);
+    std::stable_sort(sorted.begin(), sorted.end(),
+                     [&](auto const& a, auto const& b) {
+        return std::make_tuple(a.second->group.column, a.second->group.top,
+                               rank(a.first)) <
+               std::make_tuple(b.second->group.column, b.second->group.top,
+                               rank(b.first));
+    });
+    size_t placed = 0;
+    for (auto& [key, g] : sorted) {
+        for (auto const& k : g->keys) {
+            auto it = tiles.find(k);
+            if (it == tiles.end()) continue;
+            g->group.tiles.push_back(it->second);
+            placed++;
+        }
+        layout.groups.push_back(std::move(g->group));
+    }
+    diag = std::to_wstring(tiles.size()) + L" app tiles in " +
+           std::to_wstring(groups.size()) + L" groups, " +
+           std::to_wstring(tiles.size() - std::min(tiles.size(), placed)) +
+           L" in none; " + std::to_wstring(layout.cells) + L" cells; kinds:";
+    for (auto const& [kind, n] : kinds) {
+        diag += L" " + kind + L" " + std::to_wstring(n);
+    }
+    diag += L"; other tile fields:";
+    for (int f : unknown) diag += L" " + std::to_wstring(f);
+    if (unknown.empty()) diag += L" none";
+    return layout;
+}
+
+
+// WINDOWS 10 PIN LISTER
+// Lists the pins of `layout`'s tiles in reading order, group by group.
+std::vector<StartPin> Win10Pins(Win10Layout const& layout) {
+    std::vector<StartPin> pins;
+    for (auto const& g : layout.groups) {
+        for (auto const& t : g.tiles) pins.push_back(t.pin);
+    }
+    return pins;
+}
+
+
+// WINDOWS 10 GROUP BUILDER
+// Builds tile groups from `layout`, the app of its n-th tile in reading order
+// being `ids[n]`, "" leaving the tile out, and each group with no column of
+// its own going to the next of `columns` in turn, as Windows 10 put its two
+// groups side by side.
+std::vector<Group> BuildWin10Groups(Win10Layout const& layout,
+                                    std::vector<std::wstring> const& ids,
+                                    int columns) {
+    std::vector<Group> groups;
+    size_t n = 0, spread = 0;
+    for (auto const& w : layout.groups) {
+        int column = w.column >= 0
+                         ? w.column
+                         : (int)(spread++ % (size_t)std::max(1, columns));
+        Group g{w.name, column, {}};
+        for (auto const& t : w.tiles) {
+            std::wstring id = n < ids.size() ? ids[n] : std::wstring();
+            n++;
+            if (id.empty()) continue;
+            Tile tile = NewTile(id, t.size);
+            tile.row = t.row;
+            tile.col = t.col;
+            g.tiles.push_back(std::move(tile));
+        }
+        groups.push_back(std::move(g));
+    }
+    return groups;
+}
+
+
+// TILE GRID READER
+// Reads the Data value of Windows 10 Start's tile grid from the CloudStore,
+// whichever account folder holds it, into `blob`; false when this PC has
+// none.
+bool ReadTileGridBlob(std::string& blob) {
+    static constexpr wchar_t kStore[] =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\CloudStore\\Store\\"
+        L"Cache\\DefaultAccount";
+    static constexpr std::wstring_view kSuffix =
+        L"$start.tilegrid$windows.data.curatedtilecollection.tilecollection";
+    HKEY store;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kStore, 0, KEY_READ, &store) !=
+        ERROR_SUCCESS) {
+        return false;
+    }
+    bool found = false;
+    wchar_t name[512];
+    for (DWORD i = 0; !found; i++) {
+        DWORD length = (DWORD)std::size(name);
+        if (RegEnumKeyExW(store, i, name, &length, nullptr, nullptr, nullptr,
+                          nullptr) != ERROR_SUCCESS) {
+            break;
+        }
+        if (!std::wstring_view(name, length).ends_with(kSuffix)) continue;
+        std::wstring sub = std::wstring(name, length) + L"\\Current";
+        DWORD size = 0;
+        if (RegGetValueW(store, sub.c_str(), L"Data", RRF_RT_REG_BINARY,
+                         nullptr, nullptr, &size) != ERROR_SUCCESS ||
+            !size) {
+            continue;
+        }
+        blob.resize(size);
+        found = RegGetValueW(store, sub.c_str(), L"Data", RRF_RT_REG_BINARY,
+                             nullptr, blob.data(), &size) == ERROR_SUCCESS;
+        blob.resize(found ? size : 0);
+    }
+    RegCloseKey(store);
+    return found;
+}
+
+
+// TILE GRID TILE COUNTER
+// Counts the app tiles in Windows 10 Start's tile grid (ParseTileGrid), 0
+// when this PC has none or it does not parse.
+size_t CountTileGridTiles() {
+    std::string blob;
+    std::wstring diag;
+    if (!ReadTileGridBlob(blob)) return 0;
+    auto layout = ParseTileGrid(blob, diag);
+    size_t n = 0;
+    if (layout) {
+        for (auto const& g : layout->groups) n += g.tiles.size();
+    }
+    return n;
+}
+
+
+// WINDOWS 10 START READER
+// Reads a Windows 10 Start layout, Start's own tile grid when `path` is ""
+// (ParseTileGrid), else LayoutModification.xml at `path`
+// (ParseStartLayoutXml), and matches each tile to an app (ResolveStartPins),
+// offering its groups with their sizes and cells, spread across `columns`
+// when it gives no group columns; for ReadImportAsync's thread.
+ImportRead ReadWindows10Start(std::wstring const& path, int columns,
+                              std::map<std::wstring, std::wstring> const& names) {
+    std::optional<Win10Layout> layout;
+    if (path.empty()) {
+        std::string blob;
+        if (!ReadTileGridBlob(blob)) {
+            return {nullptr, L"This PC has no Windows 10 tile grid."};
+        }
+        std::wstring diag;
+        layout = ParseTileGrid(blob, diag);
+        Log(L"[import] Windows 10 tile grid, %zu bytes: %s", blob.size(),
+            diag.c_str());
+        if (!layout) {
+            return {nullptr, L"Windows 10's tile grid could not be read."};
+        }
+    } else {
+        std::string bytes;
+        if (ReadWholeFile(path, bytes) != FileRead::Read) {
+            Log(L"[import] Windows 10 layout file unreadable, error %u",
+                GetLastError());
+            return {nullptr, L"The file could not be read."};
+        }
+        layout = ParseStartLayoutXml(bytes);
+        if (!layout) {
+            Log(L"[import] not a Windows 10 layout file, %zu bytes",
+                bytes.size());
+            return {nullptr, L"That is not a Windows 10 Start layout file."};
+        }
+    }
+    std::vector<std::wstring> unmatched;
+    auto ids = ResolveStartPins(Win10Pins(*layout), names, unmatched);
+    auto offer = std::make_shared<ImportOffer>();
+    offer->layout.groups = BuildWin10Groups(*layout, ids, columns);
+    size_t tiles = 0;
+    int widest = 0;
+    for (auto const& g : offer->layout.groups) {
+        tiles += g.tiles.size();
+        if (!g.tiles.empty()) widest = std::max(widest, g.column + 1);
+    }
+    std::wstring skipped;
+    size_t left = unmatched.size();
+    for (auto const& [kind, n] : layout->skipped) {
+        skipped += (skipped.empty() ? L"" : L", ") + kind + L" " +
+                   std::to_wstring(n);
+        left += n;
+    }
+    Log(L"[import] Windows 10 Start: %zu groups, %zu tiles matched; left "
+        L"out: %s; not installed: %s",
+        layout->groups.size(), tiles, skipped.empty() ? L"none" : skipped.c_str(),
+        ListUnmatched(unmatched).c_str());
+    if (!tiles) {
+        return {nullptr, L"It holds no app installed on this PC."};
+    }
+    offer->cells = layout->cells;
+    offer->whole = false;
+    offer->columns = path.empty() ? widest : 0;
+    offer->source = path.empty() ? L"Windows 10 Start"
+                                 : path.substr(path.find_last_of(L"\\/") + 1);
+    offer->origin = path.empty() ? L"Windows 10 Start's tile grid"
+                                 : L"a Windows 10 Start layout file";
+    offer->note = LeftOutNote(left, L"tile");
+    return {offer, {}};
+}
+
+
+// WINDOWS 10 START IMPORTER
+// Imports a Windows 10 LayoutModification.xml at `path` for Customize
+// Start's Import layout row (ReadWindows10Start), offering it (OfferImport)
+// or noting on the row why it could not; a click while it still reads is
+// ignored.
+void ImportWindows10Start(std::shared_ptr<DialogSpec> const& from,
+                          std::wstring const& path) {
+    static constexpr wchar_t kReading[] = L"Reading...";
+    std::wstring* note = &g_importNote;
+    if (*note == kReading) {
+        return;
+    }
+    int columns = g_layout.columns;
+    bool started = ReadImportAsync(
+        [path, columns](auto const& names) {
+            return ReadWindows10Start(path, columns, names);
+        },
+        [from, note](ImportRead got) {
+            if (!got.offer) {
+                *note = got.error;
+                RefreshSettingsPage();
+                return;
+            }
+            note->clear();
+            OfferImport(from, got.offer);
+        });
+    if (started) {
+        *note = kReading;
+        RefreshSettingsPage();
+    }
+}
+
+
+// TEMPLATE OFFERER
+// Offers the Life at a glance template: SeedGroup, with PlayGroup beside it
+// in the second group column when the layout has one.
+std::shared_ptr<ImportOffer> TemplateOffer() {
+    auto offer = std::make_shared<ImportOffer>();
+    offer->layout.groups.push_back(SeedGroup());
+    offer->layout.groups.push_back(PlayGroup(g_layout.columns > 1 ? 1 : 0));
+    offer->cells = g_grid.cells;
+    offer->whole = false;
+    offer->source = L"Life at a glance";
+    offer->origin = L"the Life at a glance template";
+    return offer;
+}
+
+
+// What the welcome screen is reading for a choice, if anything.
+enum WelcomeBusy {
+    kWelcomeIdle,
+    kWelcomeFile,  // a picked file
+    kWelcomePins,  // Windows 11's Pinned list
+};
+
+// What the welcome screen knows: the tile grid it read, and its last error.
+struct WelcomeState {
+    // Shown on first run, where dismissing it applies the template; else
+    // from Reset, where dismissing keeps the layout.
+    bool first = true;
+    std::optional<ImportRead> windows10;  // nullopt while it reads
+    std::wstring error;                   // why the last choice failed
+    WelcomeBusy busy = kWelcomeIdle;
+    std::weak_ptr<DialogSpec> spec;       // its dialog, once shown
+};
+
+// The welcome screen showing, null when none is.
+std::shared_ptr<WelcomeState> g_welcome;
+
+
+// WELCOME REFILLER
+// Refills the welcome screen's rows for `state`, while it still shows.
+void RefillWelcome(std::shared_ptr<WelcomeState> const& state) {
+    auto spec = state->spec.lock();
+    if (spec && g_dialogSpec == spec) {
+        RefillSettings();
+    }
+}
+
+
+// FIRST WELCOME FORGETTER
+// Forgets a first run's welcome screen, closing it if it shows, once an
+// import elsewhere made the layout (ApplyImport).
+void ForgetFirstWelcome() {
+    auto state = g_welcome;
+    if (!state || !state->first) {
+        return;
+    }
+    g_welcome = nullptr;
+    if (g_dialogSpec && g_dialogSpec == state->spec.lock()) {
+        CloseDialog(L"made unneeded by an import");
+    }
+}
+
+
+// WELCOME CHOICE APPLIER
+// Applies the welcome screen's choice `offer` as the layout by
+// ImportLayout's `mode`, closing the screen, or shows why not when it holds
+// no installed app.
+void ApplyWelcome(std::shared_ptr<WelcomeState> const& state,
+                  std::shared_ptr<ImportOffer> const& offer, int mode) {
+    if (g_welcome != state) {
+        return;
+    }
+    // Start is never left empty.
+    if (!CountInstalledTiles(offer->layout)) {
+        Log(L"[layout] welcome choice refused: no app installed on this PC");
+        state->error = L"It holds no app installed on this PC.";
+        RefillWelcome(state);
+        return;
+    }
+    g_welcome = nullptr;
+    g_welcomeDue = false;
+    if (g_dialogSpec && g_dialogSpec == state->spec.lock()) {
+        CloseDialog(L"chosen");
+    }
+    ApplyImport(*offer, mode);
+}
+
+
+// WELCOME CHOICE BUILDER
+// Builds one of the welcome screen's large buttons, `title` over
+// `description`, which runs `onClick`, or is greyed out with `reason` in
+// place of the description when that is not "".
+xc::Button WelcomeChoice(std::wstring const& title,
+                         std::wstring const& description,
+                         std::wstring const& reason,
+                         std::function<void()> onClick) {
+    xc::Button button;
+    button.HorizontalAlignment(HorizontalAlignment::Stretch);
+    button.HorizontalContentAlignment(HorizontalAlignment::Left);
+    button.Padding(ThicknessHelper::FromLengths(16, 12, 16, 12));
+    button.Margin(ThicknessHelper::FromLengths(0, 0, 0, 4));
+    button.CornerRadius(StyleCorners());
+    button.Background(CardFill());
+    button.BorderBrush(CardStroke());
+    button.BorderThickness(ThicknessHelper::FromUniformLength(1));
+    xc::StackPanel text;
+    xc::TextBlock name;
+    name.Text(title);
+    name.FontSize(16);
+    name.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+    name.TextWrapping(TextWrapping::Wrap);
+    text.Children().Append(name);
+    xc::TextBlock words;
+    words.Text(reason.empty() ? description : reason);
+    words.FontSize(12);
+    words.Opacity(0.7);
+    words.TextWrapping(TextWrapping::Wrap);
+    text.Children().Append(words);
+    button.Content(text);
+    button.IsEnabled(reason.empty());
+    button.Click([onClick](auto&&, auto&&) { onClick(); });
+    return button;
+}
+
+
+// WELCOME ROW FILLER
+// Fills the welcome screen's rows for `state` into `rows`: the four choices,
+// a link to import a LayoutModification.xml, and the last choice's error.
+void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
+                     xc::StackPanel const& rows) {
+    // Words why a source is greyed out: reading, failed, or "" for neither.
+    auto reason = [](std::optional<ImportRead> const& read,
+                     wchar_t const* reading) {
+        return !read ? std::wstring(reading)
+                     : read->offer ? std::wstring() : read->error;
+    };
+    // Picks a file of `kind` and reads it, applying it or showing its error.
+    auto browse = [state](int kind) {
+        auto spec = g_dialogSpec;
+        // While a picker is open, its answer must reach its own handler.
+        if (!spec || spec->picking || state->busy || g_welcome != state) {
+            return;
+        }
+        // Weak, as the spec holds this pick handler.
+        std::weak_ptr<WelcomeState> weak = state;
+        spec->picked = [weak](std::wstring const& path) {
+            auto state = weak.lock();
+            if (!state || g_welcome != state) return;
+            state->error.clear();
+            bool xml = path.size() > 4 &&
+                       _wcsicmp(path.c_str() + path.size() - 4, L".xml") == 0;
+            if (!xml) {
+                auto offer = std::make_shared<ImportOffer>();
+                state->error = ReadLayoutFile(path, offer->layout, offer->cells);
+                if (state->error.empty()) {
+                    ApplyWelcome(state, offer, kImportReplace);
+                } else {
+                    RefillWelcome(state);
+                }
+                return;
+            }
+            int columns = g_layout.columns;
+            bool started = ReadImportAsync(
+                [path, columns](auto const& names) {
+                    return ReadWindows10Start(path, columns, names);
+                },
+                [state](ImportRead got) {
+                    state->busy = kWelcomeIdle;
+                    if (got.offer) {
+                        ApplyWelcome(state, got.offer, kImportGroups);
+                        return;
+                    }
+                    state->error = got.error;
+                    RefillWelcome(state);
+                });
+            state->busy = started ? kWelcomeFile : kWelcomeIdle;
+            RefillWelcome(state);
+        };
+        BrowseForPath(spec, kind);
+    };
+    xc::TextBlock intro;
+    intro.Text(state->first
+                   ? L"Choose where your tiles come from. You can import more "
+                     L"later from Customize Start."
+                   : L"Choose where your tiles come from. Your layout stays "
+                     L"as it is until you choose.");
+    intro.TextWrapping(TextWrapping::Wrap);
+    intro.Margin(ThicknessHelper::FromLengths(0, 0, 0, 12));
+    rows.Children().Append(intro);
+    std::vector<xc::Button> choices;
+    // Read only when chosen, as it calls into an undocumented COM class.
+    choices.push_back(WelcomeChoice(
+        L"Import from Windows 11 Start",
+        L"The apps pinned in Windows' own Start, as one group of Medium tiles.",
+        state->busy == kWelcomePins ? L"Reading Windows' Pinned list..." : L"",
+        [state] {
+            if (state->busy || g_welcome != state) return;
+            state->error.clear();
+            SurveyStartItems();
+            bool started = ReadImportAsync(ReadWindowsPins, [state](ImportRead got) {
+                state->busy = kWelcomeIdle;
+                if (got.offer) {
+                    got.offer->cells = g_grid.cells;
+                    ApplyWelcome(state, got.offer, kImportGroups);
+                    return;
+                }
+                state->error = got.error;
+                RefillWelcome(state);
+            });
+            state->busy = started ? kWelcomePins : kWelcomeIdle;
+            if (!started) {
+                state->error = L"Windows' Pinned list could not be read.";
+            }
+            RefillWelcome(state);
+        }));
+    choices.push_back(WelcomeChoice(
+        L"Import from Windows 10 Start",
+        L"The tile groups of Windows 10's Start on this PC, as ExplorerPatcher "
+        L"shows it, with their sizes and places.",
+        reason(state->windows10, L"Looking for Windows 10's tile grid..."),
+        [state] {
+            if (state->windows10 && state->windows10->offer) {
+                ApplyWelcome(state, state->windows10->offer, kImportGroups);
+            }
+        }));
+    for (auto const& c : choices) rows.Children().Append(c);
+    xc::HyperlinkButton xml;
+    xml.Content(winrt::box_value(L"Or import a LayoutModification.xml file..."));
+    xml.FontSize(12);
+    xml.Margin(ThicknessHelper::FromLengths(0, 0, 0, 8));
+    xml.IsEnabled(!state->busy);
+    xml.Click([browse](auto&&, auto&&) { browse(kPickStartXml); });
+    rows.Children().Append(xml);
+    choices.push_back(WelcomeChoice(
+        L"Open a Metrology layout file",
+        L"A layout exported from Metrology, on this PC or another, with its "
+        L"appearance.",
+        state->busy == kWelcomeFile ? L"Reading the file..." : L"",
+        [browse] { browse(kPickLayout); }));
+    rows.Children().Append(choices.back());
+    choices.push_back(WelcomeChoice(
+        L"Start with Life at a glance",
+        L"A few tiles to begin with, and a Play and explore group of the "
+        L"Store, Xbox, Photos, Media Player and Solitaire, as installed.",
+        L"", [state] { ApplyWelcome(state, TemplateOffer(), kImportGroups); }));
+    rows.Children().Append(choices.back());
+    if (!state->error.empty()) {
+        xc::TextBlock error;
+        error.Text(state->error);
+        error.TextWrapping(TextWrapping::Wrap);
+        error.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
+        rows.Children().Append(error);
+    }
+    // Focus in the card is what lets Escape reach the dialog layer.
+    for (auto const& c : choices) {
+        if (c.IsEnabled()) {
+            g_dialogPrimary = c;
+            break;
+        }
+    }
+}
+
+
+// THE WELCOME SHOWER
+// Shows the welcome screen, whose choice of source becomes the layout and
+// whose dismissal applies the template when `first`, else keeps the layout.
+void ShowWelcome(bool first) {
+    auto state = std::make_shared<WelcomeState>();
+    state->first = first;
+    g_welcome = state;
+    int columns = g_layout.columns;
+    if (!ReadImportAsync(
+            [columns](auto const& names) {
+                return ReadWindows10Start(L"", columns, names);
+            },
+            [state](ImportRead got) {
+                state->windows10 = std::move(got);
+                RefillWelcome(state);
+            })) {
+        state->windows10 =
+            ImportRead{nullptr, L"This PC has no Windows 10 tile grid."};
+    }
+    auto page = std::make_shared<SettingsPage>();
+    page->buttons = false;
+    page->fill = [state](xc::StackPanel const& rows) {
+        FillWelcomeRows(state, rows);
+    };
+    page->cancel = [state] {
+        if (g_welcome != state) return;
+        g_welcome = nullptr;
+        if (state->first) {
+            g_welcomeDue = false;
+            Log(L"[layout] welcome screen dismissed, applying the template");
+            ApplyImport(*TemplateOffer(), kImportGroups);
+        }
+    };
+    ShowSettings(first ? L"Welcome to Start" : L"Reset", page);
+    state->spec = g_dialogSpec;
+}
+
+
+// WELCOME DUE SHOWER
+// Shows the welcome screen while a first layout waits for its choice
+// (g_welcomeDue) and no dialog shows.
+void ShowWelcomeIfDue() {
+    if (g_welcomeDue && g_dialog && !g_dialogSpec && !g_unloading) {
+        ShowWelcome(true);
+    }
+}
+
+
+// RESET SHOWER
+// Shows the Reset dialog, whose Reset button opens the welcome
+// screen (ShowWelcome), which keeps the layout until a choice replaces it.
+void ShowReset() {
+    auto page = std::make_shared<SettingsPage>();
+    page->fill = [](xc::StackPanel const& rows) {
+        rows.Children().Append(RowCard(
+            L"Replace every group",
+            L"Next, choose where your tiles come from. They replace your "
+            L"tile groups; your appearance choices stay, unless you open a "
+            L"layout file. Export the layout first to keep a copy.",
+            nullptr));
+    };
+    page->ok = [] { ShowWelcome(false); };
+    page->danger = true;
+    ShowSettings(L"Reset", page, L"Reset");
+}
+
+
+// LAYOUT FILE ROW FILLER
+// Fills Customize Start's Layout file section into `rows`: Export and
+// Import, which work through file pickers (BrowseForPath), and Reset,
+// whose welcome screen imports Windows 11's and Windows 10's Start.
+void FillLayoutFileRows(xc::StackPanel const& rows) {
+    rows.Children().Append(SettingsHeading(L"Layout file"));
+    // Opens a picker of `kind` for the dialog, handing its path to `picked`.
+    auto browse = [](int kind, std::function<void(std::wstring const&)> picked) {
+        auto spec = g_dialogSpec;
+        // The open picker's answer must reach its own handler.
+        if (!spec || spec->picking) return;
+        spec->picked = std::move(picked);
+        BrowseForPath(spec, kind);
+    };
+    // Greys `button` out while a picker is open, as EnableBrowse does.
+    auto picker = [](xc::Button const& button) {
+        button.IsEnabled(!g_dialogSpec || !g_dialogSpec->picking);
+        g_dialogBrowse.push_back(button);
+        return button;
+    };
+    // Words a row's description with its note, when it has one, below it.
+    auto noted = [](std::wstring description, std::wstring const* note) {
+        return [description, note] {
+            return note->empty() ? description : description + L"\n" + *note;
+        };
+    };
+    rows.Children().Append(RowCard(
+        L"Export layout", L"", picker(DialogButton(L"Export...", false, [browse] {
+            browse(kPickLayoutSave, [](std::wstring const& path) {
+                std::wstring error = ExportLayout(path);
+                g_exportNote = error.empty()
+                                   ? L"Exported to " + path + L"."
+                                   : error;
+                RefreshSettingsPage();
+            });
+        })),
+        0,
+        noted(L"Saves your groups, tiles and appearance choices, as this "
+              L"dialog shows them, to a file to import on this PC or another.",
+              &g_exportNote)));
+    rows.Children().Append(RowCard(
+        L"Import layout", L"", picker(DialogButton(L"Import...", false, [browse] {
+            // Weak, as the spec holds this pick handler.
+            std::weak_ptr<DialogSpec> weak = g_dialogSpec;
+            browse(kPickLayout, [weak](std::wstring const& path) {
+                if (path.size() > 4 &&
+                    _wcsicmp(path.c_str() + path.size() - 4, L".xml") == 0) {
+                    ImportWindows10Start(weak.lock(), path);
+                    return;
+                }
+                auto offer = std::make_shared<ImportOffer>();
+                std::wstring error =
+                    ReadLayoutFile(path, offer->layout, offer->cells);
+                // A Replace would leave Start empty.
+                if (error.empty() && !CountInstalledTiles(offer->layout)) {
+                    Log(L"[layout] import: no app installed on this PC");
+                    error = L"It holds no app installed on this PC.";
+                }
+                if (!error.empty()) {
+                    g_importNote = error;
+                    RefreshSettingsPage();
+                    return;
+                }
+                g_importNote.clear();
+                offer->source = path.substr(path.find_last_of(L"\\/") + 1);
+                OfferImport(weak.lock(), offer);
+            });
+        })),
+        0,
+        noted(L"Adds the groups of a layout file exported from Metrology, or "
+              L"of a Windows 10 LayoutModification.xml, or replaces your "
+              L"layout with it.",
+              &g_importNote)));
+    rows.Children().Append(RowCard(
+        L"Reset",
+        L"Replaces every group with tiles from where you choose.",
+        DangerButton(L"Reset...", [] {
+            auto from = g_dialogSpec;
+            if (from && from->page) {
+                SubmitSettings();
+                // Still open with a text box's error, its previews unsaved.
+                if (g_dialogSpec == from) return;
+            }
+            ShowReset();
+        })));
+}
+
+
 // CUSTOMIZE START SHOWER
-// Shows the Customize Start dialog: Theme, Tile style, Background, Icon
-// style and Group columns, each previewed at once; OK saves them, each
-// holding until its Windhawk setting next changes (ReconcileAppearance,
-// ReconcileColumns), and Cancel puts back each whose setting has not changed
-// since the dialog opened.
+// Shows the Customize Start dialog: Appearance, Layout, Layout file
+// (FillLayoutFileRows) and More settings sections, choices previewed at
+// once, the last holding Open buttons for Windows' Start and Colors
+// settings pages; OK saves the choices, and Cancel puts them back as they
+// were on opening.
 void ShowCustomizeStart() {
-    // Each choice's value and last-seen setting on opening, then the columns'.
-    std::vector<Choice> before;
+    // Each choice's value on opening, then the columns, tiles per group,
+    // the tiles' cells for those, the picture, Shade, Tile blur and Tile
+    // backplate.
+    std::vector<int> before;
     for (auto const& spec : kChoices) {
         before.push_back(g_layout.*spec.field);
     }
     int columns = g_layout.columns;
-    int columnsSetting = g_layout.columnsSetting;
+    int cells = g_layout.groupCells;
+    auto tileCells =
+        std::make_shared<TileCells>(RecordTileCells(g_layout.groups));
     std::wstring picture = g_layout.picture;
-    auto pictureSeen = g_layout.pictureSeen;
+    bool shade = g_layout.shade;
+    bool blur = g_layout.tileBlur;
+    bool plate = g_layout.tileBackplate;
     // Set once OK or Cancel ends the dialog, as the picture box can still
     // commit after that, as it loses focus.
     auto done = std::make_shared<bool>(false);
     auto page = std::make_shared<SettingsPage>();
-    page->fill = [done](xc::StackPanel const& rows) {
+    page->fill = [done, cells, tileCells](xc::StackPanel const& rows) {
         // Makes kChoices[`ci`]'s dropdown, which previews each pick.
         auto choice = [](int ci) {
             std::vector<std::wstring> names;
             for (auto label : kChoices[ci].labels) {
                 if (label) names.push_back(label);
             }
-            return SettingsDropdown(names, (g_layout.*kChoices[ci].field).value,
+            return SettingsDropdown(names, g_layout.*kChoices[ci].field,
                                     [ci](int v) { PreviewAppearance(ci, v); });
         };
+        rows.Children().Append(SettingsHeading(L"Appearance", true));
         rows.Children().Append(RowCard(
             L"Theme", L"Light or dark. Automatic follows Windows' app mode.",
             choice(0)));
@@ -20191,11 +25589,41 @@ void ShowCustomizeStart() {
             L"Metro fills tiles with the accent color, with square corners. "
             L"Fluent uses the theme's surface color, with rounded corners.",
             choice(1)));
+        auto blurRow = RowCard(
+            L"Tile blur",
+            L"Fluent tiles blur what lies behind them, like frosted glass. "
+            L"Off while Transparency effects is off, unless Background is "
+            L"Picture.",
+            SettingsSwitch(g_layout.tileBlur, [](bool on) {
+                g_layout.tileBlur = on;
+                Log(L"[theme] tile blur %s", on ? L"on" : L"off");
+                RedrawTiles();
+            }));
+        // Usable only while Tile style is Fluent, which redraws the dialog.
+        if (g_layout.tileStyle != kFluent) {
+            DisableRow(blurRow);
+        }
+        rows.Children().Append(blurRow);
+        auto plateRow = RowCard(
+            L"Tile backplate",
+            L"A dark or light layer behind Fluent tiles, by the theme, so they "
+            L"stand apart from a busy background.",
+            SettingsSwitch(g_layout.tileBackplate, [](bool on) {
+                g_layout.tileBackplate = on;
+                Log(L"[theme] tile backplate %s", on ? L"on" : L"off");
+                RedrawTiles();
+            }));
+        // Usable only while Tile style is Fluent, as Metro tiles are opaque.
+        if (g_layout.tileStyle != kFluent) {
+            DisableRow(plateRow);
+        }
+        rows.Children().Append(plateRow);
         SettingsGroup(rows, L"background", L"Background",
                       L"The material behind Start. Mica needs Windows 11, and "
                       L"both it and Acrylic show as flat color while "
                       L"Transparency effects is off. Picture shows the "
-                      L"background picture.",
+                      L"background picture, and Wallpaper the desktop "
+                      L"wallpaper behind Start, unblurred.",
                       choice(kBackgroundChoice),
                       [done](xc::StackPanel const& kids) {
             auto box = SettingsTextBox(
@@ -20217,17 +25645,38 @@ void ShowCustomizeStart() {
                                box, kRowChild | kRowBelow);
             // Usable only while Background is Picture; the dialog redraws on
             // every appearance change, so this follows it.
-            if (g_layout.background.value != kPicture) {
-                row.Opacity(0.4);
-                row.IsHitTestVisible(false);
+            if (g_layout.background != kPicture) {
+                DisableRow(row);
             }
             kids.Children().Append(row);
+            auto shadeRow = RowCard(
+                L"Shade",
+                L"The theme's tint over the picture or wallpaper, so text "
+                L"stays readable. Off shows it at full strength.",
+                SettingsSwitch(g_layout.shade, [](bool on) {
+                    g_layout.shade = on;
+                    ApplyTheme(false);
+                }),
+                kRowChild);
+            // Acrylic, Mica and Flat color keep their tint whatever it says.
+            if (g_layout.background != kPicture &&
+                g_layout.background != kWallpaper) {
+                DisableRow(shadeRow);
+            }
+            kids.Children().Append(shadeRow);
         });
         rows.Children().Append(RowCard(
             L"Icon style",
             L"How icons are drawn on tiles and in the All apps list. Glass "
             L"turns them white, so the tile's color shows through.",
             choice(kIconStyleChoice)));
+        rows.Children().Append(RowCard(
+            L"Live tile animation",
+            L"How a live tile moves to its next face. Slide pushes the next "
+            L"face up into place, as Windows 10 did. 3D flip turns the tile "
+            L"over like a card, as Windows Phone did.",
+            choice(kAnimationChoice)));
+        rows.Children().Append(SettingsHeading(L"Layout"));
         rows.Children().Append(RowCard(
             L"Group columns",
             L"How many group columns the tile area asks for. Start shows as "
@@ -20236,18 +25685,61 @@ void ShowCustomizeStart() {
                 g_layout.columns = n;
                 RedrawTiles();
             })));
+        rows.Children().Append(RowCard(
+            L"Tiles per group",
+            L"How many Medium tiles fit across a group. Changing it keeps "
+            L"every tile, flowing them in reading order into the wider or "
+            L"narrower groups.",
+            SettingsDropdown({L"3 Medium tiles", L"4 Medium tiles"},
+                             g_layout.groupCells == 8 ? 1 : 0,
+                             [cells, tileCells](int v) {
+                PreviewGroupCells(v ? 8 : 6, cells, *tileCells);
+            })));
+        FillLayoutFileRows(rows);
+        rows.Children().Append(SettingsHeading(L"More settings"));
+        // Each label names the toggle ReadStartSettings, TrackDocsOn,
+        // UpdateCompanionButton or OnColorValuesChanged follows; Launch
+        // closes Start, as a folder button does, and leaves the dialog open
+        // for its return.
+        rows.Children().Append(RowCard(
+            L"Windows Start settings",
+            L"These Windows settings change this Start too:\n"
+            L"\u2022 Show recently added apps: Recently added in All apps\n"
+            L"\u2022 Show most used apps, with Let Windows track app "
+            L"launches: Most used in All apps\n"
+            L"\u2022 Show All apps: whether All apps shows, kept in step "
+            L"with the hamburger button\n"
+            L"\u2022 Folders: the folder buttons on the rail, in Windows' "
+            L"order\n"
+            L"\u2022 Show recent items in Jump Lists and File Explorer: "
+            L"Jump Lists and Recent files on tiles\n"
+            L"\u2022 Show mobile device in Start: the mobile device button "
+            L"on the rail",
+            DialogButton(L"Open", false, [] {
+                Launch(L"ms-settings:personalization-start");
+            })));
+        rows.Children().Append(RowCard(
+            L"Windows color settings",
+            L"\u2022 Light or dark mode: the theme while Theme is Automatic\n"
+            L"\u2022 Accent color: Metro tiles' fill\n"
+            L"\u2022 Transparency effects: Acrylic and Mica",
+            DialogButton(L"Open", false, [] {
+                Launch(L"ms-settings:colors");
+            })));
     };
     page->ok = [done] {
         *done = true;
         if (g_layoutLoaded) SaveLayout();
     };
-    page->cancel = [done, before, columns, columnsSetting, picture,
-                    pictureSeen] {
+    page->cancel = [done, before, columns, cells, tileCells, picture, shade,
+                    blur, plate] {
         *done = true;
-        bool appearance = false;
-        // As for the choices, unless the backgroundPicture setting has won.
-        if (g_layout.pictureSeen == pictureSeen &&
-            g_layout.picture != picture) {
+        bool appearance = g_layout.shade != shade || g_layout.tileBlur != blur ||
+                          g_layout.tileBackplate != plate;
+        g_layout.shade = shade;
+        g_layout.tileBlur = blur;
+        g_layout.tileBackplate = plate;
+        if (g_layout.picture != picture) {
             g_layout.picture = picture;
             g_pictureFailed.clear();
             g_backdropAsked = -1;
@@ -20255,17 +25747,16 @@ void ShowCustomizeStart() {
         }
         for (int ci = 0; ci < (int)std::size(kChoices); ci++) {
             auto& c = g_layout.*kChoices[ci].field;
-            // A setting changed meanwhile has won (ReconcileAppearance), and
-            // full screen has no row here to have previewed.
-            if (ci == kFullScreenChoice || c.seen != before[ci].seen) continue;
-            appearance |= c.value != before[ci].value;
-            c.value = before[ci].value;
+            // Full screen has no row here to have previewed.
+            if (ci == kFullScreenChoice) continue;
+            appearance |= c != before[ci];
+            c = before[ci];
         }
-        bool regroup = false;
-        if (g_layout.columnsSetting == columnsSetting) {
-            regroup = g_layout.columns != columns;
-            g_layout.columns = columns;
-        }
+        bool regroup = g_layout.columns != columns ||
+                       g_layout.groupCells != cells;
+        g_layout.columns = columns;
+        // The tiles' cells on opening, not a reflow back (PreviewGroupCells).
+        PreviewGroupCells(cells, cells, *tileCells);
         if (appearance) {
             ApplyAppearance();
         } else if (regroup) {
@@ -20274,7 +25765,9 @@ void ShowCustomizeStart() {
         // Saved too, in case anything saved the previewed values meanwhile.
         if ((appearance || regroup) && g_layoutLoaded) SaveLayout();
     };
-    ShowSettings(L"Customize Start", page);
+    g_exportNote.clear();
+    g_importNote.clear();
+    ShowSettings(L"Customize Metrology Start", page);
 }
 
 
@@ -20656,6 +26149,68 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         SettingsDropdown(NameList(kSizeNames), tile.size, [edit](int v) {
             edit([v](Tile& t) { t.size = v; });
         })));
+    auto shadeMode = SettingsDropdown(
+        NameList(kShadeModeNames), tile.shade.custom ? 1 : 0, [edit](int v) {
+            bool custom = v == 1;
+            // Opened, so the rows Custom enables show after the refill.
+            if (auto spec = g_dialogSpec; custom && spec && spec->page) {
+                spec->page->open.insert(L"shade");
+            }
+            edit([custom](Tile& t) {
+                if (t.shade.custom == custom) return;
+                t.shade = TileShade{};
+                t.shade.custom = custom;
+                t.shade.on = custom ? 1 << kShadeDarken : 0;
+            }, true);
+        });
+    SettingsGroup(rows, L"shade", L"Tile shade",
+                  L"How the pictures on the tile's faces are shaded under "
+                  L"their text. Auto shades each source its own way, and "
+                  L"Custom with the effects below.",
+                  shadeMode, [&](xc::StackPanel const& kids) {
+        constexpr wchar_t const* notes[] = {
+            L"Black over the picture.",
+            L"Clear at the top, darkening toward the bottom.",
+            L"The accent color over the picture.",
+            L"The picture blurred.",
+        };
+        // Enables or dims a slider and the value shown beside it.
+        auto enable = [](xc::StackPanel const& slider, bool on) {
+            slider.Children().GetAt(0).as<UIElement>().Opacity(on ? 1 : 0.4);
+            slider.Children().GetAt(1).as<xc::Slider>().IsEnabled(on);
+        };
+        for (int fx = 0; fx < kShadeEffects; fx++) {
+            bool on = tile.shade.on >> fx & 1;
+            auto slider = SettingsSlider(
+                0, 100, tile.shade.strength[fx], [edit, fx](int v) {
+                    edit([fx, v](Tile& t) { t.shade.strength[fx] = v; });
+                }, L"%");
+            // Dimmed by DisableRow alone while Auto, not twice over.
+            enable(slider, on || !tile.shade.custom);
+            // Neither refills the rows, which would end a slider's drag.
+            auto check = SettingsCheck(on, [edit, enable, fx,
+                                            weak = winrt::make_weak(slider)](
+                                               bool now) {
+                edit([fx, now](Tile& t) {
+                    t.shade.on = now ? t.shade.on | 1 << fx
+                                     : t.shade.on & ~(1 << fx);
+                });
+                if (auto s = weak.get()) enable(s, now);
+            });
+            check.Margin(ThicknessHelper::FromLengths(0, 0, 8, 0));
+            xc::StackPanel control;
+            control.Orientation(xc::Orientation::Horizontal);
+            control.Children().Append(check);
+            control.Children().Append(slider);
+            auto row =
+                RowCard(kShadeEffectNames[fx], notes[fx], control, kRowChild);
+            // Usable only while Custom, which refills the rows.
+            if (!tile.shade.custom) {
+                DisableRow(row);
+            }
+            kids.Children().Append(row);
+        }
+    });
 
     rows.Children().Append(SettingsHeading(L"Live tile content sources"));
     rows.Children().Append(RowCard(
@@ -20718,12 +26273,6 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                 }),
                 kRowChild));
             kids.Children().Append(RowCard(
-                L"Show overlay", L"A shade over each thumbnail.",
-                SettingsCheck(tile.recentShade, [edit](bool on) {
-                    edit([on](Tile& t) { t.recentShade = on; });
-                }),
-                kRowChild));
-            kids.Children().Append(RowCard(
                 L"Show file name", L"The file's name over each thumbnail.",
                 SettingsCheck(tile.recentNames, [edit](bool on) {
                     edit([on](Tile& t) { t.recentNames = on; });
@@ -20741,7 +26290,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                           change) {
         kids.Children().Append(RowCard(
             L"Show picture as background",
-            L"The item's picture behind its headline, under a shade.",
+            L"The item's picture behind its headline, shaded as Tile shade "
+            L"says.",
             SettingsCheck(look.picture, [change](bool on) {
                 change([on](FeedLook& l) { l.picture = on; });
             }),
@@ -21114,16 +26664,36 @@ HWINEVENTHOOK g_cloakHook = nullptr;
 winrt::event_token g_visibilityToken{};
 
 
+// ANIMATION EFFECTS CHECKER
+// Checks Windows' Animation effects, which full screen's page slide and the
+// jump grid's zoom obey.
+bool AnimationsOn() {
+    try {
+        auto settings =
+            g_uiSettings ? g_uiSettings : wui::ViewManagement::UISettings();
+        return settings.AnimationsEnabled();
+    } catch (winrt::hresult_error const&) {
+        return false;
+    }
+}
+
+
 // HIDDEN MARKER
 // Marks Start as hidden by `signal`, so its next activation is an opening,
-// dims the Reveal lights so it opens dark, and asks for the Start buttons and
-// a new Recently added and Most used pick.
+// dims the Reveal lights so it opens dark, puts full screen back on its
+// tiles, and asks for the Start buttons and a new Recently added and Most
+// used pick.
 void MarkHidden(wchar_t const* signal) {
     g_hiddenBy = signal;
     g_hiddenAt = GetTickCount64();
     g_sawHide = true;
     Log(L"[visibility] hidden, by %s", signal);
     DimReveal(false);
+    // Only when needed, as FitStart can move the window while Start hides.
+    if (g_pagesSliding || g_fullApps) {
+        g_fullApps = false;
+        EndPageSlide();
+    }
     // Taskbar buttons come and go while Start is hidden, moving a centered
     // taskbar's Start button.
     RequestButtonRead();
@@ -21248,8 +26818,9 @@ std::wstring DescribeForeground() {
 // monitor Start opens on, through Windows' FrameRoot; Remove hands it back.
 
 // One property of one of Windows' own elements that the mod overrides: its
-// name for the log, Windows' latest local value, which RestoreOverrides puts
-// back, and the mod's value, null while Windows' value holds.
+// name, "Element.Property", whose last part also names it to animations and
+// visual states (PropertyName), Windows' latest local value, which
+// RestoreOverrides puts back, and the mod's value, null while Windows' holds.
 struct Override {
     DependencyObject el{nullptr};
     DependencyProperty prop{nullptr};
@@ -21257,8 +26828,35 @@ struct Override {
     wf::IInspectable windows{nullptr};
     wf::IInspectable ours{nullptr};
     int64_t token = 0;
+    // Set while the effective value is not the mod's though the local one
+    // is, and once that has happened, while PinOverrides animates it.
+    bool drifted = false;
+    bool pinned = false;
 };
 std::vector<Override> g_overrides;
+// A setter or animation of one of Windows' visual states that fought an
+// override, taken out of its state (NeutralizeState) until RestoreOverrides
+// or the override's end returns it (ReturnStateEntry).
+struct StateEntry {
+    DependencyObject el{nullptr};
+    std::wstring prop;
+    VisualState state{nullptr};
+    SetterBase setter{nullptr};
+    xa::Storyboard board{nullptr};
+    xa::Timeline timeline{nullptr};
+};
+std::vector<StateEntry> g_stateEntries;
+// Windows' visual state groups watched for state changes (WatchStateGroup).
+struct WatchedGroup {
+    VisualStateGroup group{nullptr};
+    winrt::event_token token{};
+};
+std::vector<WatchedGroup> g_stateGroups;
+// Set once this injection's overrides had their visual states scanned.
+bool g_statesScanned = false;
+// The mod's own animations of overrides that something outranked, one each,
+// so one that fails to start stops no other.
+std::vector<xa::Storyboard> g_pinBoards;
 // Set while the mod writes an overridden property, so OnOverrideChanged takes
 // only Windows' writes.
 bool g_inPlacement = false;
@@ -21365,6 +26963,61 @@ bool SameValue(wf::IInspectable const& a, wf::IInspectable const& b) {
 }
 
 
+// VALUE DESCRIBER
+// Describes a boxed value of the types placement writes for the log, or its
+// class name for any other type.
+std::wstring DescribeValue(wf::IInspectable const& v) {
+    // Writes one length, NaN as auto.
+    auto num = [](double d) -> std::wstring {
+        if (std::isnan(d)) return L"auto";
+        if (std::isinf(d)) return d > 0 ? L"inf" : L"-inf";
+        wchar_t s[32];
+        swprintf_s(s, L"%.0f", d);
+        return s;
+    };
+    if (!v || v == DependencyProperty::UnsetValue()) {
+        return L"unset";
+    }
+    if (auto x = v.try_as<wf::IReference<double>>()) return num(x.Value());
+    if (auto x = v.try_as<wf::IReference<Thickness>>()) {
+        auto t = x.Value();
+        return num(t.Left) + L"," + num(t.Top) + L"," + num(t.Right) + L"," +
+               num(t.Bottom);
+    }
+    if (auto x = v.try_as<wf::IReference<HorizontalAlignment>>()) {
+        return std::to_wstring((int)x.Value());
+    }
+    if (auto x = v.try_as<wf::IReference<VerticalAlignment>>()) {
+        return std::to_wstring((int)x.Value());
+    }
+    if (auto x = v.try_as<wf::IReference<Visibility>>()) {
+        return x.Value() == Visibility::Visible ? L"visible" : L"collapsed";
+    }
+    if (auto x = v.try_as<wf::IReference<GridLength>>()) return num(x.Value().Value);
+    auto pv = v.try_as<wf::IPropertyValue>();
+    if (pv && pv.Type() == wf::PropertyType::String) {
+        return L"\"" + std::wstring(pv.GetString()) + L"\"";
+    }
+    return std::wstring(winrt::get_class_name(v));
+}
+
+
+// PROPERTY NAME EXTRACTOR
+// Extracts the property an override's name or a property path names, its
+// last part without parentheses.
+//
+// Example: "(FrameworkElement.MaxHeight)" and "FrameRoot.MaxHeight" both give
+// "MaxHeight".
+std::wstring PropertyName(std::wstring_view path) {
+    std::wstring s;
+    for (wchar_t c : path) {
+        if (c != L'(' && c != L')') s += c;
+    }
+    auto dot = s.rfind(L'.');
+    return dot == std::wstring::npos ? s : s.substr(dot + 1);
+}
+
+
 // OVERRIDE WRITER
 // Writes an override's value to its element: the mod's, else Windows' saved
 // one, cleared when Windows had none and bound again when it was a binding.
@@ -21417,8 +27070,13 @@ void OnOverrideChanged(size_t index) {
     }
     Override& o = g_overrides[index];
     auto local = o.el.ReadLocalValue(o.prop);
-    // An animation changes the effective value under the mod's local one.
+    // An animation or a visual state changes the effective value under the
+    // mod's local one, which a placement checks when it leaves or regains
+    // the mod's value (CheckOverrides).
     if (o.ours && SameValue(local, o.ours)) {
+        if (SameValue(o.el.GetValue(o.prop), o.ours) == o.drifted) {
+            QueuePlacement();
+        }
         return;
     }
     o.windows = local;
@@ -21427,6 +27085,77 @@ void OnOverrideChanged(size_t index) {
         WriteOverride(o);
     }
     QueuePlacement();
+}
+
+
+// OVERRIDE PINNER
+// Pins every override marked `pinned` to the mod's value with an animation of
+// the mod's own, which outranks the local value and, begun last, any
+// animation or visual state setter of Windows' on the same property.
+void PinOverrides() {
+    for (auto const& board : g_pinBoards) {
+        try {
+            board.Stop();
+        } catch (...) {
+        }
+    }
+    g_pinBoards.clear();
+    for (auto const& o : g_overrides) {
+        if (!o.pinned || !o.ours) {
+            continue;
+        }
+        try {
+            xa::DiscreteObjectKeyFrame key;
+            key.KeyTime(xa::KeyTimeHelper::FromTimeSpan(wf::TimeSpan{0}));
+            key.Value(o.ours);
+            xa::ObjectAnimationUsingKeyFrames a;
+            a.KeyFrames().Append(key);
+            xa::Storyboard::SetTarget(a, o.el);
+            xa::Storyboard::SetTargetProperty(a, PropertyName(o.name));
+            xa::Storyboard board;
+            board.Children().Append(a);
+            board.Begin();
+            g_pinBoards.push_back(board);
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[place] pinning %s failed: %08X", o.name, e.code().value);
+        }
+    }
+}
+
+
+// STATE ENTRY RETURNER
+// Returns a setter or animation NeutralizeState took to its visual state.
+void ReturnStateEntry(StateEntry const& e) {
+    try {
+        if (e.setter) {
+            e.state.Setters().Append(e.setter);
+            return;
+        }
+        // A running storyboard's children cannot change.
+        bool active = e.board.GetCurrentState() != xa::ClockState::Stopped;
+        if (active) e.board.Stop();
+        e.board.Children().Append(e.timeline);
+        if (active) e.board.Begin();
+    } catch (winrt::hresult_error const& ex) {
+        Log(L"[states] returning %s's %s to state %s failed: %08X",
+            e.setter ? L"setter" : L"animation", e.prop.c_str(),
+            e.state.Name().c_str(), ex.code().value);
+    }
+}
+
+
+// OVERRIDE STATE RETURNER
+// Returns to their visual states the setters and animations taken while `o`
+// held its property, as Windows' value holds again.
+void ReturnStateEntries(Override const& o) {
+    auto prop = PropertyName(o.name);
+    for (size_t i = g_stateEntries.size(); i-- > 0;) {
+        auto const& e = g_stateEntries[i];
+        if (e.el == o.el && e.prop == prop) {
+            ReturnStateEntry(e);
+            g_stateEntries.erase(g_stateEntries.begin() + i);
+        }
+    }
 }
 
 
@@ -21461,6 +27190,244 @@ void OverrideProperty(DependencyObject const& el, DependencyProperty const& prop
     }
     o.ours = value;
     WriteOverride(o);
+    // A pin holds the value it was made with, so it follows the new one.
+    if (o.pinned) {
+        o.pinned = value != nullptr;
+        PinOverrides();
+    }
+    if (!value) {
+        ReturnStateEntries(o);
+    }
+}
+
+
+// OVERRIDE LOCATOR
+// Locates the override holding property `prop` at a value of the mod's on
+// `target`, or, with no target, on the element named `name`; null if none.
+Override* FindHeldOverride(wf::IInspectable const& target, std::wstring_view name,
+                           std::wstring const& prop) {
+    for (auto& o : g_overrides) {
+        if (!o.ours || PropertyName(o.name) != prop) {
+            continue;
+        }
+        if (target) {
+            if (target == o.el) return &o;
+            continue;
+        }
+        auto fe = o.el.try_as<FrameworkElement>();
+        if (!name.empty() && fe && fe.Name() == name) {
+            return &o;
+        }
+    }
+    return nullptr;
+}
+
+
+// VISUAL STATE NEUTRALIZER
+// Neutralizes `state`'s setters and animations of a property the mod holds,
+// taking them out into g_stateEntries; `where` names its group for the log.
+void NeutralizeState(VisualState const& state, std::wstring const& where) {
+    auto setters = state.Setters();
+    for (uint32_t i = setters.Size(); i-- > 0;) {
+        auto setter = setters.GetAt(i).try_as<Setter>();
+        auto path = setter ? setter.Target() : nullptr;
+        if (!path) {
+            continue;
+        }
+        auto prop = PropertyName(path.Path() ? path.Path().Path() : winrt::hstring{});
+        auto target = path.Target();
+        Override* o = FindHeldOverride(target, {}, prop);
+        if (!o) {
+            // Matched by property only, which is too loose to remove it.
+            bool held = std::any_of(g_overrides.begin(), g_overrides.end(),
+                                    [&](Override const& h) {
+                                        return h.ours && PropertyName(h.name) == prop;
+                                    });
+            if (!target && held) {
+                Log(L"[states] state %s of %s sets %s on an unresolved target",
+                    state.Name().c_str(), where.c_str(), prop.c_str());
+            }
+            continue;
+        }
+        auto value = DescribeValue(setter.Value());
+        try {
+            setters.RemoveAt(i);
+            g_stateEntries.push_back({o->el, prop, state, setter, nullptr, nullptr});
+            Log(L"[states] removed setter %s = %s from state %s of %s", o->name,
+                value.c_str(), state.Name().c_str(), where.c_str());
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[states] removing setter %s = %s from state %s of %s failed: "
+                L"%08X",
+                o->name, value.c_str(), state.Name().c_str(), where.c_str(),
+                e.code().value);
+        }
+    }
+    auto board = state.Storyboard();
+    if (!board) {
+        return;
+    }
+    auto children = board.Children();
+    // Highest index first, so each removal leaves the others' indices.
+    std::vector<std::pair<uint32_t, Override*>> hits;
+    for (uint32_t i = children.Size(); i-- > 0;) {
+        auto tl = children.GetAt(i);
+        auto prop = PropertyName(xa::Storyboard::GetTargetProperty(tl));
+        if (auto o = FindHeldOverride(nullptr, xa::Storyboard::GetTargetName(tl), prop)) {
+            hits.push_back({i, o});
+        }
+    }
+    if (hits.empty()) {
+        return;
+    }
+    try {
+        // A running storyboard's children cannot change.
+        bool active = board.GetCurrentState() != xa::ClockState::Stopped;
+        if (active) board.Stop();
+        for (auto [i, o] : hits) {
+            auto tl = children.GetAt(i);
+            children.RemoveAt(i);
+            g_stateEntries.push_back(
+                {o->el, PropertyName(o->name), state, nullptr, board, tl});
+            Log(L"[states] removed an animation of %s from state %s of %s%s",
+                o->name, state.Name().c_str(), where.c_str(),
+                active ? L", which was running" : L"");
+        }
+        if (active) board.Begin();
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[states] removing animations from state %s of %s failed: %08X",
+            state.Name().c_str(), where.c_str(), e.code().value);
+    }
+}
+
+
+// STATE GROUP WATCHER
+// Watches one of Windows' visual state groups, once: logs its current state,
+// and on a state change logs it and places Start again.
+void WatchStateGroup(FrameworkElement const& owner, VisualStateGroup const& group,
+                     std::wstring const& where) {
+    for (auto const& w : g_stateGroups) {
+        if (w.group == group) return;
+    }
+    auto current = group.CurrentState();
+    Log(L"[states] %s: in state %s of %u, on %s#%s", where.c_str(),
+        current ? current.Name().c_str() : L"none", group.States().Size(),
+        winrt::get_class_name(owner).c_str(), owner.Name().c_str());
+    WatchedGroup w;
+    w.group = group;
+    w.token = group.CurrentStateChanged(
+        [where](auto&&, VisualStateChangedEventArgs const& e) {
+            if (g_unloading) return;
+            auto from = e.OldState(), to = e.NewState();
+            Log(L"[states] %s: state %s to %s", where.c_str(),
+                from ? from.Name().c_str() : L"none", to ? to.Name().c_str() : L"none");
+            QueuePlacement();
+        });
+    g_stateGroups.push_back(w);
+}
+
+
+// VISUAL STATE SCANNER
+// Scans the visual state groups of every overridden element and its
+// ancestors, watching each group and neutralizing its states.
+void ScanStates() {
+    std::vector<DependencyObject> seen;
+    for (size_t k = 0; k < g_overrides.size(); k++) {
+        DependencyObject node = g_overrides[k].el;
+        // A ColumnDefinition is not in the visual tree.
+        if (!node.try_as<UIElement>()) {
+            continue;
+        }
+        try {
+            for (; node; node = xm::VisualTreeHelper::GetParent(node)) {
+                if (std::find(seen.begin(), seen.end(), node) != seen.end()) break;
+                seen.push_back(node);
+                auto fe = node.try_as<FrameworkElement>();
+                if (!fe) continue;
+                for (auto const& group : VisualStateManager::GetVisualStateGroups(fe)) {
+                    std::wstring where = L"group " + std::wstring(group.Name()) +
+                                         L" on " + std::wstring(fe.Name());
+                    WatchStateGroup(fe, group, where);
+                    for (auto const& state : group.States()) {
+                        NeutralizeState(state, where);
+                    }
+                }
+            }
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[states] scanning failed: %08X", e.code().value);
+        }
+    }
+}
+
+
+// OVERRIDE CHECKER
+// Checks each override's effective value against the mod's, logging when it
+// leaves or regains it, and on a loss scans the visual states (ScanStates)
+// and pins the lost ones (PinOverrides); ApplyPlacement calls it last.
+void CheckOverrides() {
+    bool lost = false;
+    for (auto& o : g_overrides) {
+        if (!o.ours) {
+            o.drifted = false;
+            continue;
+        }
+        wf::IInspectable now{nullptr};
+        try {
+            now = o.el.GetValue(o.prop);
+        } catch (...) {
+            continue;
+        }
+        bool drift = !SameValue(now, o.ours);
+        if (drift && !o.drifted) {
+            // A base value of the mod's means an animation or a state setter.
+            Log(L"[place] %s is %s, not the mod's %s; local %s, base %s; "
+                L"pinning it",
+                o.name, DescribeValue(now).c_str(), DescribeValue(o.ours).c_str(),
+                DescribeValue(o.el.ReadLocalValue(o.prop)).c_str(),
+                DescribeValue(o.el.GetAnimationBaseValue(o.prop)).c_str());
+            o.pinned = true;
+            lost = true;
+        } else if (!drift && o.drifted) {
+            Log(L"[place] %s is the mod's %s again", o.name,
+                DescribeValue(o.ours).c_str());
+        }
+        o.drifted = drift;
+    }
+    if (!g_statesScanned || lost) {
+        g_statesScanned = true;
+        ScanStates();
+    }
+    if (lost) {
+        PinOverrides();
+    }
+}
+
+
+// STATE RELEASER
+// Releases what CheckOverrides took from Windows: stops the pins, returns
+// removed setters and animations to their states, and stops watching groups.
+void ReleaseStates() {
+    for (auto const& board : g_pinBoards) {
+        try {
+            board.Stop();
+        } catch (...) {
+        }
+    }
+    g_pinBoards.clear();
+    if (!g_stateEntries.empty()) {
+        Log(L"[states] returning %zu setters and animations", g_stateEntries.size());
+    }
+    for (auto const& e : g_stateEntries) {
+        ReturnStateEntry(e);
+    }
+    g_stateEntries.clear();
+    for (auto const& w : g_stateGroups) {
+        try {
+            w.group.CurrentStateChanged(w.token);
+        } catch (...) {
+        }
+    }
+    g_stateGroups.clear();
+    g_statesScanned = false;
 }
 
 
@@ -21468,6 +27435,8 @@ void OverrideProperty(DependencyObject const& el, DependencyProperty const& prop
 // Restores Windows' latest value of every overridden property and stops
 // watching them, for Remove and for a Start that rebuilt its UI.
 void RestoreOverrides() {
+    // First, as a pin would outrank the local values written back.
+    ReleaseStates();
     for (auto& o : g_overrides) {
         try {
             o.el.UnregisterPropertyChangedCallback(o.prop, o.token);
@@ -21542,7 +27511,7 @@ double FrameWidth() {
 // edge padding setting, but at least Windows 11's gap with Fluent tiles.
 double EdgePadding() {
     double pad = g_settings.edgePadding;
-    return g_layout.tileStyle.value == kFluent ? std::max(pad, kScreenMargin) : pad;
+    return g_layout.tileStyle == kFluent ? std::max(pad, kScreenMargin) : pad;
 }
 
 
@@ -21581,11 +27550,33 @@ wf::Size FullScreenSize() {
 }
 
 
+// FRAME HEIGHT LIMIT READER
+// Reads the tallest Start can be inside FrameRoot in DIPs, from its effective
+// Height and MaxHeight, which outrank the mod's when Windows animates them
+// (CheckOverrides); infinity when FrameRoot sets no limit.
+double FrameHeightLimit() {
+    double inf = std::numeric_limits<double>::infinity();
+    if (!g_frameRoot) {
+        return inf;
+    }
+    double h = g_frameRoot.Height();
+    double limit = std::min(g_frameRoot.MaxHeight(), std::isnan(h) ? inf : h);
+    if (!std::isfinite(limit)) {
+        return inf;
+    }
+    if (auto grid = g_frameRoot.try_as<xc::Grid>()) {
+        limit -= grid.Padding().Top + grid.Padding().Bottom;
+    }
+    return std::max(1.0, limit);
+}
+
+
 // HEIGHT FITTER
 // Fits Start's height to the layout's, clamped to `max` or what the monitor
 // holds (MaxStartHeight), without saving the clamp, so one height serves
-// every monitor, or in full screen mode its size to FullScreenSize; sets
-// g_height, g_root, the All apps list's clip and the mobile device panel.
+// every monitor, or in full screen mode its size to FullScreenSize, and in
+// both to what FrameRoot holds (FrameHeightLimit); sets g_height, g_root,
+// the All apps list's clip and the mobile device panel.
 void FitHeight(double max = 0) {
     if (!g_root) {
         return;
@@ -21602,6 +27593,20 @@ void FitHeight(double max = 0) {
     } else {
         double asked = g_layout.height > 0 ? g_layout.height : kStartHeight;
         height = std::clamp(asked, kMinStartHeight, max > 0 ? max : MaxStartHeight());
+    }
+    // A safety net for a FrameRoot limit no pin lifted: smaller, not cropped.
+    double limit = FrameHeightLimit();
+    static double loggedLimit = 0;
+    if (height > limit) {
+        if (limit != loggedLimit) {
+            loggedLimit = limit;
+            Log(L"[place] FrameRoot holds %.0f DIPs, so Start is that tall, not "
+                L"%.0f",
+                limit, height);
+        }
+        height = limit;
+    } else {
+        loggedLimit = 0;
     }
     if (height == g_height && g_root.Height() == height) {
         return;
@@ -21726,7 +27731,8 @@ Placement ChoosePlacement() {
 // PLACEMENT APPLIER
 // Applies where Start sits in its window (ChoosePlacement) to Windows'
 // FrameRoot, and in every mode lifts FrameRoot's own size limits, so that
-// Start's size is the mod's; call on the UI thread.
+// Start's size is the mod's, then checks they hold (CheckOverrides); call on
+// the UI thread.
 void ApplyPlacement() {
     if (!g_injected || !g_frameRoot || !g_root || g_unloading) {
         return;
@@ -21787,6 +27793,7 @@ void ApplyPlacement() {
     g_windowsPlacement = p.windows;
     UpdateGrips();
     PlaceCompanion();
+    CheckOverrides();
     static std::wstring logged;
     wchar_t line[160];
     if (p.windows) {
@@ -22411,10 +28418,10 @@ bool FindCompanion(xc::Grid const& root) {
     // A collapsed MainMenu still leaves a fixed column's width before the panel.
     for (int c = 0; c < column && c < (int)columns.Size(); c++) {
         OverrideProperty(columns.GetAt(c), xc::ColumnDefinition::WidthProperty(),
-                         L"AnimationRoot column width",
+                         L"AnimationRoot column.Width",
                          winrt::box_value(GridLengthHelper::FromPixels(0)));
         OverrideProperty(columns.GetAt(c), xc::ColumnDefinition::MinWidthProperty(),
-                         L"AnimationRoot column min width", winrt::box_value(0.0));
+                         L"AnimationRoot column.MinWidth", winrt::box_value(0.0));
     }
     g_companionToken = panel.RegisterPropertyChangedCallback(
         UIElement::VisibilityProperty(), [](auto&&, auto&&) {
@@ -22677,10 +28684,11 @@ xc::Panel FindFrameRoot() {
 // APPS APPLIER
 // Applies apps the worker enumerated: builds new icons and keeps the rest,
 // lists only Steam games with a Start menu shortcut, as Windows does, but
-// offers all of them to Pin a Steam game (g_steamGames), loads the layout or
-// seeds one if there is none yet (EnsureLayout), hides or shows tiles as
-// their apps went or came back (ReconcileMissingTiles), and redraws the list
-// and tiles; with no new apps, it only tries a layout not yet loaded again.
+// offers all of them to Pin a Steam game (g_steamGames), loads the layout or,
+// with none yet, shows the welcome screen (EnsureLayout, ShowWelcomeIfDue),
+// hides or shows tiles as their apps went or came back
+// (ReconcileMissingTiles), and redraws the list and tiles; with no new
+// apps, it only tries a layout not yet loaded again.
 // During a drag it leaves them pending, as redrawing would end the drag.
 void ApplyPendingApps() {
     if (g_dragActive) {
@@ -22696,6 +28704,7 @@ void ApplyPendingApps() {
         if (!g_layoutLoaded && EnsureLayout()) {
             ReconcileMissingTiles();
             RenderTiles();
+            ShowWelcomeIfDue();
         }
         return;
     }
@@ -22740,6 +28749,7 @@ void ApplyPendingApps() {
     ReconcileMissingTiles();
     RenderAppList();
     RenderTiles();
+    ShowWelcomeIfDue();
 }
 
 
@@ -22964,9 +28974,9 @@ void Inject() {
         }
         LoadLayout();
         ReconcileMissingTiles();
-        // With no layout yet, the appearance comes from the settings alone.
+        // With no layout yet, the old Windhawk settings still apply.
         if (!g_layoutLoaded) {
-            ReconcileAppearance();
+            MigrateSettings();
         }
         // A new UI opens on full screen's tiles, if full screen is on.
         g_fullShown = IsFullScreen();
@@ -23019,6 +29029,7 @@ void Inject() {
         g_focusSink.HorizontalAlignment(HorizontalAlignment::Left);
         g_focusSink.VerticalAlignment(VerticalAlignment::Top);
         g_root.Children().Append(g_focusSink);
+        WatchJumpEscape(g_root);
         g_root.Children().Append(BuildRail());
         auto apps = BuildAppColumn();
         xc::Grid::SetColumn(apps.as<FrameworkElement>(), 1);
@@ -23033,6 +29044,8 @@ void Inject() {
         if (g_dialogSpec) {
             DrawDialog();
             Log(L"[dialog] %s drawn again", g_dialogSpec->title.c_str());
+        } else {
+            ShowWelcomeIfDue();
         }
 
         frame.Children().Append(g_root);
@@ -23098,6 +29111,7 @@ void Inject() {
                     // The fallback for app changes no watcher reported.
                     RequestAppsRefresh(kAskOpen);
                     PrefetchJumpLists();
+                    CheckJumpTiles();
                     RequestFilesRead();
                     PrefetchTaskbarStates();
                     SettleFlips();
@@ -23109,6 +29123,10 @@ void Inject() {
                     // Closes an All apps view left open in full screen mode.
                     FitStart();
                     RefitColumns();
+                    // The wallpaper may have changed, as a slideshow does.
+                    if (g_layout.background == kWallpaper && g_backdropSprite) {
+                        RequestWallpaper();
+                    }
                 }
             });
 
@@ -23179,6 +29197,7 @@ void FinishUnload() {
             }
         }
         g_overrides.clear();
+        ReleaseStates();
     }
     Remove();
 }
@@ -23264,6 +29283,16 @@ void DropInjection(bool keepDialog) {
     } catch (...) {
     }
     g_slideToken = {};
+    if (g_pageEndTimer) {
+        g_pageEndTimer.Stop();
+        g_pageEndTimer = nullptr;
+    }
+    g_pagesSliding = false;
+    if (g_jumpCollapseTimer) {
+        g_jumpCollapseTimer.Stop();
+        g_jumpCollapseTimer = nullptr;
+    }
+    g_jumpOpen = false;
     g_uiSettings = nullptr;
     g_activatedToken = {};
     g_windowSizeToken = {};
@@ -23302,6 +29331,8 @@ void DropInjection(bool keepDialog) {
     g_companionButton = nullptr;
     g_blurHost = nullptr;
     g_backdropSprite = nullptr;
+    g_tileBlurFactory = nullptr;
+    g_tileBlurFailed = false;
     g_backdropAsked = -1;
     g_backdropPicture.clear();
     g_pictureTint = nullptr;
@@ -23480,107 +29511,164 @@ std::wstring StringSetting(wchar_t const* name) {
 }
 
 
+// SECTIONED SETTINGS DETECTOR
+// Detects whether Windhawk stores any nested "section.key" name, which only
+// a save of the settings page writes (StoredSetting's key).
+bool SectionedSettingsStored() {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(g_settingsRoot, g_settingsKey.c_str(), 0,
+                      KEY_QUERY_VALUE, &key) != ERROR_SUCCESS) {
+        return false;
+    }
+    bool found = false;
+    wchar_t name[256];
+    for (DWORD i = 0; !found; i++) {
+        DWORD length = (DWORD)std::size(name);
+        LONG result = RegEnumValueW(key, i, name, &length, nullptr, nullptr,
+                                    nullptr, nullptr);
+        if (result == ERROR_NO_MORE_ITEMS) {
+            break;
+        }
+        found = result == ERROR_SUCCESS && wcschr(name, L'.') != nullptr;
+    }
+    RegCloseKey(key);
+    return found;
+}
+
+
+// SETTING NAME PICKER
+// Picks the name to read setting `key` of `section` under: the old flat
+// `key` while no nested name is stored at all (`sectioned` false) and
+// Windhawk stores `key` (`stored`, StoredSetting), else "section.key".
+//
+// The page may store only values that differ from their defaults, so once
+// it has been saved it alone decides, and a flat value it never showed
+// cannot outlive a default picked there.
+//
+// Example: with only flipSeconds stored, flipSeconds; once the page saved
+// position.startPosition, liveTiles.flipSeconds, read as its default.
+template <class Stored>
+std::wstring PickSettingName(wchar_t const* section, wchar_t const* key,
+                             bool sectioned, Stored const& stored) {
+    if (!sectioned && stored(std::wstring(key))) {
+        return key;
+    }
+    return std::wstring(section) + L"." + key;
+}
+
+
 // SETTINGS LOADER
 // Loads the Windhawk settings into g_settings, clamped to their ranges, with
 // a missing value at its default; safe on any thread.
 void LoadSettings() {
-    // Windhawk stores only values changed on its settings page, and a missing
-    // number reads 0, which is outside every range here.
-    auto number = [](wchar_t const* name, int fallback, int lo, int hi) {
-        int v = Wh_GetIntSetting(name);
+    bool sectioned = SectionedSettingsStored();
+    // Reads setting `key` of `section` as text, an old flat value from
+    // storage, as Windhawk may not read a name its block no longer has.
+    auto text = [sectioned](wchar_t const* section, wchar_t const* key) {
+        std::wstring name =
+            PickSettingName(section, key, sectioned, StoredSetting);
+        return name == key ? StoredSetting(name).value_or(L"")
+                           : StringSetting(name.c_str());
+    };
+    // Reads it as a number likewise, a missing one reading 0, which is
+    // outside every range here or, for edgePadding, its default.
+    auto number = [sectioned](wchar_t const* section, wchar_t const* key,
+                              int fallback, int lo, int hi) {
+        std::wstring name =
+            PickSettingName(section, key, sectioned, StoredSetting);
+        int v = name == key ? _wtoi(StoredSetting(name).value_or(L"").c_str())
+                            : Wh_GetIntSetting(name.c_str());
         return v ? std::clamp(v, lo, hi) : fallback;
     };
-    g_settings.columns = number(L"columnCount", 2, 1, kMaxColumns);
-    g_settings.feedRefreshMin = number(L"feedRefreshMinutes", 15, 1, 1440);
-    g_settings.steamNewsDays = number(L"steamNewsDays", 7, 1, 365);
-    g_settings.pollSec = number(L"notificationPollSeconds", 10, 2, 300);
-    g_settings.flipSec = number(L"flipSeconds", 6, 2, 60);
-    g_settings.toasts = number(L"recentToasts", 5, 1, 20);
-    g_settings.tileSize = number(L"tileSize", 48, 24, 120);
-    g_settings.tileGap = number(L"tileGap", 4, 1, 24);
-    g_settings.columnGap = number(L"groupColumnGap", 32, 1, 160);
-    g_settings.groupGap = number(L"groupGap", 24, 8, 96);
-    g_settings.fullScreenScale = number(L"fullScreenTileScale", 125, 100, 200);
-    g_settings.fullAppColumns = number(L"fullScreenAppColumns", 3, 1, 6);
-    // A missing or unknown value reads as its first, default, name.
-    for (auto const& spec : kChoices) {
-        g_settings.*spec.setting = IndexOf(spec.names, StringSetting(spec.key), 0);
-    }
-    // Two cells per Medium tile; a missing value reads "", which is 3.
-    g_settings.groupCells = StringSetting(L"mediumTilesAcross") == L"4" ? 8 : 6;
+    g_settings.flipSec = number(L"liveTiles", L"flipSeconds", 6, 2, 60);
+    g_settings.pollSec =
+        number(L"liveTiles", L"notificationPollSeconds", 10, 2, 300);
+    g_settings.toasts = number(L"liveTiles", L"recentToasts", 5, 1, 20);
+    g_settings.feedRefreshMin =
+        number(L"liveTiles", L"feedRefreshMinutes", 15, 1, 1440);
+    g_settings.steamNewsDays = number(L"liveTiles", L"steamNewsDays", 7, 1, 365);
+    g_settings.tileSize = number(L"dimensions", L"tileSize", 48, 24, 120);
+    g_settings.tileGap = number(L"dimensions", L"tileGap", 4, 1, 24);
+    g_settings.columnGap = number(L"dimensions", L"groupColumnGap", 32, 1, 160);
+    g_settings.groupGap = number(L"dimensions", L"groupGap", 24, 8, 96);
+    g_settings.edgePadding = number(L"dimensions", L"edgePadding", 0, 0, 200);
+    g_settings.tileNameFont =
+        number(L"dimensions", L"tileNameFontSize", kTileNameFont, 8, 32);
+    g_settings.liveHeadingFont =
+        number(L"dimensions", L"liveHeadingFontSize", kLiveHeadingFont, 8, 32);
+    g_settings.liveTextFont =
+        number(L"dimensions", L"liveTextFontSize", kLiveTextFont, 8, 32);
+    g_settings.groupNameFont =
+        number(L"dimensions", L"groupNameFontSize", kGroupNameFont, 8, 32);
+    g_settings.appNameFont =
+        number(L"dimensions", L"allAppsFontSize", kAppNameFont, 8, 32);
+    g_settings.fullScreenScale =
+        number(L"fullScreenMode", L"fullScreenTileScale", 125, 100, 200);
+    g_settings.fullAppColumns =
+        number(L"fullScreenMode", L"fullScreenAppColumns", 3, 1, 6);
     // Indexes a string setting's value among `names`, the default first, so a
     // missing or unknown value reads 0.
-    auto option = [](wchar_t const* name, std::initializer_list<wchar_t const*> names) {
-        std::wstring value = StringSetting(name);
+    auto option = [&](wchar_t const* section, wchar_t const* key,
+                      std::initializer_list<wchar_t const*> names) {
+        std::wstring value = text(section, key);
         int index = 0;
         for (int i = 0; i < (int)names.size(); i++) {
             if (value == names.begin()[i]) index = i;
         }
         return index;
     };
-    g_settings.position = option(L"startPosition", {L"startButton", L"windows", L"fixed"});
-    g_settings.across = option(L"horizontalPosition", {L"left", L"center", L"right"});
-    g_settings.upDown = option(L"verticalPosition", {L"bottom", L"middle", L"top"});
-    g_settings.tileAnimation =
-        option(L"liveTileAnimation", {L"slide", L"flip"});
-    // 0 is both the default and what a missing value reads.
-    g_settings.edgePadding = std::clamp(Wh_GetIntSetting(L"edgePadding"), 0, 200);
-    std::wstring picture = StringSetting(L"backgroundPicture");
-    std::wstring source = PictureSource(picture);
-    if (source.empty() && !Trim(picture).empty()) {
-        Log(L"[settings] background picture %s names no picture", picture.c_str());
-    }
-    {
-        std::lock_guard lock(g_settings.pictureMutex);
-        g_settings.picture = source;
-    }
-    Log(L"[settings] columns %d, feeds every %dmin, poll every %ds, flip every "
-        L"%ds by %s, %d toasts, theme %s, tiles %s, background %s, %d "
-        L"cells a group, %dpx tiles %dpx apart, columns %dpx apart, groups "
-        L"%dpx apart",
-        g_settings.columns.load(), g_settings.feedRefreshMin.load(),
-        g_settings.pollSec.load(), g_settings.flipSec.load(),
-        g_settings.tileAnimation == kAnimFlip ? L"3D flip" : L"slide",
-        g_settings.toasts.load(),
-        kChoices[0].names[g_settings.theme.load()],
-        kChoices[1].names[g_settings.tileStyle.load()],
-        kChoices[2].names[g_settings.background.load()],
-        g_settings.groupCells.load(), g_settings.tileSize.load(),
-        g_settings.tileGap.load(), g_settings.columnGap.load(),
-        g_settings.groupGap.load());
-    Log(L"[settings] position %d (across %d, up and down %d), edge padding %dpx, "
-        L"full screen %s at %d%%, icon style %s, background picture %s",
+    g_settings.position = option(L"position", L"startPosition",
+                                 {L"startButton", L"windows", L"fixed"});
+    g_settings.across = option(L"position", L"horizontalPosition",
+                               {L"left", L"center", L"right"});
+    g_settings.upDown = option(L"position", L"verticalPosition",
+                               {L"bottom", L"middle", L"top"});
+    g_settings.tileNameWeight = ParseFontWeight(
+        text(L"dimensions", L"tileNameFontWeight"), kTileNameWeight);
+    g_settings.liveHeadingWeight = ParseFontWeight(
+        text(L"dimensions", L"liveHeadingFontWeight"), kLiveHeadingWeight);
+    g_settings.liveTextWeight = ParseFontWeight(
+        text(L"dimensions", L"liveTextFontWeight"), kLiveTextWeight);
+    g_settings.groupNameWeight = ParseFontWeight(
+        text(L"dimensions", L"groupNameFontWeight"), kGroupNameWeight);
+    g_settings.appNameWeight = ParseFontWeight(
+        text(L"dimensions", L"allAppsFontWeight"), kAppNameWeight);
+    Log(L"[settings] feeds every %dmin, poll every %ds, flip every %ds, "
+        L"%d toasts, %dpx tiles %dpx apart, columns %dpx apart, groups %dpx "
+        L"apart",
+        g_settings.feedRefreshMin.load(), g_settings.pollSec.load(),
+        g_settings.flipSec.load(), g_settings.toasts.load(),
+        g_settings.tileSize.load(), g_settings.tileGap.load(),
+        g_settings.columnGap.load(), g_settings.groupGap.load());
+    Log(L"[settings] position %d (across %d, up and down %d), edge padding "
+        L"%dpx, full screen tiles at %d%%",
         g_settings.position.load(), g_settings.across.load(),
         g_settings.upDown.load(), g_settings.edgePadding.load(),
-        kChoices[kFullScreenChoice].names[g_settings.fullScreen.load()],
-        g_settings.fullScreenScale.load(),
-        kChoices[kIconStyleChoice].names[g_settings.iconStyle.load()],
-        source.empty() ? L"none" : source.c_str());
+        g_settings.fullScreenScale.load());
+    Log(L"[settings] fonts: tile names %dpx %d, live headings %dpx %d, live "
+        L"text %dpx %d, group names %dpx %d, All apps %dpx %d",
+        g_settings.tileNameFont.load(), g_settings.tileNameWeight.load(),
+        g_settings.liveHeadingFont.load(), g_settings.liveHeadingWeight.load(),
+        g_settings.liveTextFont.load(), g_settings.liveTextWeight.load(),
+        g_settings.groupNameFont.load(), g_settings.groupNameWeight.load(),
+        g_settings.appNameFont.load(), g_settings.appNameWeight.load());
 }
 
 
 // SETTINGS APPLIER
-// Applies reloaded settings on Start's UI thread: re-themes for a new theme,
-// tile style, background or full screen mode, redraws the tiles for those, a
-// new column count, tile grid, toast count, Steam news age or live tile
-// animation, pulls each live tile's next flip within the new interval, and
-// places Start again (ApplyPlacement).
+// Applies reloaded settings on Start's UI thread: redraws the tiles for a new
+// tile grid, toast count, Steam news age or tile font size or weight, and the
+// app list for a new font size or weight (RefitAppList), pulls each live
+// tile's next flip within the new interval, and places Start again
+// (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
         return;
     }
-    bool look = ReconcileAppearance();
-    bool columns = g_layoutLoaded && ReconcileColumns();
-    if ((look || columns) && g_layoutLoaded) {
-        SaveLayout();
-    }
-    if (look) {
-        ApplyAppearance();
-    } else if (columns || g_settings.toasts != g_toastsRendered ||
-               g_settings.steamNewsDays != g_newsDaysRendered ||
-               g_settings.tileAnimation != g_animationRendered ||
-               GridFromSettings() != g_grid) {
+    if (g_settings.toasts != g_toastsRendered ||
+        g_settings.steamNewsDays != g_newsDaysRendered ||
+        TileFonts() != g_tileFontsRendered || GridFromSettings() != g_grid) {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();
     }
@@ -23744,6 +29832,7 @@ void PublishStartRect() {
     };
     RECT r{at(window.left, b.X), at(window.top, b.Y),
            at(window.left, b.X + b.Width), at(window.top, b.Y + b.Height)};
+    AlignWallpaper(r, px);
     if (!EqualRect(&r, &g_startRectPublished)) {
         g_startRectPublished = r;
         SetPropW(start, kStartTopLeftProp, PackCorner(r.left, r.top));
