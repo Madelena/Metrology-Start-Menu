@@ -230,6 +230,11 @@ update breaks something.
 - **PlaneProjection:** XAML hit-tests through a PlaneProjection, so tilting a
   pressed tile with one starts phantom drags. The tilt sets the composition
   visual's `TransformMatrix` instead (`AddTilt`).
+- **Handoff visuals and XAML transitions:** an element with an
+  `OpacityTransition` (or another of UIElement's own animated properties)
+  refuses `GetElementVisual`, so a composition animation on it fails
+  silently. The jump grid zoom therefore uses `Scale` and `Opacity` with
+  their transitions (`ZoomJumpGrid`).
 - **Matrix helpers:** the MinGW `Foundation.Numerics` headers declare
   `make_float4x4_rotation_x/y` and `make_float4x4_scale` but do not define
   them, so linking fails. Build those matrices by hand.

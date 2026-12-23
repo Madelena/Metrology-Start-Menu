@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.20.3
+// @version         0.20.4
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -5163,6 +5163,8 @@ const GUID kWicPng = {
     0x1b7cfaf4, 0x713f, 0x473c, {0xbb, 0xcd, 0x61, 0x37, 0x42, 0x5f, 0xae, 0xaf}};
 const GUID kWicBgra = {
     0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x0f}};
+const GUID kWicPbgra = {
+    0x6fddc324, 0x4e03, 0x4bfe, {0xb1, 0x85, 0x3d, 0x77, 0x76, 0x8d, 0xc9, 0x10}};
 // IExtractIconW, whose __uuidof this toolchain's headers leave undefined.
 const IID kIidExtractIcon = {
     0x000214FA, 0x0000, 0x0000, {0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46}};
@@ -5869,11 +5871,57 @@ bool ReadIconHandle(HICON icon, int px, HDC dc, AppEntry& out) {
 }
 
 
+// IMAGE FILE DECODER
+// Decodes image file `path` into `icon`'s premultiplied pixels, scaled down
+// with Fant filtering to fit `px` square, as the shell's thumbnail blurred
+// small logos; false when it cannot.
+bool DecodeImageFile(std::wstring const& path, int px, AppEntry& icon) {
+    winrt::com_ptr<IWICImagingFactory> factory;
+    winrt::com_ptr<IWICBitmapDecoder> decoder;
+    winrt::com_ptr<IWICBitmapFrameDecode> frame;
+    UINT w = 0, h = 0;
+    if (FAILED(CoCreateInstance(kClsidWicFactory, nullptr, CLSCTX_INPROC_SERVER,
+                                IID_PPV_ARGS(factory.put()))) ||
+        FAILED(factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ,
+                                                  WICDecodeMetadataCacheOnDemand,
+                                                  decoder.put())) ||
+        FAILED(decoder->GetFrame(0, frame.put())) || FAILED(frame->GetSize(&w, &h)) ||
+        !w || !h) {
+        return false;
+    }
+    winrt::com_ptr<IWICBitmapSource> source = frame;
+    if ((int)std::max(w, h) > px) {
+        UINT sw = std::max(1u, (UINT)((uint64_t)w * px / std::max(w, h)));
+        UINT sh = std::max(1u, (UINT)((uint64_t)h * px / std::max(w, h)));
+        winrt::com_ptr<IWICBitmapScaler> scaler;
+        if (FAILED(factory->CreateBitmapScaler(scaler.put())) ||
+            FAILED(scaler->Initialize(source.get(), sw, sh,
+                                      WICBitmapInterpolationModeFant))) {
+            return false;
+        }
+        source = scaler;
+        w = sw;
+        h = sh;
+    }
+    winrt::com_ptr<IWICFormatConverter> converter;
+    if (FAILED(factory->CreateFormatConverter(converter.put())) ||
+        FAILED(converter->Initialize(source.get(), kWicPbgra, WICBitmapDitherTypeNone,
+                                     nullptr, 0, WICBitmapPaletteTypeCustom))) {
+        return false;
+    }
+    icon.w = (int)w;
+    icon.h = (int)h;
+    icon.bgra.assign((size_t)w * h * 4, 0);
+    return SUCCEEDED(converter->CopyPixels(nullptr, w * 4, (UINT)icon.bgra.size(),
+                                           icon.bgra.data()));
+}
+
+
 // JUMP LOGO READER
 // Reads the ms-appx logo a packaged app gave a Jump List link, as Phone
 // Link's tasks have, `px` square into `icon`, from package `package` (a full
 // name); false when it gave none or no file reads.
-bool ReadJumpLogo(IUnknown* unk, std::wstring const& package, int px, HDC dc,
+bool ReadJumpLogo(IUnknown* unk, std::wstring const& package, int px,
                   AppEntry& icon) {
     // PKEY_AppUserModel_DestListLogoUri.
     static const PROPERTYKEY kLogo = {
@@ -5909,11 +5957,13 @@ bool ReadJumpLogo(IUnknown* unk, std::wstring const& package, int px, HDC dc,
         return false;
     }
     std::wstring file = FindPackageFile(PackageDirs(family), path, ReadAssetContext());
-    winrt::com_ptr<IShellItem> item;
-    return !file.empty() &&
-           SUCCEEDED(SHCreateItemFromParsingName(file.c_str(), nullptr,
-                                                 IID_PPV_ARGS(item.put()))) &&
-           ReadImage(item.get(), px, SIIGBF_RESIZETOFIT, dc, icon);
+    if (file.empty() || !DecodeImageFile(file, px, icon)) {
+        return false;
+    }
+    // A package asset's name, never personal; says which variant was picked.
+    Log(L"[jumpname] logo %s, %dx%d for %dpx", PathFindFileNameW(file.c_str()),
+        icon.w, icon.h, px);
+    return true;
 }
 
 
@@ -5928,7 +5978,7 @@ bool ReadJumpIcon(IUnknown* unk, std::wstring const& package, int px, HDC dc,
     if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))) {
         return ReadIcon(item.get(), px, dc, icon);
     }
-    if (ReadJumpLogo(unk, package, px, dc, icon)) {
+    if (ReadJumpLogo(unk, package, px, icon)) {
         return true;
     }
     winrt::com_ptr<IExtractIconW> extract;
@@ -19467,6 +19517,8 @@ UIElement BuildGroup(int gi) {
     name.PlaceholderText(L"Name group");
     name.Background(Brush(0, 0, 0, 0));
     name.BorderThickness(ThicknessHelper::FromUniformLength(0));
+    // No left padding, so the name starts at the first tile's edge, not its text.
+    name.Padding(ThicknessHelper::FromLengths(0, 5, 6, 6));
     name.FontSize(13);
     // Only as tall as its text, which TextBox's 32px minimum held to the top
     // of the header, so it centers on the drag handle.
@@ -25436,7 +25488,7 @@ void ShowCustomizeStart() {
     };
     g_exportNote.clear();
     g_importNote.clear();
-    ShowSettings(L"Customize Start", page);
+    ShowSettings(L"Customize Metrology Start", page);
 }
 
 
