@@ -316,9 +316,9 @@ differ from their default:
   answers one of three ways. Loaded sets
   `g_layoutLoaded`. Absent means there is no file, or one that did not
   parse (an empty one, or a value of the wrong type), which it has moved
-  aside to `layout.bad.json` (`BadLayoutPath`). Unreadable means the file could not be
-  opened, read (`ReadWholeFile`) or moved aside now: it is left alone and
-  tried again on every pass. `version` is written but not read.
+  aside to `layout.bad.json` (`BadLayoutPath`). Unreadable means the file
+  could not be opened, read (`ReadWholeFile`) or moved aside now: it is left
+  alone and tried again on every pass. `version` is written but not read.
 - `SaveLayout` writes nothing while `g_layoutLoaded` is false, so no caller
   can replace a layout that was never read.
 - `LayoutToJson` and `LayoutFromJson` hold the JSON itself, each tile's
@@ -333,20 +333,26 @@ differ from their default:
   and is the first save.
 - **Welcome screen.** `ShowWelcome` opens a settings page with no OK or
   Cancel (`SettingsPage::buttons`), whose rows (`FillWelcomeRows`) are four
-  large buttons (`WelcomeChoice`). It reads Windows 11's pins and Windows
-  10's tile grid at once through `ReadImportAsync`, refilling the rows as
-  each answers (`WelcomeState`); a choice goes through `ApplyWelcome`, a
-  layout file by `kImportReplace` and the rest by `kImportGroups`.
+  large buttons (`WelcomeChoice`). It reads Windows 10's tile grid at once
+  through `ReadImportAsync`, refilling the rows when it answers
+  (`WelcomeState`), but Windows 11's pins only once chosen, as their COM
+  class is undocumented. A choice goes through `ApplyWelcome`, a layout
+  file by `kImportReplace` and the rest by `kImportGroups`, and is refused
+  when it holds no installed app (`CountInstalledTiles`). An import from
+  elsewhere first (`ApplyImport`) clears `g_welcomeDue` and closes a first
+  run's screen (`ForgetFirstWelcome`).
   Dismissing it on first run applies the template (`TemplateOffer`:
   `SeedGroup` and `PlayGroup`); from Start over (`ShowStartOver`) it keeps
   the layout.
 - **Layout files.** `ExportLayout` writes g_layout with `LayoutToJson`, and
   `ReadLayoutFile` reads one with `ParseLayoutText`, which `LoadLayout`
-  shares. `ImportLayout` merges a read layout by `ImportMode` (Add,
-  Replace, or groups only for Windows 11's pins), leaving out apps not
-  installed and, with Add, apps already pinned, and repacking groups that
-  lost a tile or were arranged for other cells; it is pure, so `tests/`
-  round-trips it.
+  shares, refusing JSON with no `groups` array. `ImportLayout` merges a
+  read layout by `ImportMode` (Add, Replace, or groups only for Windows
+  11's pins), leaving out apps not installed, except that Replace keeps a
+  tile the file hid as missing, and, with Add, apps already pinned, and
+  repacking groups that lost a tile or were arranged for other cells; it
+  is pure, so `tests/` round-trips it. Group keys come from an atomic
+  counter, as the import threads make groups too.
 - **Reading imports.** `ReadImportAsync` runs a reader on a thread of its
   own, COM initialized, with a copy of the apps' names, and hands its
   `ImportRead`, an `ImportOffer` or an error, back on the UI thread.
@@ -677,7 +683,11 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   closes Customize Start as OK would before opening the Import layout
   dialog (`ShowImportDialog`, applied by `ApplyImport`) or Start over
   (`ShowStartOver`), each a settings page whose OK button is relabelled
-  through `ShowSettings`' `action`.
+  through `ShowSettings`' `action`. Neither opens while a text box refuses
+  its text and keeps Customize Start open, and `OfferImport` drops a slow
+  read's offer while another dialog shows, as replacing it would skip its
+  cancel. Export and Import join `g_dialogBrowse`, so an open picker greys
+  them out.
 - **Customize tile** (`ShowCustomizeTile`) keeps a `TileEdit`, with a copy
   of the tile's group from before. `FillTileRows` builds the rows for that
   tile: Website (Link) on a website tile, Appearance, the sources it

@@ -432,8 +432,8 @@ struct Tile {
     int64_t missingSince = 0;
 };
 
-// The last Group::key handed out.
-uint64_t g_groupKeys = 0;
+// The last Group::key handed out, atomic as import threads make groups too.
+std::atomic<uint64_t> g_groupKeys = 0;
 
 struct Group {
     std::wstring name;
@@ -2283,11 +2283,10 @@ struct ImportResult {
 
 // THE LAYOUT IMPORTER
 // Imports `from`, its tiles arranged for `cells` across a group, into `into`
-// as `mode` says, leaving out tiles whose app `installed` denies and, with
-// Add, apps `into` already pins; repacks each group that lost a tile or was
-// arranged for other cells, and drops groups left empty.
-// The All apps choice stays `into`'s, as it follows this PC's Windows setting
-// (ReconcileAllApps); a choice `from` lacks (Layout::unset) stays too.
+// as `mode` says, leaving out tiles whose app `installed` denies (Replace
+// keeps one the file already hid as missing) and, with Add, apps `into`
+// pins, repacking each group that lost a tile or changed cells and dropping
+// any left empty.
 ImportResult ImportLayout(Layout& into, Layout from, int cells, int mode,
                           std::function<bool(std::wstring const&)> const& installed) {
     ImportResult result;
@@ -2313,7 +2312,11 @@ ImportResult ImportLayout(Layout& into, Layout from, int cells, int mode,
         // if its app is installed, at its cell.
         for (auto* list : {&g.tiles, &g.missing}) {
             for (auto& t : *list) {
-                if (!installed(t.id)) {
+                // Still waiting for its app, as ReconcileMissingTiles left it.
+                if (mode == kImportReplace && list == &g.missing &&
+                    !installed(t.id)) {
+                    kept.missing.push_back(std::move(t));
+                } else if (!installed(t.id)) {
                     if (std::find(result.absent.begin(), result.absent.end(),
                                   t.id) == result.absent.end()) {
                         result.absent.push_back(t.id);
@@ -2326,10 +2329,11 @@ ImportResult ImportLayout(Layout& into, Layout from, int cells, int mode,
                 }
             }
         }
-        if (kept.tiles.empty()) {
+        if (kept.tiles.empty() && kept.missing.empty()) {
             continue;
         }
-        if (kept.tiles.size() != g.tiles.size() + g.missing.size() ||
+        if (kept.tiles.size() + kept.missing.size() !=
+                g.tiles.size() + g.missing.size() ||
             cells != target) {
             ReflowTiles(kept.tiles);
         }
@@ -2352,6 +2356,7 @@ ImportResult ImportLayout(Layout& into, Layout from, int cells, int mode,
             }
         }
         from.unset = 0;
+        // It follows this PC's Windows setting (ReconcileAllApps).
         from.allApps = into.allApps;
         from.allAppsSeen = into.allAppsSeen;
         from.allAppsChosen = into.allAppsChosen;
@@ -2394,7 +2399,7 @@ std::wstring ExportLayout(std::wstring const& path) {
 // LAYOUT FILE READER
 // Reads a layout file at `path` (ParseLayoutText) into `layout`, and into
 // `cells` the cells across a group it was saved for; returns an error to
-// show, or "".
+// show, or "", refusing JSON with no "groups" array.
 std::wstring ReadLayoutFile(std::wstring const& path, Layout& layout,
                             int& cells) {
     std::string utf8;
@@ -2402,7 +2407,16 @@ std::wstring ReadLayoutFile(std::wstring const& path, Layout& layout,
         Log(L"[layout] import: file unreadable, error %u", GetLastError());
         return L"The file could not be read.";
     }
-    auto parsed = ParseLayoutText(std::move(utf8), cells);
+    // LayoutFromJson defaults every key, so any JSON object would pass.
+    wj::JsonObject root{nullptr};
+    bool groups =
+        wj::JsonObject::TryParse(
+            winrt::to_hstring(utf8.starts_with("\xEF\xBB\xBF") ? utf8.substr(3)
+                                                                 : utf8),
+            root) &&
+        root.HasKey(L"groups") &&
+        root.GetNamedValue(L"groups").ValueType() == wj::JsonValueType::Array;
+    auto parsed = groups ? ParseLayoutText(std::move(utf8), cells) : std::nullopt;
     if (!parsed) {
         Log(L"[layout] import: not a layout file");
         return L"That is not a Metrology layout file.";
@@ -12015,7 +12029,11 @@ xc::Primitives::FlyoutBase FindStartFlyout(wchar_t const* cls) {
     });
     if (!view) {
         Log(L"[rail] no %s in Start's tree", cls);
-        SurveyStartTree(L"rail", {L"power", L"shutdown"});
+        // Once a session, as it walks up to 20000 elements on the UI thread.
+        static bool surveyed = false;
+        if (!std::exchange(surveyed, true)) {
+            SurveyStartTree(L"rail", {L"power", L"shutdown"});
+        }
         return nullptr;
     }
     xc::Primitives::FlyoutBase flyout{nullptr};
@@ -21671,6 +21689,23 @@ bool TileInstalled(std::wstring const& id) {
 }
 
 
+// INSTALLED TILE COUNTER
+// Counts the tiles of `layout`, hidden ones included, whose app is installed
+// (TileInstalled), which an import needs one of to change the layout.
+size_t CountInstalledTiles(Layout const& layout) {
+    size_t n = 0;
+    for (auto const& g : layout.groups) {
+        for (auto const* list : {&g.tiles, &g.missing}) {
+            for (auto const& t : *list) n += TileInstalled(t.id);
+        }
+    }
+    return n;
+}
+
+
+void ForgetFirstWelcome();
+
+
 // IMPORT APPLIER
 // Applies `offer` to g_layout as ImportLayout's `mode`, with its group
 // columns unless adding, logging what it took and left out, then shows and
@@ -21680,7 +21715,9 @@ void ApplyImport(ImportOffer offer, int mode) {
                                mode, TileInstalled);
     std::wstring absent;
     for (auto const& id : result.absent) {
-        absent += (absent.empty() ? L"" : L", ") + id;
+        // A desktop id is a path, whose folders may name another PC's user.
+        absent += (absent.empty() ? L"" : L", ") +
+                  id.substr(id.find_last_of(L"\\/") + 1);
     }
     Log(L"[layout] imported %s by %s: %d groups, %d tiles, %d already pinned; "
         L"not installed: %s",
@@ -21688,6 +21725,9 @@ void ApplyImport(ImportOffer offer, int mode) {
         result.groups, result.tiles, result.pinned,
         absent.empty() ? L"none" : absent.c_str());
     g_layoutLoaded = true;
+    // The layout is chosen, so a first run's welcome screen is not needed.
+    g_welcomeDue = false;
+    ForgetFirstWelcome();
     bool widen = mode != kImportAdd && offer.columns > 0;
     if (widen) {
         g_layout.columns = std::clamp(offer.columns, 1, kMaxColumns);
@@ -21755,6 +21795,11 @@ void ShowImportDialog(std::shared_ptr<ImportOffer> const& offer) {
         int mode = !*replace     ? kImportAdd
                    : offer->whole ? kImportReplace
                                   : kImportGroups;
+        // Its callers refuse such an offer; the apps may have gone since.
+        if (mode != kImportAdd && !CountInstalledTiles(offer->layout)) {
+            Log(L"[layout] import refused: no app installed on this PC");
+            return;
+        }
         ApplyImport(std::move(*offer), mode);
     };
     ShowSettings(L"Import layout", page, L"Import");
@@ -21763,11 +21808,21 @@ void ShowImportDialog(std::shared_ptr<ImportOffer> const& offer) {
 
 // IMPORT OFFERER
 // Offers `offer` for import, first closing Customize Start with its changes
-// kept (SubmitSettings) when `from` is that dialog and it still shows.
+// kept (SubmitSettings) when `from` is that dialog and it still shows; drops
+// it while Customize Start refuses a text box's text or another dialog shows.
 void OfferImport(std::shared_ptr<DialogSpec> const& from,
                  std::shared_ptr<ImportOffer> const& offer) {
     if (from && g_dialogSpec == from) {
         SubmitSettings();
+        if (g_dialogSpec == from) {
+            return;
+        }
+    }
+    // Replacing it would skip its cancel, leaving its previews unsaved.
+    if (g_dialogSpec) {
+        Log(L"[layout] import of %s dropped: %s shows", offer->origin.c_str(),
+            g_dialogSpec->title.c_str());
+        return;
     }
     ShowImportDialog(offer);
 }
@@ -22063,8 +22118,10 @@ std::wstring LeftOutNote(size_t n, std::wstring const& what) {
 ImportRead ReadWindowsPins(std::map<std::wstring, std::wstring> const& names) {
     wchar_t temp[MAX_PATH];
     DWORD n = GetTempPathW(MAX_PATH, temp);
+    // Named for its thread, as two reads can overlap.
     std::wstring path = std::wstring(temp, n && n < MAX_PATH ? n : 0) +
-                        L"metrology-start-pins.json";
+                        L"metrology-start-pins-" +
+                        std::to_wstring(GetCurrentThreadId()) + L".json";
     DeleteFileW(path.c_str());
     std::string utf8;
     std::optional<std::vector<StartPin>> pins;
@@ -22511,8 +22568,10 @@ std::optional<Win10Layout> ParseTileGrid(std::string_view blob,
     };
     std::map<std::wstring, Win10Tile> tiles;
     std::map<std::wstring, GroupRead> groups;
-    std::vector<std::wstring> order;  // the groups' keys, in the grid's order
-    std::set<int> unknown;            // tile field ids not read, for the log
+    // The groups' keys, in the grid's order.
+    std::vector<std::wstring> order;
+    // Tile field ids not read, for the log.
+    std::set<int> unknown;
     std::map<std::wstring, int> kinds;
     // Reads a struct of two ints, such as a cell or a size, absent ones 0.
     auto pair = [&](int type, int& a, int& b) {
@@ -22887,16 +22946,22 @@ std::shared_ptr<ImportOffer> TemplateOffer() {
 }
 
 
-// What the welcome screen knows: the sources it has read, and its last error.
+// What the welcome screen is reading for a choice, if anything.
+enum WelcomeBusy {
+    kWelcomeIdle,
+    kWelcomeFile,  // a picked file
+    kWelcomePins,  // Windows 11's Pinned list
+};
+
+// What the welcome screen knows: the tile grid it read, and its last error.
 struct WelcomeState {
     // Shown on first run, where dismissing it applies the template; else
     // from Start over, where dismissing keeps the layout.
     bool first = true;
-    std::optional<ImportRead> windows11;  // nullopt while it reads
-    std::optional<ImportRead> windows10;
-    std::wstring error;              // why the last choice failed
-    bool busy = false;               // a picked file is being read
-    std::weak_ptr<DialogSpec> spec;  // its dialog, once shown
+    std::optional<ImportRead> windows10;  // nullopt while it reads
+    std::wstring error;                   // why the last choice failed
+    WelcomeBusy busy = kWelcomeIdle;
+    std::weak_ptr<DialogSpec> spec;       // its dialog, once shown
 };
 
 // The welcome screen showing, null when none is.
@@ -22913,12 +22978,35 @@ void RefillWelcome(std::shared_ptr<WelcomeState> const& state) {
 }
 
 
+// FIRST WELCOME FORGETTER
+// Forgets a first run's welcome screen, closing it if it shows, once an
+// import elsewhere made the layout (ApplyImport).
+void ForgetFirstWelcome() {
+    auto state = g_welcome;
+    if (!state || !state->first) {
+        return;
+    }
+    g_welcome = nullptr;
+    if (g_dialogSpec && g_dialogSpec == state->spec.lock()) {
+        CloseDialog(L"made unneeded by an import");
+    }
+}
+
+
 // WELCOME CHOICE APPLIER
 // Applies the welcome screen's choice `offer` as the layout by
-// ImportLayout's `mode`, closing the screen.
+// ImportLayout's `mode`, closing the screen, or shows why not when it holds
+// no installed app.
 void ApplyWelcome(std::shared_ptr<WelcomeState> const& state,
                   std::shared_ptr<ImportOffer> const& offer, int mode) {
     if (g_welcome != state) {
+        return;
+    }
+    // Start is never left empty.
+    if (!CountInstalledTiles(offer->layout)) {
+        Log(L"[layout] welcome choice refused: no app installed on this PC");
+        state->error = L"It holds no app installed on this PC.";
+        RefillWelcome(state);
         return;
     }
     g_welcome = nullptr;
@@ -22981,7 +23069,10 @@ void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
     // Picks a file of `kind` and reads it, applying it or showing its error.
     auto browse = [state](int kind) {
         auto spec = g_dialogSpec;
-        if (!spec || state->busy || g_welcome != state) return;
+        // While a picker is open, its answer must reach its own handler.
+        if (!spec || spec->picking || state->busy || g_welcome != state) {
+            return;
+        }
         // Weak, as the spec holds this pick handler.
         std::weak_ptr<WelcomeState> weak = state;
         spec->picked = [weak](std::wstring const& path) {
@@ -23001,12 +23092,12 @@ void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
                 return;
             }
             int columns = g_layout.columns;
-            state->busy = ReadImportAsync(
+            bool started = ReadImportAsync(
                 [path, columns](auto const& names) {
                     return ReadWindows10Start(path, columns, names);
                 },
                 [state](ImportRead got) {
-                    state->busy = false;
+                    state->busy = kWelcomeIdle;
                     if (got.offer) {
                         ApplyWelcome(state, got.offer, kImportGroups);
                         return;
@@ -23014,6 +23105,7 @@ void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
                     state->error = got.error;
                     RefillWelcome(state);
                 });
+            state->busy = started ? kWelcomeFile : kWelcomeIdle;
             RefillWelcome(state);
         };
         BrowseForPath(spec, kind);
@@ -23028,15 +23120,29 @@ void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
     intro.Margin(ThicknessHelper::FromLengths(0, 0, 0, 12));
     rows.Children().Append(intro);
     std::vector<xc::Button> choices;
+    // Read only when chosen, as it calls into an undocumented COM class.
     choices.push_back(WelcomeChoice(
         L"Import from Windows 11 Start",
         L"The apps pinned in Windows' own Start, as one group of Medium tiles.",
-        reason(state->windows11, L"Reading Windows' Pinned list..."), [state] {
-            if (state->windows11 && state->windows11->offer) {
-                auto offer = state->windows11->offer;
-                offer->cells = g_grid.cells;
-                ApplyWelcome(state, offer, kImportGroups);
+        state->busy == kWelcomePins ? L"Reading Windows' Pinned list..." : L"",
+        [state] {
+            if (state->busy || g_welcome != state) return;
+            state->error.clear();
+            bool started = ReadImportAsync(ReadWindowsPins, [state](ImportRead got) {
+                state->busy = kWelcomeIdle;
+                if (got.offer) {
+                    got.offer->cells = g_grid.cells;
+                    ApplyWelcome(state, got.offer, kImportGroups);
+                    return;
+                }
+                state->error = got.error;
+                RefillWelcome(state);
+            });
+            state->busy = started ? kWelcomePins : kWelcomeIdle;
+            if (!started) {
+                state->error = L"Windows' Pinned list could not be read.";
             }
+            RefillWelcome(state);
         }));
     choices.push_back(WelcomeChoice(
         L"Import from Windows 10 Start",
@@ -23060,7 +23166,7 @@ void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
         L"Open a Metrology layout file",
         L"A layout exported from Metrology, on this PC or another, with its "
         L"appearance.",
-        state->busy ? L"Reading the file..." : L"",
+        state->busy == kWelcomeFile ? L"Reading the file..." : L"",
         [browse] { browse(kPickLayout); }));
     rows.Children().Append(choices.back());
     choices.push_back(WelcomeChoice(
@@ -23087,32 +23193,21 @@ void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
 
 
 // THE WELCOME SHOWER
-// Shows the welcome screen, which asks where the tiles come from and makes
-// the choice the layout: Windows 11's pins or Windows 10's tile grid, both
-// read as it opens, a layout file, or the template. Dismissing it applies
-// the template when `first`, so Start is never left empty, and from Start
-// over keeps the layout.
+// Shows the welcome screen, whose choice of source becomes the layout and
+// whose dismissal applies the template when `first`, else keeps the layout.
 void ShowWelcome(bool first) {
     auto state = std::make_shared<WelcomeState>();
     state->first = first;
     g_welcome = state;
-    // Stores what a source read into `slot`, and shows it.
-    auto arrive = [state](std::optional<ImportRead> WelcomeState::*slot) {
-        return [state, slot](ImportRead got) {
-            (*state).*slot = std::move(got);
-            RefillWelcome(state);
-        };
-    };
-    if (!ReadImportAsync(ReadWindowsPins, arrive(&WelcomeState::windows11))) {
-        state->windows11 =
-            ImportRead{nullptr, L"Windows' Pinned list could not be read."};
-    }
     int columns = g_layout.columns;
     if (!ReadImportAsync(
             [columns](auto const& names) {
                 return ReadWindows10Start(L"", columns, names);
             },
-            arrive(&WelcomeState::windows10))) {
+            [state](ImportRead got) {
+                state->windows10 = std::move(got);
+                RefillWelcome(state);
+            })) {
         state->windows10 =
             ImportRead{nullptr, L"This PC has no Windows 10 tile grid."};
     }
@@ -23166,16 +23261,23 @@ void ShowStartOver() {
 // LAYOUT FILE ROW FILLER
 // Fills Customize Start's Layout file section into `rows`: Export and
 // Import, which work through file pickers (BrowseForPath), Import Windows 11
-// Start (ImportWindowsPins), Import Windows 10 Start (ImportWindows10Start)
-// and Start over.
-void FillLayoutFileRows(xc::StackPanel const& rows) {
+// Start (ImportWindowsPins), Import Windows 10 Start (ImportWindows10Start),
+// enabled when `grid` says this PC has a tile grid, and Start over.
+void FillLayoutFileRows(xc::StackPanel const& rows, bool grid) {
     rows.Children().Append(SettingsHeading(L"Layout file"));
     // Opens a picker of `kind` for the dialog, handing its path to `picked`.
     auto browse = [](int kind, std::function<void(std::wstring const&)> picked) {
         auto spec = g_dialogSpec;
-        if (!spec) return;
+        // The open picker's answer must reach its own handler.
+        if (!spec || spec->picking) return;
         spec->picked = std::move(picked);
         BrowseForPath(spec, kind);
+    };
+    // Greys `button` out while a picker is open, as EnableBrowse does.
+    auto picker = [](xc::Button const& button) {
+        button.IsEnabled(!g_dialogSpec || !g_dialogSpec->picking);
+        g_dialogBrowse.push_back(button);
+        return button;
     };
     // Words a row's description with its note, when it has one, below it.
     auto noted = [](std::wstring description, std::wstring const* note) {
@@ -23184,7 +23286,7 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
         };
     };
     rows.Children().Append(RowCard(
-        L"Export layout", L"", DialogButton(L"Export...", false, [browse] {
+        L"Export layout", L"", picker(DialogButton(L"Export...", false, [browse] {
             browse(kPickLayoutSave, [](std::wstring const& path) {
                 std::wstring error = ExportLayout(path);
                 g_exportNote = error.empty()
@@ -23192,13 +23294,13 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
                                    : error;
                 RefreshSettingsPage();
             });
-        }),
+        })),
         0,
-        noted(L"Saves your groups, tiles and appearance choices to a file, to "
-              L"import on this PC or another.",
+        noted(L"Saves your groups, tiles and appearance choices, as this "
+              L"dialog shows them, to a file to import on this PC or another.",
               &g_exportNote)));
     rows.Children().Append(RowCard(
-        L"Import layout", L"", DialogButton(L"Import...", false, [browse] {
+        L"Import layout", L"", picker(DialogButton(L"Import...", false, [browse] {
             // Weak, as the spec holds this pick handler.
             std::weak_ptr<DialogSpec> weak = g_dialogSpec;
             browse(kPickLayout, [weak](std::wstring const& path) {
@@ -23210,6 +23312,11 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
                 auto offer = std::make_shared<ImportOffer>();
                 std::wstring error =
                     ReadLayoutFile(path, offer->layout, offer->cells);
+                // A Replace would leave Start empty.
+                if (error.empty() && !CountInstalledTiles(offer->layout)) {
+                    Log(L"[layout] import: no app installed on this PC");
+                    error = L"It holds no app installed on this PC.";
+                }
                 if (!error.empty()) {
                     g_importNote = error;
                     RefreshSettingsPage();
@@ -23219,7 +23326,7 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
                 offer->source = path.substr(path.find_last_of(L"\\/") + 1);
                 OfferImport(weak.lock(), offer);
             });
-        }),
+        })),
         0,
         noted(L"Adds the groups of a layout file exported from Metrology, or "
               L"of a Windows 10 LayoutModification.xml, or replaces your "
@@ -23234,7 +23341,6 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
         noted(L"Adds the apps pinned in Windows' own Start as a tile group, "
               L"or replaces your groups with them.",
               &g_windowsPinsNote)));
-    bool grid = CountTileGridTiles() > 0;
     auto windows10 = DialogButton(L"Import...", false, [] {
         ImportWindows10Start(g_dialogSpec, L"");
     });
@@ -23251,8 +23357,11 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
         L"Start over",
         L"Replaces every group with tiles from where you choose.",
         DialogButton(L"Start over...", false, [] {
-            if (g_dialogSpec && g_dialogSpec->page) {
+            auto from = g_dialogSpec;
+            if (from && from->page) {
                 SubmitSettings();
+                // Still open with a text box's error, its previews unsaved.
+                if (g_dialogSpec == from) return;
             }
             ShowStartOver();
         })));
@@ -23282,8 +23391,10 @@ void ShowCustomizeStart() {
     // Set once OK or Cancel ends the dialog, as the picture box can still
     // commit after that, as it loses focus.
     auto done = std::make_shared<bool>(false);
+    // Read once, as the rows refill on every theme or style preview.
+    bool grid = CountTileGridTiles() > 0;
     auto page = std::make_shared<SettingsPage>();
-    page->fill = [done, cells, tileCells](xc::StackPanel const& rows) {
+    page->fill = [done, cells, tileCells, grid](xc::StackPanel const& rows) {
         // Makes kChoices[`ci`]'s dropdown, which previews each pick.
         auto choice = [](int ci) {
             std::vector<std::wstring> names;
@@ -23394,7 +23505,7 @@ void ShowCustomizeStart() {
                              [cells, tileCells](int v) {
                 PreviewGroupCells(v ? 8 : 6, cells, *tileCells);
             })));
-        FillLayoutFileRows(rows);
+        FillLayoutFileRows(rows, grid);
         rows.Children().Append(SettingsHeading(L"More settings"));
         // Each label names the toggle ReadStartSettings, TrackDocsOn,
         // UpdateCompanionButton or OnColorValuesChanged follows; Launch

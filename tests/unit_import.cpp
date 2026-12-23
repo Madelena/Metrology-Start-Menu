@@ -6,7 +6,8 @@
 // included by run.cpp after unit_layout_io.cpp, whose LayoutSandbox it
 // uses.
 
-// A layout as another PC might export it: Fluent, 8 cells across, two groups.
+// A layout as another PC might export it: Fluent, 8 cells across, two groups,
+// one tile hidden as its app is missing.
 static char const kExported[] =
     R"({"version":1,"columns":3,"allApps":false,"height":700,)"
     R"("theme":"dark","tileStyle":"fluent","background":"flat",)"
@@ -18,7 +19,9 @@ static char const kExported[] =
     R"({"id":"Not.Here","size":1,"live":true,"row":0,"col":6}]},)"
     R"({"name":"Play","column":1,"tiles":[)"
     R"({"id":"rss:https://example.com/feed","size":1,"live":true,"row":0,"col":0},)"
-    R"({"id":"Gone.Too","size":1,"live":true,"row":0,"col":2}]}]})";
+    R"({"id":"Gone.Too","size":1,"live":true,"row":0,"col":2},)"
+    R"({"id":"Gone.Later","size":1,"live":true,"row":1,"col":0,)"
+    R"("missingSince":1700000000}]}]})";
 
 
 // TEST LAYOUT READER
@@ -48,7 +51,7 @@ static std::vector<std::wstring> GroupIds(Group const& g) {
 
 // REPLACE ROUND TRIP TEST
 // Checks that exporting a layout, starting over, then importing the file by
-// Replace gives back the same layout.json.
+// Replace gives back the same layout.json, its missing tile still hidden.
 TEST(ImportLayout_ReplaceRoundTrips) {
     LayoutSandbox box;
     int cells = 0;
@@ -66,10 +69,12 @@ TEST(ImportLayout_ReplaceRoundTrips) {
 
     int read = 0;
     Layout file = TestLayout(exported, read);
-    auto result = ImportLayout(g_layout, file, read, kImportReplace,
-                               [](std::wstring const&) { return true; });
+    auto result = ImportLayout(
+        g_layout, file, read, kImportReplace,
+        [](std::wstring const& id) { return id != L"Gone.Later"; });
     CHECK_EQ(result.groups, 2);
     CHECK_EQ(result.tiles, 5);
+    CHECK(result.absent.empty());
     CHECK_EQ(g_layout.groupCells, 8);
     // The All apps choice follows this PC's Windows, so it stays.
     CHECK(g_layout.allApps);
@@ -126,7 +131,8 @@ TEST(ImportLayout_AddTwiceAddsOnce) {
     CHECK_EQ(first.groups, 2);
     CHECK_EQ(first.tiles, 2);
     CHECK_EQ(first.pinned, 1);
-    CHECK_EQ(first.absent.size(), 2u);
+    // Add leaves out the hidden tile too, as its app is not installed.
+    CHECK_EQ(first.absent.size(), 3u);
     CHECK_EQ(into.groups.size(), 3u);
     if (into.groups.size() == 3) {
         CHECK(GroupIds(into.groups[1]) == std::vector<std::wstring>{L"App.A"});
@@ -194,6 +200,13 @@ TEST(ExportLayout_ReadsBack) {
     CHECK_EQ(ReadLayoutFile(path, back, backCells), L"");
     CHECK(WriteBytes(path, "{\"groups\": 5}"));
     CHECK(!ReadLayoutFile(path, back, backCells).empty());
+    // Any JSON object would read as a layout with no groups.
+    CHECK(WriteBytes(path, "{}"));
+    CHECK(!ReadLayoutFile(path, back, backCells).empty());
+    CHECK(WriteBytes(path, "{\"name\": \"package\", \"version\": \"1.0\"}"));
+    CHECK(!ReadLayoutFile(path, back, backCells).empty());
+    CHECK(WriteBytes(path, "{\"groups\": []}"));
+    CHECK_EQ(ReadLayoutFile(path, back, backCells), L"");
     CHECK(!ReadLayoutFile(g_test.temp + L"\\none.json", back, backCells).empty());
     DeleteFileW(path.c_str());
 }
@@ -592,6 +605,25 @@ TEST(Win10Size_MapsEachSize) {
     CHECK_EQ(Win10Size(4, 4), 3);
     CHECK_EQ(Win10Size(2, 4), 1);
     CHECK_EQ(Win10Size(0, 0), 1);
+}
+
+
+// INSTALLED TILE COUNT TEST
+// Checks that CountInstalledTiles counts hidden tiles and appless ones, and
+// none of a layout whose apps are all missing here.
+TEST(CountInstalledTiles_CountsInstalledOnly) {
+    auto names = g_names;
+    g_names = {{L"App.A", L"A"}};
+    int cells = 0;
+    Layout file = TestLayout(kExported, cells);
+    // App.A and the RSS tile.
+    CHECK_EQ(CountInstalledTiles(file), 2u);
+    Layout gone;
+    gone.groups.push_back(Group{L"Gone", 0, {Tile{L"Not.Here", 1, true, 0, 0}}});
+    CHECK_EQ(CountInstalledTiles(gone), 0u);
+    g_names = {{L"Gone.Later", L"Later"}};
+    CHECK_EQ(CountInstalledTiles(file), 2u);
+    g_names = std::move(names);
 }
 
 

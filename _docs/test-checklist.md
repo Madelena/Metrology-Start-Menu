@@ -112,17 +112,26 @@ below damages the layout, close Start, copy the backup over
       my layout, Import: the old groups and appearance are back, and
       layout.json matches the exported file apart from key order. Import it
       again with Add its groups: no tile is added twice.
-- [ ] Customize Start, Import..., pick a file that is not a layout: the row
-      says so, and Customize Start stays open.
+- [ ] Customize Start, Import..., pick a file that is not a layout, such as
+      `{}` or a package.json: the row says so, and Customize Start stays
+      open. Pick a layout whose apps are all missing here: the row says it
+      holds no app installed on this PC.
+- [ ] Customize Start, type a bad path in Background picture, then
+      Import..., pick a layout: Customize Start stays open with the path's
+      error, and no Import layout dialog opens. The same for Start
+      over...
+- [ ] Customize Start, Import..., and while its picker is open, Export...:
+      it is greyed out.
 - [ ] Remove layout.json (smoke.ps1 backs it up) and open Start: the
-      welcome screen shows its four choices, the Windows 11 and Windows 10
-      ones greyed out with "Reading" or "Looking" until they are read, then
-      enabled, or greyed with the reason. Each choice, from a fresh start,
+      welcome screen shows its four choices, the Windows 10 one greyed out
+      with "Looking" until it is read, then enabled, or greyed with the
+      reason. Choosing Windows 11 greys it with "Reading" until its pins
+      are read. Each choice, from a fresh start,
       makes a layout and saves it: Windows 11's pins as one Pinned group;
       Windows 10's tile grid at its sizes and places; a layout file with its
       appearance; the template. Escape on the welcome screen applies the
-      template. Pick a file that is not a layout from Open a Metrology
-      layout file: the error shows and the choices stay.
+      template. Pick a file that is not a layout, or `{}`, from Open a
+      Metrology layout file: the error shows and the choices stay.
 - [ ] Write "not json" to layout.json and open Start: it is kept as
       layout.bad.json and the welcome screen shows.
 - [ ] Start over, then Escape on the welcome screen: the layout is as it
