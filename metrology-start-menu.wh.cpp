@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.20.4
+// @version         0.20.5
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -5956,8 +5956,11 @@ bool ReadJumpLogo(IUnknown* unk, std::wstring const& package, int px,
         PackageFamilyNameFromFullName(package.c_str(), &n, family) != ERROR_SUCCESS) {
         return false;
     }
-    std::wstring file = FindPackageFile(PackageDirs(family), path, ReadAssetContext());
-    if (file.empty() || !DecodeImageFile(file, px, icon)) {
+    // Twice the slot, as menus draw it blurred when it lands 1:1 (BitmapIcon).
+    AssetContext ctx = ReadAssetContext();
+    ctx.scale *= 2;
+    std::wstring file = FindPackageFile(PackageDirs(family), path, ctx);
+    if (file.empty() || !DecodeImageFile(file, px * 2, icon)) {
         return false;
     }
     // A package asset's name, never personal; says which variant was picked.
