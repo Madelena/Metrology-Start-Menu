@@ -119,16 +119,24 @@ sight only when there is no layout yet.
 
 - **Tile arrangement:** follows Windows 10. The rules live in `ArrangeTiles`'
   header; change them there, not in its callers.
-- **UI text** follows the Microsoft Writing Style Guide: setting names and
-  descriptions, dialogs, menus, errors and the readme. In practice:
+- **UI text** follows the Microsoft Writing Style Guide and its Windows app
+  writing style: setting names and descriptions, dialogs, menus, errors
+  and the readme. In practice:
+  - A description is one short line, as Windows Settings' are: a fragment,
+    verb-first where it fits, with no period ("Blur what's behind Fluent
+    tiles"). How a setting works belongs in the glossary, not under it.
+    A Windhawk setting's ends in its default ("Default: 6"), since that
+    page shows none.
+  - Periods end full sentences only: errors, and the prose of the welcome
+    and Reset screens. Labels, buttons and empty states ("No item
+    matches") take none.
   - Sentence case for titles, labels and buttons; "..." on a command that
     opens a dialog.
   - No possessive product names: "the Windows notification database", not
     "Windows' notification database".
   - Contractions: "Couldn't read the file.", "don't".
   - "Select", not "click", where touch also works; "Enter" for text boxes.
-  - Descriptions start with a verb ("Shows the game's art across the
-    tile.") and speak to "you", never "my".
+  - Speak to "you", never "my".
   - Errors say what to do: "Enter a web page URL that starts with http://
     or https://."
   - "URL", not "address" or "http(s)"; US spelling; "notification", not
