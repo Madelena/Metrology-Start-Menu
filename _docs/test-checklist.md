@@ -230,6 +230,26 @@ below damages the layout, close Start, copy the backup over
       position and Full screen mode sections, and no Live tile animation or
       Tiles per group. Values set before the sections existed, such as a
       fixed Start position, still apply before the page is saved.
+- [ ] After updating, with no font size saved on the Settings tab: tile
+      names, live faces, group names and the All apps list look exactly as
+      before, rows and groups at the same heights and spacing.
+- [ ] Dimensions, Tile name font size: set 20 with Start open. Tile names
+      grow at once, on static faces and in live faces' branding rows, the
+      row taller so the name is not cut, and live face text stays above it.
+      Set 12 again: as before.
+- [ ] Dimensions, Live face font size: set 24. Feed, toast, calendar, note,
+      Now playing, recent file and Steam faces' text all grow together,
+      captions staying smaller than headlines; a feed face with Show
+      description keeps whole description lines. Set 15 again: as before.
+- [ ] Dimensions, Group name font size: set 24. Group names grow, are not
+      cut, and groups move apart to make room; drag a tile and a group, and
+      drops land where the insert bar shows. Set 13 again: as before.
+- [ ] Dimensions, All apps list font size: set 20. App names, letter
+      headers and the Recently added and Most used titles grow, rows grow
+      taller, hover highlights follow the rows, and the jump grid scrolls
+      to the right letter. Repeat in full screen mode's All apps view. Set
+      14 again: as before.
+- [ ] Each font size setting typed as 2 or 50 reads as 8 or 32.
 - [ ] In Customize Start, change Theme, then press Open on Windows Start
       settings: Settings > Personalization > Start opens and Start closes.
       Open Start: Customize Start is still open with the new Theme showing.

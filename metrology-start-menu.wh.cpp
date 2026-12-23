@@ -35,8 +35,9 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   show RSS feeds, ICS calendars, Markdown notes and pictures, added there.
 - This mod's Settings tab has four sections: Live tiles (the flip, poll and
   refresh intervals, recent toasts and Steam news), Dimensions (the tile
-  grid's sizes and gaps, and Start's edge padding), Start position and Full
-  screen mode.
+  grid's sizes and gaps, Start's edge padding, and the font sizes of tile
+  names, live faces, group names and the All apps list), Start position and
+  Full screen mode.
 - Start opens at the Start button by default, as in Windows 10. Start
   position on the Settings tab can leave it where Windows 11 puts its own
   Start, or fix it to a side or corner of the screen, with padding from the
@@ -103,6 +104,26 @@ tile sizes, drag and drop, live tiles and RSS tiles.
     $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
     #! $min: 0
     #! $max: 200
+  - tileNameFontSize: 12
+    $name: Tile name font size (px)
+    $description: Size of a tile's name, on its static face and in the branding row of its live faces. Default is 12.
+    #! $min: 8
+    #! $max: 32
+  - liveTileFontSize: 15
+    $name: Live face font size (px)
+    $description: Size of the headlines on live faces, such as an RSS item's or a toast's title. The smaller and larger text on live faces scales with it, keeping their sizes relative to it. Default is 15.
+    #! $min: 8
+    #! $max: 32
+  - groupNameFontSize: 13
+    $name: Group name font size (px)
+    $description: Size of each group's name above its tiles. Default is 13.
+    #! $min: 8
+    #! $max: 32
+  - allAppsFontSize: 14
+    $name: All apps list font size (px)
+    $description: Size of each app row's name in the All apps list. Letter headers and section headers scale with it. Default is 14.
+    #! $min: 8
+    #! $max: 32
   $name: Dimensions
 - position:
   - startPosition: startButton
@@ -266,8 +287,13 @@ constexpr int kMaxColumns = 6;
 // The tile area's inset left of its first group column beside the All apps
 // list; TileAreaLeft widens it as the list hides.
 constexpr double kTileAreaInset = 24;
-// A group header's height, part of GroupSpacing.
+// A group header's least height, which a large group name grows (TileGrid).
 constexpr double kGroupHeaderHeight = 32;
+// The font size settings' defaults in DIPs, the sizes before they existed.
+constexpr int kTileNameFont = 12;
+constexpr int kLiveFont = 15;      // StyleText's base, a live face's headline
+constexpr int kGroupNameFont = 13;
+constexpr int kAppNameFont = 14;   // XAML's own TextBlock size, unset before
 // Kept clear between Start and each side of the work area by Windows' own
 // placement (SideRoom), and at least by Fluent tiles (EdgePadding).
 constexpr double kScreenMargin = 12;
@@ -545,6 +571,10 @@ struct Settings {
     std::atomic<int> across;      // a FixedAcross
     std::atomic<int> upDown;      // a FixedUpDown
     std::atomic<int> edgePadding; // DIPs
+    std::atomic<int> tileNameFont;  // DIPs, as are the three below
+    std::atomic<int> liveFont;      // a live face's base style
+    std::atomic<int> groupNameFont;
+    std::atomic<int> appNameFont;
 };
 
 // Values of the Start position settings (ApplyPlacement).
@@ -610,6 +640,7 @@ struct TileGrid {
     double columnGap = 32;  // right of each group column
     double groupGap = 24;   // the gap strip below each group
     double zoom = 1;        // full screen's scale, not on icons or text
+    double header = kGroupHeaderHeight;  // a group header's height, unzoomed
     bool operator==(TileGrid const&) const = default;
 };
 
@@ -642,6 +673,34 @@ std::atomic<bool> g_unloading{false};
 std::atomic<bool> g_unloaded{false};
 std::thread g_worker;
 Settings g_settings;
+
+
+// TEXT ROW FITTER
+// Fits a row of one line of text `fontSize` DIPs tall: its Segoe UI line
+// height plus `padding`, but never below `least`, so default sizes keep
+// their fixed rows.
+//
+// Example: 14px app names in 40px rows with 16px of padding stay at 40,
+// and 32px names take ceil(42.67 + 16) = 59.
+double FitTextRow(double fontSize, double padding, double least) {
+    return std::max(least, std::ceil(fontSize * 4 / 3 + padding));
+}
+
+
+// LIVE TEXT SCALER
+// Scales a live face's text size from StyleText's base, by the Live face
+// font size setting.
+double ScaleLiveText(double size) {
+    return size * g_settings.liveFont / kLiveFont;
+}
+
+
+// APP LIST TEXT SCALER
+// Scales a size of the All apps list's text from its app names' default, by
+// the All apps list font size setting.
+double ScaleAppListText(double size) {
+    return size * g_settings.appNameFont / kAppNameFont;
+}
 
 // Apps enumerated on the worker, waiting for the UI thread to pick them up.
 std::mutex g_pendingMutex;
@@ -14496,7 +14555,7 @@ void WatchJumpEscape(UIElement const& root) {
 // app menu on right-click.
 UIElement BuildAppRow(AppEntry const& app) {
     xc::Grid row;
-    row.Height(40);
+    row.Height(FitTextRow(g_settings.appNameFont, 16, 40));
     row.Padding(ThicknessHelper::FromLengths(8, 0, 8, 0));
     auto c0 = xc::ColumnDefinition();
     c0.Width(GridLengthHelper::FromPixels(40));
@@ -14524,6 +14583,7 @@ UIElement BuildAppRow(AppEntry const& app) {
     row.Children().Append(icon);
     xc::TextBlock name;
     name.Text(app.name);
+    name.FontSize(g_settings.appNameFont);
     name.VerticalAlignment(VerticalAlignment::Center);
     name.TextTrimming(TextTrimming::CharacterEllipsis);
     xc::Grid::SetColumn(name, 1);
@@ -14581,14 +14641,16 @@ UIElement BuildAppRow(AppEntry const& app) {
 
 // LIST HEADER BUILDER
 // Builds an All apps header that opens the jump grid when tapped: a section
-// letter at `fontSize` 16, or the Recently added or Most used title at 12.
+// letter at `fontSize` 16, or the Recently added or Most used title at 12,
+// each scaled by the All apps list font size setting (ScaleAppListText).
 FrameworkElement BuildListHeader(std::wstring const& text, double fontSize) {
+    double size = ScaleAppListText(fontSize);
     xc::Grid header;
-    header.Height(40);
+    header.Height(FitTextRow(size, 16, 40));
     header.Padding(ThicknessHelper::FromLengths(12, 0, 0, 0));
     xc::TextBlock t;
     t.Text(text);
-    t.FontSize(fontSize);
+    t.FontSize(size);
     t.VerticalAlignment(VerticalAlignment::Center);
     header.Children().Append(t);
     header.Background(Brush(0, 0, 0, 0));
@@ -14601,6 +14663,8 @@ FrameworkElement BuildListHeader(std::wstring const& text, double fontSize) {
 // list was last rendered with (RefitAppList).
 constexpr double kAppColumnGap = 32;
 int g_appColumnsRendered = 1;
+// The All apps list font size setting the list was last rendered with.
+int g_appFontRendered = kAppNameFont;
 
 
 // APP LIST COLUMN COUNTER
@@ -14656,6 +14720,7 @@ void RenderAppList() {
     float top = 0;
     int across = AppListColumns();
     g_appColumnsRendered = across;
+    g_appFontRendered = g_settings.appNameFont;
     // Rows waiting to be laid out `across`, as a grid placed before the next
     // header and at the end, so each letter starts a new row.
     std::vector<FrameworkElement> pending;
@@ -14750,10 +14815,12 @@ void RenderAppList() {
 
 // APP LIST REFITTER
 // Renders the app list again when its column count changed, as full screen
-// mode, its setting or the screen's width changes; never mid-drag, which
-// rebuilding the list would end.
+// mode, its setting or the screen's width changes, or its font size setting
+// did; never mid-drag, which rebuilding the list would end.
 void RefitAppList() {
-    if (g_appList && !g_dragActive && AppListColumns() != g_appColumnsRendered) {
+    if (g_appList && !g_dragActive &&
+        (AppListColumns() != g_appColumnsRendered ||
+         g_settings.appNameFont != g_appFontRendered)) {
         RenderAppList();
     }
 }
@@ -15277,6 +15344,19 @@ NowPlayingMap g_nowPlaying;
 int g_toastsRendered = 0;
 // The steamNewsDays setting the tiles last rendered with, likewise.
 int g_newsDaysRendered = 0;
+
+
+// TILE FONT READER
+// Reads the tile name, live face and group name font size settings, the
+// ones the tiles render with.
+std::array<int, 3> TileFonts() {
+    return {g_settings.tileNameFont, g_settings.liveFont,
+            g_settings.groupNameFont};
+}
+
+
+// The TileFonts the tiles last rendered with, likewise.
+std::array<int, 3> g_tileFontsRendered{};
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 // Tile elements that only an image-load handler reaches, held strongly (see
@@ -15690,7 +15770,8 @@ xc::Image UriImage(std::wstring const& src, xm::Stretch stretch,
 
 
 // TEXT STYLER
-// Styles a TextBlock from an adaptive hint-style such as "subtitleSubtle".
+// Styles a TextBlock from an adaptive hint-style such as "subtitleSubtle", at
+// the style's size scaled by the Live face font size setting.
 void StyleText(xc::TextBlock const& t, std::wstring style) {
     bool subtle = style.ends_with(L"Subtle");
     if (subtle) style.resize(style.size() - 6);
@@ -15710,7 +15791,7 @@ void StyleText(xc::TextBlock const& t, std::wstring style) {
             if (s.semibold) t.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
         }
     }
-    t.FontSize(size);
+    t.FontSize(ScaleLiveText(size));
     t.Opacity(subtle ? 0.6 : 1.0);
 }
 
@@ -15784,13 +15865,25 @@ void RenderLiveNodes(std::vector<LiveNode> const& nodes, xc::Panel const& panel)
 }
 
 
-// A branding row on Medium and larger live tiles is this tall, sits this far
-// above the tile's bottom, and ends in a small app logo this size.
-constexpr double kBrandRow = 24;
+// A branding row on Medium and larger live tiles sits this far above the
+// tile's bottom, and ends in a small app logo this size.
 constexpr double kBrandBottom = 4;
 constexpr double kBrandLogo = 16;
-// Bottom margin that keeps face content above that strip.
-constexpr double kBrandRoom = kBrandBottom + kBrandRow + 2;
+
+
+// BRANDING ROW MEASURER
+// Measures a branding row's height: 24px, taller only for a tile name font
+// size whose line needs more.
+double BrandRow() {
+    return FitTextRow(g_settings.tileNameFont, 8, 24);
+}
+
+
+// BRANDING ROOM MEASURER
+// Measures the bottom margin that keeps face content above the branding row.
+double BrandRoom() {
+    return kBrandBottom + BrandRow() + 2;
+}
 
 
 // BADGE ROOM RESERVER
@@ -15803,7 +15896,7 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
     for (auto const& row : chrome.rows) {
         row.Margin(ThicknessHelper::FromLengths(8, 0, right, kBrandBottom));
     }
-    double bottom = badgeWidth > 0 ? kBrandRoom : 6;
+    double bottom = badgeWidth > 0 ? BrandRoom() : 6;
     for (auto const& stack : chrome.unbranded) {
         stack.Margin(ThicknessHelper::FromLengths(8, 6, 8, bottom));
     }
@@ -15971,7 +16064,7 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
     xc::Grid row;
     row.VerticalAlignment(VerticalAlignment::Bottom);
     // A fixed height keeps the name at the same place with or without a logo.
-    row.Height(kBrandRow);
+    row.Height(BrandRow());
     xc::ColumnDefinition nameCol, logoCol;
     nameCol.Width(GridLengthHelper::FromValueAndType(1, GridUnitType::Star));
     logoCol.Width(GridLengthHelper::Auto());
@@ -15993,7 +16086,7 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
     if (name) {
         xc::TextBlock label;
         label.Text(chrome.name);
-        label.FontSize(12);
+        label.FontSize(g_settings.tileNameFont);
         label.TextTrimming(TextTrimming::CharacterEllipsis);
         label.VerticalAlignment(VerticalAlignment::Center);
         row.Children().Append(label);
@@ -16222,13 +16315,14 @@ xc::Grid FaceFrame(std::wstring const& background, int overlay,
 // branding row when the face has one.
 xc::StackPanel ContentStack(bool roomForBranding) {
     xc::StackPanel stack;
-    double bottom = roomForBranding ? kBrandRoom : 6;
+    double bottom = roomForBranding ? BrandRoom() : 6;
     stack.Margin(ThicknessHelper::FromLengths(8, 6, 8, bottom));
     return stack;
 }
 
 
-// A feed face's description has lines this tall, this far below the headline.
+// A feed face's description has lines this tall at the default Live face
+// font size, this far below the headline.
 constexpr double kDescriptionLine = 16;
 constexpr double kDescriptionGap = 2;
 
@@ -16242,7 +16336,7 @@ xc::Grid DescriptionBody(xc::TextBlock const& headline,
                          std::wstring const& description,
                          bool roomForBranding) {
     xc::Grid body;
-    double bottom = roomForBranding ? kBrandRoom : 6;
+    double bottom = roomForBranding ? BrandRoom() : 6;
     body.Margin(ThicknessHelper::FromLengths(8, 6, 8, bottom));
     xc::RowDefinition top, rest;
     top.Height(GridLengthHelper::Auto());
@@ -16256,7 +16350,7 @@ xc::Grid DescriptionBody(xc::TextBlock const& headline,
     StyleText(text, L"captionSubtle");
     // Evenly spaced whatever the glyphs.
     text.LineStackingStrategy(LineStackingStrategy::BlockLineHeight);
-    text.LineHeight(kDescriptionLine);
+    text.LineHeight(ScaleLiveText(kDescriptionLine));
     if (headline) {
         body.Children().Append(headline);
         text.Margin(ThicknessHelper::FromLengths(0, kDescriptionGap, 0, 0));
@@ -16372,7 +16466,7 @@ xc::Grid GalleryFace(std::shared_ptr<JumpThumb const> const& thumb,
         ShadeLook band;
         if (chrome.size != 0 && chrome.showName) {
             band = ShadeLook{.gradient = kGradientAlpha,
-                             .band = kBrandRoom + 16};
+                             .band = BrandRoom() + 16};
         }
         ShadePicture(face, img, img.Source().try_as<xm::Imaging::BitmapImage>(),
                      chrome, band);
@@ -16390,7 +16484,7 @@ xc::Grid NoteFace(Note const& note, Tile const& tile, TileChrome& chrome) {
     namespace wt = winrt::Windows::UI::Text;
     auto face = FaceFrame({}, 0, chrome, true, true);
     xc::Grid body;
-    body.Margin(ThicknessHelper::FromLengths(8, 6, 8, kBrandRoom));
+    body.Margin(ThicknessHelper::FromLengths(8, 6, 8, BrandRoom()));
     xc::RowDefinition titleRow;
     titleRow.Height(GridLengthHelper::Auto());
     body.RowDefinitions().Append(titleRow);
@@ -16403,7 +16497,8 @@ xc::Grid NoteFace(Note const& note, Tile const& tile, TileChrome& chrome) {
     // One block for every line, so the last line that fits ends in an
     // ellipsis and the rest is cut.
     xc::RichTextBlock text;
-    text.FontSize(12);
+    // Caption size, as StyleText gives the other faces' small text.
+    text.FontSize(ScaleLiveText(12));
     text.TextWrapping(TextWrapping::WrapWholeWords);
     text.TextTrimming(TextTrimming::CharacterEllipsis);
     text.IsTextSelectionEnabled(false);
@@ -16955,7 +17050,7 @@ FrameworkElement MakeBadge(std::wstring const& value) {
     // on a Small tile too, which shows no name.
     badge.VerticalAlignment(VerticalAlignment::Center);
     xc::Grid slot;
-    slot.Height(kBrandRow);
+    slot.Height(BrandRow());
     slot.HorizontalAlignment(HorizontalAlignment::Right);
     slot.VerticalAlignment(VerticalAlignment::Bottom);
     slot.Margin(ThicknessHelper::FromLengths(0, 0, 8, kBrandBottom));
@@ -19144,7 +19239,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     // Unzoomed, so full screen's larger tiles keep their icons' size.
     double scale = g_grid.small / g_grid.zoom / 48;
     // The strip AddBranding keeps for the name, which a Small tile never shows.
-    double nameRoom = tile.showName && tile.size != 0 ? kBrandRoom : 0;
+    double nameRoom = tile.showName && tile.size != 0 ? BrandRoom() : 0;
     FrameworkElement icon{nullptr};
     IconPicture picture;
     if (tile.iconSize == kIconFit) {
@@ -19509,7 +19604,7 @@ UIElement BuildGroup(int gi) {
     panel.Children().Append(insert);
 
     xc::Grid header;
-    header.Height(kGroupHeaderHeight);
+    header.Height(g_grid.header);
     header.ColumnDefinitions().Append(xc::ColumnDefinition());
     auto gripCol = xc::ColumnDefinition();
     gripCol.Width(GridLengthHelper::FromPixels(32));
@@ -19522,7 +19617,7 @@ UIElement BuildGroup(int gi) {
     name.BorderThickness(ThicknessHelper::FromUniformLength(0));
     // No left padding, so the name starts at the first tile's edge, not its text.
     name.Padding(ThicknessHelper::FromLengths(0, 5, 6, 6));
-    name.FontSize(13);
+    name.FontSize(g_settings.groupNameFont);
     // Only as tall as its text, which TextBox's 32px minimum held to the top
     // of the header, so it centers on the drag handle.
     name.MinHeight(0);
@@ -19824,6 +19919,8 @@ TileGrid GridFromSettings() {
     grid.groupWidth = grid.cell * grid.cells;
     grid.columnGap = g_settings.columnGap * grid.zoom;
     grid.groupGap = g_settings.groupGap * grid.zoom;
+    // Its TextBox pads the name 5px above and 6px below.
+    grid.header = FitTextRow(g_settings.groupNameFont, 11, kGroupHeaderHeight);
     return grid;
 }
 
@@ -19869,7 +19966,7 @@ double FullScreenPadding() {
 // Example: the default 4px tile gap, 24px gap strip and 32px group header
 // space groups 2 + 24 + 32 + 2 = 60px apart, tile edge to tile edge.
 double GroupSpacing() {
-    return g_grid.gap / 2 + g_grid.groupGap + kGroupHeaderHeight + g_grid.gap / 2;
+    return g_grid.gap / 2 + g_grid.groupGap + g_grid.header + g_grid.gap / 2;
 }
 
 
@@ -19915,7 +20012,7 @@ void PadTileArea() {
         // insets the clip and left a band where scrolled tiles vanished.
         // The first group header counts toward the top, and the last group's
         // gap strip toward the bottom, besides half a tile gap each.
-        double top = GroupSpacing() - kGroupHeaderHeight - g_grid.gap / 2;
+        double top = GroupSpacing() - g_grid.header - g_grid.gap / 2;
         double bottom = GroupSpacing() - g_grid.groupGap - g_grid.gap / 2;
         g_tileColumns.Margin(ThicknessHelper::FromLengths(
             TileAreaLeft(g_listWidth), top, TileAreaRight() - g_grid.columnGap, bottom));
@@ -20007,6 +20104,7 @@ void RenderTiles() {
     g_chromes.clear();
     g_toastsRendered = g_settings.toasts;
     g_newsDaysRendered = g_settings.steamNewsDays;
+    g_tileFontsRendered = TileFonts();
     HWND wnd = FindStartWindow();
     g_iconScale = WindowDpi(wnd) / 96.0;
     g_newGroupZones.clear();
@@ -29316,6 +29414,14 @@ void LoadSettings() {
     g_settings.columnGap = number(L"dimensions", L"groupColumnGap", 32, 1, 160);
     g_settings.groupGap = number(L"dimensions", L"groupGap", 24, 8, 96);
     g_settings.edgePadding = number(L"dimensions", L"edgePadding", 0, 0, 200);
+    g_settings.tileNameFont =
+        number(L"dimensions", L"tileNameFontSize", kTileNameFont, 8, 32);
+    g_settings.liveFont =
+        number(L"dimensions", L"liveTileFontSize", kLiveFont, 8, 32);
+    g_settings.groupNameFont =
+        number(L"dimensions", L"groupNameFontSize", kGroupNameFont, 8, 32);
+    g_settings.appNameFont =
+        number(L"dimensions", L"allAppsFontSize", kAppNameFont, 8, 32);
     g_settings.fullScreenScale =
         number(L"fullScreenMode", L"fullScreenTileScale", 125, 100, 200);
     g_settings.fullAppColumns =
@@ -29349,13 +29455,18 @@ void LoadSettings() {
         g_settings.position.load(), g_settings.across.load(),
         g_settings.upDown.load(), g_settings.edgePadding.load(),
         g_settings.fullScreenScale.load());
+    Log(L"[settings] fonts: tile names %dpx, live faces %dpx, group names "
+        L"%dpx, All apps %dpx",
+        g_settings.tileNameFont.load(), g_settings.liveFont.load(),
+        g_settings.groupNameFont.load(), g_settings.appNameFont.load());
 }
 
 
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: redraws the tiles for a new
-// tile grid, toast count or Steam news age, pulls each live tile's next flip
-// within the new interval, and places Start again (ApplyPlacement).
+// tile grid, toast count, Steam news age or tile font size, and the app list
+// for a new font size (RefitAppList), pulls each live tile's next flip within
+// the new interval, and places Start again (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {
@@ -29363,7 +29474,7 @@ void ApplySettings() {
     }
     if (g_settings.toasts != g_toastsRendered ||
         g_settings.steamNewsDays != g_newsDaysRendered ||
-        GridFromSettings() != g_grid) {
+        TileFonts() != g_tileFontsRendered || GridFromSettings() != g_grid) {
         // Faces and the grid (SyncGrid) are applied only when the tiles render.
         RedrawTiles();
     }

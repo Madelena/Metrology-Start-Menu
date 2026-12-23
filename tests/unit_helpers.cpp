@@ -327,6 +327,45 @@ TEST(LoadSettings_FallsBackToFlatNames) {
 }
 
 
+// FONT SIZE SETTINGS TEST
+// Checks that the font size settings read today's sizes when missing, clamp
+// to 8 to 32, and leave text sizes and row heights as before at defaults.
+TEST(LoadSettings_FontSizes) {
+    ClearTestSettings();
+    g_testIntSettings = {{L"dimensions.tileSize", 48}};
+    g_testStringSettings.clear();
+    LoadSettings();
+    CHECK_EQ(g_settings.tileNameFont.load(), 12);
+    CHECK_EQ(g_settings.liveFont.load(), 15);
+    CHECK_EQ(g_settings.groupNameFont.load(), 13);
+    CHECK_EQ(g_settings.appNameFont.load(), 14);
+    CHECK_EQ(ScaleLiveText(12), 12.0);
+    CHECK_EQ(ScaleLiveText(18), 18.0);
+    CHECK_EQ(ScaleAppListText(16), 16.0);
+    CHECK_EQ(BrandRow(), 24.0);
+    CHECK_EQ(GridFromSettings().header, 32.0);
+    CHECK_EQ(FitTextRow(14, 16, 40), 40.0);
+    CHECK_EQ(FitTextRow(ScaleAppListText(16), 16, 40), 40.0);
+
+    g_testIntSettings = {{L"dimensions.tileNameFontSize", 40},
+                         {L"dimensions.liveTileFontSize", 30},
+                         {L"dimensions.groupNameFontSize", 3},
+                         {L"dimensions.allAppsFontSize", 28}};
+    LoadSettings();
+    CHECK_EQ(g_settings.tileNameFont.load(), 32);
+    CHECK_EQ(g_settings.liveFont.load(), 30);
+    CHECK_EQ(g_settings.groupNameFont.load(), 8);
+    CHECK_EQ(g_settings.appNameFont.load(), 28);
+    CHECK_EQ(ScaleLiveText(12), 24.0);
+    CHECK_EQ(ScaleAppListText(16), 32.0);
+    CHECK_EQ(BrandRow(), 51.0);
+    CHECK_EQ(FitTextRow(32, 16, 40), 59.0);
+
+    g_testIntSettings.clear();
+    LoadSettings();
+}
+
+
 // SHELL STRING READERS TEST
 // Checks that ItemName, ItemString and KnownFolderPath read what the shell
 // has, and "" for a name, property or folder it has none of.
