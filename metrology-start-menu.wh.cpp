@@ -12333,9 +12333,10 @@ constexpr float kJumpGridScale = 1.1f;
 bool g_jumpOpen = false;
 DispatcherTimer g_jumpCollapseTimer{nullptr};
 void FillJumpGrid();
+void ParkFocus();
 
 
-// JUMP ZOOMER
+// JUMP GRID ZOOMER
 // Zooms the list and the jump grid's visuals toward the grid shown or away,
 // from where they are now or, with `fromAway`, from the grid away; with
 // `animate` false rests both at once.
@@ -12400,6 +12401,11 @@ void ShowJumpOverlay(bool show, bool animate = true) {
     g_jumpOpen = show;
     if (show && g_jumpLetters) {
         FillJumpGrid();
+    }
+    // Escape reaches WatchJumpEscape only with focus in Start's tree, and a
+    // letter header takes none.
+    if (show && !xi::FocusManager::GetFocusedElement()) {
+        ParkFocus();
     }
     bool zoom = animate && was != show && g_appScroll && g_jumpOverlay &&
                 AnimationsOn();
@@ -12516,6 +12522,24 @@ xc::Grid BuildJumpOverlay() {
     overlay.Tapped([](auto&&, auto&&) { ShowJumpOverlay(false); });
     WatchReveal(overlay, g_jumpReveal);
     return overlay;
+}
+
+
+// JUMP ESCAPE WATCHER
+// Watches `root` for Escape while the jump grid is open and closes the grid,
+// even when a focused text box saw the key first.
+void WatchJumpEscape(UIElement const& root) {
+    root.AddHandler(
+        UIElement::KeyDownEvent(),
+        winrt::box_value(xi::KeyEventHandler(
+            [](auto&&, xi::KeyRoutedEventArgs const& e) {
+                if (e.Key() == winrt::Windows::System::VirtualKey::Escape &&
+                    g_jumpOpen) {
+                    ShowJumpOverlay(false);
+                    e.Handled(true);
+                }
+            })),
+        true);
 }
 
 
@@ -12813,12 +12837,6 @@ UIElement BuildAppColumn() {
         }
     });
     col.Children().Append(search);
-    col.KeyDown([](auto&&, xi::KeyRoutedEventArgs const& e) {
-        if (e.Key() == winrt::Windows::System::VirtualKey::Escape && g_jumpOpen) {
-            ShowJumpOverlay(false);
-            e.Handled(true);
-        }
-    });
 
     g_appList = xc::StackPanel();
     g_appScroll = xc::ScrollViewer();
@@ -21712,6 +21730,7 @@ void ShowCustomizeStart() {
     page->cancel = [done, before, columns, cells, tileCells, picture, shade,
                     blur, plate, opening] {
         *done = true;
+        bool anim = g_layout.openAnimation != opening;
         // Seen only at the next opening, so it needs nothing redrawn.
         g_layout.openAnimation = opening;
         bool appearance = g_layout.shade != shade || g_layout.tileBlur != blur ||
@@ -21743,7 +21762,7 @@ void ShowCustomizeStart() {
             RedrawTiles();
         }
         // Saved too, in case anything saved the previewed values meanwhile.
-        if ((appearance || regroup) && g_layoutLoaded) SaveLayout();
+        if ((appearance || regroup || anim) && g_layoutLoaded) SaveLayout();
     };
     ShowSettings(L"Customize Start", page);
 }
@@ -22596,9 +22615,8 @@ winrt::event_token g_motionToken{};
 
 
 // ANIMATION EFFECTS CHECKER
-// Checks Windows' Animation effects, which every animation of Start's own
-// besides a fade obeys: the open animation, full screen's page slide and the
-// jump grid's zoom.
+// Checks Windows' Animation effects, which the open animation, full screen's
+// page slide and the jump grid's zoom obey.
 bool AnimationsOn() {
     try {
         auto settings =
@@ -22621,11 +22639,37 @@ bool DecideOpenAnimation() {
 }
 
 
+// ZOOMING PARTS LISTER
+// Lists the parts Fade and zoom scales: the tile area, and the All apps
+// list while it is shown.
+std::vector<FrameworkElement> ZoomingParts() {
+    std::vector<FrameworkElement> parts;
+    if (g_tileScroll) parts.push_back(g_tileScroll);
+    if (g_appColumn && ListShown()) parts.push_back(g_appColumn);
+    return parts;
+}
+
+
+// OPENING CENTERER
+// Centers the zooming parts' zoom on their current layout sizes.
+void CenterOpening() {
+    try {
+        for (auto const& el : ZoomingParts()) {
+            auto v = Hosting::ElementCompositionPreview::GetElementVisual(el);
+            // From the element, as XAML leaves a handout visual's Size at 0.
+            v.CenterPoint({(float)el.ActualWidth() / 2,
+                           (float)el.ActualHeight() / 2, 0});
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[openanim] centering failed: %08X", e.code().value);
+    }
+}
+
+
 // OPENING POSER
 // Poses Start's root and its zooming parts at the open animation's start
 // values, or with `start` false at rest, stopping any animation running;
-// returns the zooming parts' visuals, the tile area's and the All apps
-// list's, centered on their parts.
+// returns the visuals of the parts it zooms (ZoomingParts), centered.
 std::vector<wc::Visual> PoseOpening(bool start) {
     std::vector<wc::Visual> zooms;
     try {
@@ -22636,19 +22680,20 @@ std::vector<wc::Visual> PoseOpening(bool start) {
         auto root = ElementCompositionPreview::GetElementVisual(g_root);
         root.StopAnimation(L"Opacity");
         root.Opacity(start ? 0.0f : 1.0f);
-        float scale = start ? 0.9f : 1.0f;
-        std::vector<FrameworkElement> parts;
-        if (g_tileScroll) parts.push_back(g_tileScroll);
-        if (g_appColumn) parts.push_back(g_appColumn);
-        for (auto const& el : parts) {
+        auto parts = ZoomingParts();
+        // A hidden list is rested too, in case an earlier pose scaled it.
+        std::initializer_list<FrameworkElement> all{g_tileScroll, g_appColumn};
+        for (auto const& el : all) {
+            if (!el) continue;
+            bool zoom =
+                start && std::find(parts.begin(), parts.end(), el) != parts.end();
             auto v = ElementCompositionPreview::GetElementVisual(el);
             v.StopAnimation(L"Scale");
+            float scale = zoom ? 0.9f : 1.0f;
             v.Scale({scale, scale, 1});
-            // From the element, as XAML leaves a handout visual's Size at 0.
-            v.CenterPoint({(float)el.ActualWidth() / 2,
-                           (float)el.ActualHeight() / 2, 0});
-            zooms.push_back(v);
+            if (zoom) zooms.push_back(v);
         }
+        CenterOpening();
     } catch (winrt::hresult_error const& e) {
         Log(L"[openanim] posing failed: %08X", e.code().value);
     }
@@ -22696,8 +22741,6 @@ void ArmOpenRest() {
 // Plays Fade and zoom on an opening DetectOpening found: Start's root fades
 // in while the tile area and All apps list zoom from 0.9 to full size, in
 // 250ms, easing out; rests Start instead when Fade and zoom is off.
-// Composition only, so layout and hit-testing are untouched and a click
-// during it lands where the tiles will be.
 void PlayOpenAnimation() {
     if (!DecideOpenAnimation()) {
         if (g_openPrimed) PoseOpening(false);
@@ -22735,6 +22778,9 @@ void PlayOpenAnimation() {
 // FrameRoot and its ancestors, then on each frame for 400ms where FrameRoot
 // sits in the window and where the window sits, to tell which layer plays
 // Windows' slide up (#112).
+//
+// TODO: remove this, its call in Inject, g_motionTraces and g_motionToken
+// once the [openanim] traces show which layer plays the slide (#112).
 void LogOpenMotion() {
     if (!g_frameRoot || g_motionTraces >= 2 || g_motionToken) {
         return;
@@ -22749,13 +22795,16 @@ void LogOpenMotion() {
             if (auto rt = ue ? ue.RenderTransform() : nullptr) {
                 wchar_t s[96];
                 if (auto t = rt.try_as<xm::TranslateTransform>()) {
-                    swprintf_s(s, L"translate %.1f,%.1f", t.X(), t.Y());
+                    _snwprintf_s(s, _TRUNCATE, L"translate %.1f,%.1f", t.X(),
+                                 t.Y());
                 } else if (auto c = rt.try_as<xm::CompositeTransform>()) {
-                    swprintf_s(s, L"composite %.1f,%.1f scale %.2f,%.2f",
-                               c.TranslateX(), c.TranslateY(), c.ScaleX(),
-                               c.ScaleY());
+                    _snwprintf_s(s, _TRUNCATE,
+                                 L"composite %.1f,%.1f scale %.2f,%.2f",
+                                 c.TranslateX(), c.TranslateY(), c.ScaleX(),
+                                 c.ScaleY());
                 } else {
-                    swprintf_s(s, L"%s", winrt::get_class_name(rt).c_str());
+                    _snwprintf_s(s, _TRUNCATE, L"%s",
+                                 winrt::get_class_name(rt).c_str());
                 }
                 transform = s;
             }
@@ -22789,8 +22838,9 @@ void LogOpenMotion() {
             RECT r{};
             if (wnd) GetWindowRect(wnd, &r);
             wchar_t line[160];
-            swprintf_s(line, L"FrameRoot at %.1f,%.1f, window at %ld,%ld, cloak %s",
-                       at.X, at.Y, r.left, r.top, ReadCloak());
+            _snwprintf_s(line, _TRUNCATE,
+                         L"FrameRoot at %.1f,%.1f, window at %ld,%ld, cloak %s",
+                         at.X, at.Y, r.left, r.top, ReadCloak());
             // Logged only when it moves, so a still frame logs once.
             if (*last != line) {
                 *last = line;
@@ -22804,17 +22854,22 @@ void LogOpenMotion() {
 
 // HIDDEN MARKER
 // Marks Start as hidden by `signal`, so its next activation is an opening,
-// dims the Reveal lights so it opens dark, primes Fade and zoom, ends full
-// screen's page slide, and asks for the Start buttons and a new Recently
-// added and Most used pick.
+// dims the Reveal lights so it opens dark, puts full screen back on its
+// tiles, primes Fade and zoom, and asks for the Start buttons and a new
+// Recently added and Most used pick.
 void MarkHidden(wchar_t const* signal) {
     g_hiddenBy = signal;
     g_hiddenAt = GetTickCount64();
     g_sawHide = true;
     Log(L"[visibility] hidden, by %s", signal);
     DimReveal(false);
+    // Only when needed, as FitStart can move the window while Start hides;
+    // before priming, so the zoom centers on the tiles laid out at rest.
+    if (g_pagesSliding || g_fullApps) {
+        g_fullApps = false;
+        EndPageSlide();
+    }
     PrimeOpenAnimation();
-    EndPageSlide();
     // Taskbar buttons come and go while Start is hidden, moving a centered
     // taskbar's Start button.
     RequestButtonRead();
@@ -25148,6 +25203,7 @@ void Inject() {
         g_focusSink.HorizontalAlignment(HorizontalAlignment::Left);
         g_focusSink.VerticalAlignment(VerticalAlignment::Top);
         g_root.Children().Append(g_focusSink);
+        WatchJumpEscape(g_root);
         g_root.Children().Append(BuildRail());
         auto apps = BuildAppColumn();
         xc::Grid::SetColumn(apps.as<FrameworkElement>(), 1);
@@ -25241,6 +25297,11 @@ void Inject() {
                     // Closes an All apps view left open in full screen mode.
                     FitStart();
                     RefitColumns();
+                    // The refits can resize the zooming parts mid-zoom.
+                    if (DecideOpenAnimation() && g_root) {
+                        g_root.UpdateLayout();
+                        CenterOpening();
+                    }
                     // The wallpaper may have changed, as a slideshow does.
                     if (g_layout.background == kWallpaper && g_backdropSprite) {
                         RequestWallpaper();

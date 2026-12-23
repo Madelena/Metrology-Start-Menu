@@ -149,9 +149,12 @@ below damages the layout, close Start, copy the backup over
       it plays again. Close Start with Escape, the Windows key and a click
       outside, reopen each time: never a frame of Start at full size before
       the zoom, and never a Start left transparent. With full screen mode
-      it plays too. Turn Windows' Animation effects off (Settings >
+      it plays too, zooming from the middle of the tiles even when Start was
+      closed on the All apps view. With the All apps list hidden by the
+      hamburger button, it is not zoomed. Turn Windows' Animation effects off (Settings >
       Accessibility > Visual effects) and reopen: nothing fades or zooms.
-      Pick Fade and zoom and press Cancel: Slide up again. Send the
+      Pick Fade and zoom and press Cancel: Slide up again, also after
+      restarting Start. Send the
       `[openanim]` lines of the mod log from the first two openings after
       a deploy (#112).
 - [ ] Customize Start, Tiles per group: pick 4 Medium tiles; the groups
@@ -219,8 +222,9 @@ below damages the layout, close Start, copy the backup over
       place as it fades in; pick a letter and the grid zooms away as the
       list zooms back in, already at that letter, with no jump or flicker.
 - [ ] Open the jump grid and click its background: it zooms back the same
-      way. Open it, click inside the search box, and press Escape: it
-      closes. Open and close it fast: a click during the zoom lands on the
+      way. Open it from a letter header and press Escape: it closes and
+      Start stays open. Open it, click inside the search box, and press
+      Escape: it closes. Open and close it fast: a click during the zoom lands on the
       view opening.
 - [ ] With Windows' Animation effects off (Settings > Accessibility >
       Visual effects), the jump grid only fades, with no zoom.

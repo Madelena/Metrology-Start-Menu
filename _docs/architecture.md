@@ -170,10 +170,12 @@ asks for fresh apps, Jump Lists, taskbar states and files, settles the
 flips (`SettleFlips`) and refits Start. Actions close Start with
 `CloseStart`, which presses the Windows key for the user.
 
-**Open animation.** With Fade and zoom, `MarkHidden` poses Start at the
-animation's start values as it hides (`PrimeOpenAnimation`), and an
-opening plays it (`PlayOpenAnimation`): composition `Opacity` on `g_root`'s
-visual and `Scale` on the tile area's and the All apps list's. Any other
+**Open animation.** With Fade and zoom, `MarkHidden` puts full screen back
+on its tiles and poses Start at the animation's start values as it hides
+(`PrimeOpenAnimation`), and an opening plays it (`PlayOpenAnimation`):
+composition `Opacity` on `g_root`'s visual and `Scale` on the tile area's
+and, while it is shown, the All apps list's (`ZoomingParts`), centered
+again after the opening's refits (`CenterOpening`). Any other
 activation of a shown Start, or `ArmOpenRest` 1s after it shows, rests the
 visuals, so a missed opening never leaves Start invisible.
 `LogOpenMotion` traces the first two openings under `[openanim]`, to find
@@ -218,13 +220,17 @@ Grid Win10StartTilesRoot                                    Inject
   `Translation` animations on `g_tileColumns` and `g_appColumn` move them,
   clipped by the tile area's ScrollViewer and the list's Canvas; the page
   leaving is not hit-testable. A timer then rests both (`EndPageSlide`),
-  as does `MarkHidden`. `EstimatePageProgress` finds where a reversed
+  as does `MarkHidden` when a slide or the All apps view is left over.
+  `EstimatePageProgress` finds where a reversed
   slide starts.
 - **Jump grid zoom.** `ShowJumpOverlay` animates composition `Scale` on
   `g_appScroll` and `Scale` and `Opacity` on `g_jumpOverlay`
   (`ZoomJumpGrid`), each from its value now, so a reversal is smooth; the
   list's 5% fade stays its XAML `OpacityTransition`. A closing grid stops
-  taking clicks at once and collapses on a timer.
+  taking clicks at once and collapses on a timer. Escape closes it from
+  anywhere in `g_root` (`WatchJumpEscape`, handled events too), and
+  opening it parks focus on `g_focusSink` when nothing has focus, since a
+  letter header takes none.
 - **Animation effects.** `AnimationsOn` reads Windows' setting for the open
   animation, the page slide and the jump grid's zoom.
 - **Folded columns.** `CountShownColumns` cuts `g_layout.columns` to what

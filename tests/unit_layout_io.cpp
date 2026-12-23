@@ -588,7 +588,6 @@ TEST(LayoutJson_TileBlurKey) {
 }
 
 
-
 // TILE BACKPLATE KEY TEST
 // Checks that Tile backplate reads off when absent and round-trips when on,
 // and that LayoutToJson writes it only when on.
@@ -607,6 +606,7 @@ TEST(LayoutJson_TileBackplateKey) {
               LayoutToJson(*on, cells) == out);
     }
 }
+
 
 // OLD SETTINGS MIGRATION TEST
 // Checks that LayoutFromJson marks each choice layout.json lacks, older
