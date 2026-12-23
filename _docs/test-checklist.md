@@ -105,14 +105,28 @@ below damages the layout, close Start, copy the backup over
       settings (the two Windows settings rows) headings.
 - [ ] Customize Start, Export layout: Export... opens a save picker in
       Documents offering "Metrology layout.json"; save, and the row says
-      where it went. Start over..., then Start over: one starting group is
-      left, the appearance unchanged. Import..., pick the file: the Import
-      layout dialog counts its groups and tiles; Replace my layout, Import:
-      the old groups and appearance are back, and layout.json matches the
-      exported file apart from key order. Import it again with Add its
-      groups: no tile is added twice.
+      where it went. Start over..., then Start over: the welcome screen
+      opens over the layout; Start with Life at a glance leaves the
+      template's groups, the appearance unchanged. Import..., pick the
+      file: the Import layout dialog counts its groups and tiles; Replace
+      my layout, Import: the old groups and appearance are back, and
+      layout.json matches the exported file apart from key order. Import it
+      again with Add its groups: no tile is added twice.
 - [ ] Customize Start, Import..., pick a file that is not a layout: the row
       says so, and Customize Start stays open.
+- [ ] Remove layout.json (smoke.ps1 backs it up) and open Start: the
+      welcome screen shows its four choices, the Windows 11 and Windows 10
+      ones greyed out with "Reading" or "Looking" until they are read, then
+      enabled, or greyed with the reason. Each choice, from a fresh start,
+      makes a layout and saves it: Windows 11's pins as one Pinned group;
+      Windows 10's tile grid at its sizes and places; a layout file with its
+      appearance; the template. Escape on the welcome screen applies the
+      template. Pick a file that is not a layout from Open a Metrology
+      layout file: the error shows and the choices stay.
+- [ ] Write "not json" to layout.json and open Start: it is kept as
+      layout.bad.json and the welcome screen shows.
+- [ ] Start over, then Escape on the welcome screen: the layout is as it
+      was.
 - [ ] Customize Start, Import Windows 11 Start, Import...: within a few
       seconds the Import layout dialog counts the pinned apps found; Add its
       groups adds a Pinned group of Medium tiles in Windows' Pinned order.

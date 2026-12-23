@@ -316,7 +316,7 @@ differ from their default:
   answers one of three ways. Loaded sets
   `g_layoutLoaded`. Absent means there is no file, or one that did not
   parse (an empty one, or a value of the wrong type), which it has moved
-  aside to `layout.json.bad`. Unreadable means the file could not be
+  aside to `layout.bad.json` (`BadLayoutPath`). Unreadable means the file could not be
   opened, read (`ReadWholeFile`) or moved aside now: it is left alone and
   tried again on every pass. `version` is written but not read.
 - `SaveLayout` writes nothing while `g_layoutLoaded` is false, so no caller
@@ -325,9 +325,21 @@ differ from their default:
   in `TileToJson` and `TileFromJson`, with no file access or globals, so
   `tests/` can round-trip them.
 - `SeedLayout` runs from `ApplyPendingApps`, through `EnsureLayout`, only
-  when `LoadLayout` answered Absent and apps are known: a fixed list of
-  well-known ids, topped up to 6 tiles (`SeedGroup`, which Start over
-  also uses).
+  when `LoadLayout` answered Absent and apps are known. It keeps the
+  choices made before (`FirstLayout`) but saves nothing, and sets
+  `g_welcomeDue`, which stops `EnsureLayout` from loading again;
+  `ShowWelcomeIfDue`, from `ApplyPendingApps` and `Inject`, shows the
+  welcome screen, whose choice becomes the layout through `ApplyImport`
+  and is the first save.
+- **Welcome screen.** `ShowWelcome` opens a settings page with no OK or
+  Cancel (`SettingsPage::buttons`), whose rows (`FillWelcomeRows`) are four
+  large buttons (`WelcomeChoice`). It reads Windows 11's pins and Windows
+  10's tile grid at once through `ReadImportAsync`, refilling the rows as
+  each answers (`WelcomeState`); a choice goes through `ApplyWelcome`, a
+  layout file by `kImportReplace` and the rest by `kImportGroups`.
+  Dismissing it on first run applies the template (`TemplateOffer`:
+  `SeedGroup` and `PlayGroup`); from Start over (`ShowStartOver`) it keeps
+  the layout.
 - **Layout files.** `ExportLayout` writes g_layout with `LayoutToJson`, and
   `ReadLayoutFile` reads one with `ParseLayoutText`, which `LoadLayout`
   shares. `ImportLayout` merges a read layout by `ImportMode` (Add,

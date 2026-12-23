@@ -43,8 +43,9 @@ layout:
 2. In Windhawk, choose **Create a new mod**.
 3. Replace all the text with the contents of `metrology-start-menu.wh.cpp`.
 4. Click **Compile Mod**, then **Exit Editing Mode**.
-5. Open Start. The first time, it seeds a "Life at a glance" group with a few
-   common apps.
+5. Open Start. The first time, it asks where your tiles come from: Windows
+   11's pinned apps, Windows 10's tile groups, a Metrology layout file, or a
+   "Life at a glance" template of a few common apps.
 
 ### From a clone, with the deploy script
 

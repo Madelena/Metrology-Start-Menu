@@ -616,9 +616,12 @@ bool g_injected = false;
 // The thread Inject built the UI on, which Wh_ModUninit checks Remove reaches.
 DWORD g_uiThread = 0;
 Layout g_layout;
-// Set once g_layout holds a loaded or seeded layout, so saving cannot
+// Set once g_layout holds a loaded or chosen layout, so saving cannot
 // overwrite layout.json with the empty one Inject starts from.
 bool g_layoutLoaded = false;
+// Set while there is no layout yet and the welcome screen waits for a choice
+// of where the tiles come from (SeedLayout, ShowWelcome).
+bool g_welcomeDue = false;
 
 
 // GLASS ICONS TESTER
@@ -777,7 +780,8 @@ enum PickKind {
     kPickNoteFolder,
     kPickPicture,
     kPickLayout,      // a layout file to import, Metrology's or Windows 10's
-    kPickLayoutSave   // where to export the layout, in a save picker
+    kPickLayoutSave,  // where to export the layout, in a save picker
+    kPickStartXml     // a Windows 10 LayoutModification.xml to import
 };
 // A settings dialog's content (BuildSettingsCard), kept across its redraws;
 // like DialogSpec it holds no XAML.
@@ -789,6 +793,7 @@ struct SettingsPage {
     std::function<void()> ok;
     std::function<void()> cancel;  // puts back what the rows changed
     std::set<std::wstring> open;   // keys of the groups expanded
+    bool buttons = true;           // OK and Cancel under the rows
     double scroll = 0;             // the rows' scroll offset
 };
 
@@ -2062,13 +2067,24 @@ enum class LayoutLoad {
 };
 
 
+// BAD LAYOUT PATH MAKER
+// Makes the path a layout file that does not parse is kept at, beside it:
+// layout.bad.json for layout.json.
+std::wstring BadLayoutPath(std::wstring const& path) {
+    if (path.size() > 5 && _wcsicmp(path.c_str() + path.size() - 5, L".json") == 0) {
+        return path.substr(0, path.size() - 5) + L".bad.json";
+    }
+    return path + L".bad";
+}
+
+
 // LAYOUT LOADER
 // Loads the layout file (LayoutFromJson) into g_layout, migrating old
 // Windhawk settings (MigrateSettings), syncing the tile grid to its Tiles per
 // group (SyncGrid), reflowing tiles saved for another, reconciling its All
 // apps choice, and giving cells to tiles saved without them.
 // - Absent: there is no file, or it did not parse, an empty one included,
-//   and was moved aside to layout.json.bad.
+//   and was moved aside to layout.bad.json (BadLayoutPath).
 // - Unreadable: it could not be opened, read or moved aside now, so it is
 //   left alone, g_layoutLoaded unchanged, for a later call to try again.
 LayoutLoad LoadLayout() {
@@ -2094,7 +2110,7 @@ LayoutLoad LoadLayout() {
     int cells = 0;
     std::optional<Layout> layout = ParseLayoutText(utf8, cells);
     if (!layout) {
-        if (!MoveFileExW(path.c_str(), (path + L".bad").c_str(),
+        if (!MoveFileExW(path.c_str(), BadLayoutPath(path).c_str(),
                          MOVEFILE_REPLACE_EXISTING)) {
             if (!logged) {
                 Log(L"[layout] layout.json does not parse and cannot be moved "
@@ -2106,7 +2122,7 @@ LayoutLoad LoadLayout() {
         }
         logged = false;
         Log(L"[layout] layout.json does not parse (%zu bytes), kept as "
-            L"layout.json.bad, starting fresh",
+            L"layout.bad.json, starting fresh",
             utf8.size());
         return LayoutLoad::Absent;
     }
@@ -2140,9 +2156,8 @@ LayoutLoad LoadLayout() {
 
 
 // SEED GROUP BUILDER
-// Builds the starting tile group from well-known apps that are installed,
-// topped up to 6 tiles with the first apps alphabetically, for SeedLayout
-// and Start over (StartOver).
+// Builds the template's Life at a glance group from well-known apps that are
+// installed, topped up to 6 tiles with the first apps alphabetically.
 Group SeedGroup() {
     static constexpr wchar_t const* kPreferred[] = {
         L"MSEdge",
@@ -2151,7 +2166,6 @@ Group SeedGroup() {
         L"Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
         L"windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
         L"Microsoft.WindowsNotepad_8wekyb3d8bbwe!App",
-        L"Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
     };
     Group g{L"Life at a glance", 0, {}};
     for (auto id : kPreferred) {
@@ -2166,42 +2180,67 @@ Group SeedGroup() {
 }
 
 
+// PLAY GROUP BUILDER
+// Builds the template's Play and explore group, in group column `column`,
+// from whichever of Windows 10's Store, Xbox, Photos, Media Player and
+// Solitaire are installed; empty when none is.
+Group PlayGroup(int column) {
+    static constexpr wchar_t const* kPlay[] = {
+        L"Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+        L"Microsoft.GamingApp_8wekyb3d8bbwe!Microsoft.Xbox.App",
+        L"Microsoft.Windows.Photos_8wekyb3d8bbwe!App",
+        L"Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic",
+        L"Microsoft.MicrosoftSolitaireCollection_8wekyb3d8bbwe!App",
+    };
+    Group g{L"Play and explore", column, {}};
+    for (auto id : kPlay) {
+        if (g_names.count(id)) g.tiles.push_back(NewTile(id));
+    }
+    return g;
+}
+
+
+// FIRST LAYOUT MAKER
+// Makes a layout with no groups that keeps what `early` was given before the
+// first layout existed: a hamburger click, a resize, the appearance, columns
+// and tiles per group, from Inject or a menu choice.
+Layout FirstLayout(Layout const& early) {
+    Layout first;
+    first.allApps = early.allApps;
+    first.allAppsSeen = early.allAppsSeen;
+    first.height = early.height;
+    first.theme = early.theme;
+    first.tileStyle = early.tileStyle;
+    first.background = early.background;
+    first.picture = early.picture;
+    first.fullScreen = early.fullScreen;
+    first.iconStyle = early.iconStyle;
+    first.tileAnimation = early.tileAnimation;
+    first.tileBlur = early.tileBlur;
+    first.groupCells = early.groupCells;
+    first.columns = early.columns;
+    return first;
+}
+
+
 // LAYOUT SEEDER
-// Seeds a first layout from the starting tiles (SeedGroup) and saves it over
-// layout.json; only for EnsureLayout to call, once LoadLayout answered Absent.
+// Seeds a first layout with no groups (FirstLayout), unsaved, and marks the
+// welcome screen due, whose choice fills and saves it (ShowWelcome); only
+// for EnsureLayout to call, once LoadLayout answered Absent.
 void SeedLayout() {
-    Group g = SeedGroup();
-    // Keeps a hamburger click, a resize, the appearance, columns and tiles
-    // per group, which came from Inject or a menu choice before the first
-    // layout existed.
-    Layout seeded;
-    seeded.allApps = g_layout.allApps;
-    seeded.allAppsSeen = g_layout.allAppsSeen;
-    seeded.height = g_layout.height;
-    seeded.theme = g_layout.theme;
-    seeded.tileStyle = g_layout.tileStyle;
-    seeded.background = g_layout.background;
-    seeded.picture = g_layout.picture;
-    seeded.fullScreen = g_layout.fullScreen;
-    seeded.iconStyle = g_layout.iconStyle;
-    seeded.tileAnimation = g_layout.tileAnimation;
-    seeded.tileBlur = g_layout.tileBlur;
-    seeded.groupCells = g_layout.groupCells;
-    seeded.columns = g_layout.columns;
-    g_layout = std::move(seeded);
-    g_layout.groups.push_back(std::move(g));
-    g_layoutLoaded = true;
-    SaveLayout();
-    Log(L"[layout] seeded %zu tiles", g_layout.groups[0].tiles.size());
+    g_layout = FirstLayout(g_layout);
+    g_welcomeDue = true;
+    Log(L"[layout] no layout yet; the welcome screen asks where tiles come from");
 }
 
 
 // LAYOUT ENSURER
 // Ensures g_layout is the saved layout or, when LoadLayout finds none and
-// the apps are known, a seeded one (SeedLayout); returns true when it loaded
-// or seeded one, and leaves an unreadable layout.json for the next call.
+// the apps are known, a first one that waits for the welcome screen
+// (SeedLayout); returns true when it loaded or seeded one, and leaves an
+// unreadable layout.json for the next call.
 bool EnsureLayout() {
-    if (g_layoutLoaded && !g_layout.groups.empty()) {
+    if (g_welcomeDue || (g_layoutLoaded && !g_layout.groups.empty())) {
         return false;
     }
     LayoutLoad load = LoadLayout();
@@ -18264,6 +18303,9 @@ PickSpec DescribePick(int kind) {
         case kPickLayout:
             return {false, {L".json", L".xml"}, L"Layout files",
                     L"Import a layout", L"Import...", true};
+        case kPickStartXml:
+            return {false, {L".xml"}, L"Windows 10 Start layout",
+                    L"Import a Windows 10 Start layout", L"Browse...", true};
         case kPickLayoutSave:
             return {false, {L".json"}, L"Metrology layout", L"Export the layout",
                     L"Export...", true, true};
@@ -19867,7 +19909,7 @@ void SubmitSettings() {
 // SETTINGS CARD BUILDER
 // Builds the card for `spec`'s settings page: its title, the rows scrolling
 // under it with any preview fixed beside them or, in a narrow Start, above
-// them, then OK and Cancel.
+// them, then OK and Cancel unless the page leaves them out.
 xc::Border BuildSettingsCard(DialogSpec const& spec) {
     auto const& page = *spec.page;
     double room = g_root ? g_root.ActualWidth() : 0;
@@ -19949,6 +19991,11 @@ xc::Border BuildSettingsCard(DialogSpec const& spec) {
     body.Children().Append(scroll);
     grid.Children().Append(body);
 
+    if (!page.buttons) {
+        card.Child(grid);
+        page.fill(rows);
+        return card;
+    }
     xc::Grid buttons;
     xc::Grid::SetRow(buttons, 2);
     buttons.Margin(ThicknessHelper::FromLengths(0, 20, 0, 0));
@@ -22825,26 +22872,293 @@ void ImportWindows10Start(std::shared_ptr<DialogSpec> const& from,
 }
 
 
+// TEMPLATE OFFERER
+// Offers the Life at a glance template: SeedGroup, with PlayGroup beside it
+// in the second group column when the layout has one.
+std::shared_ptr<ImportOffer> TemplateOffer() {
+    auto offer = std::make_shared<ImportOffer>();
+    offer->layout.groups.push_back(SeedGroup());
+    offer->layout.groups.push_back(PlayGroup(g_layout.columns > 1 ? 1 : 0));
+    offer->cells = g_grid.cells;
+    offer->whole = false;
+    offer->source = L"Life at a glance";
+    offer->origin = L"the Life at a glance template";
+    return offer;
+}
+
+
+// What the welcome screen knows: the sources it has read, and its last error.
+struct WelcomeState {
+    // Shown on first run, where dismissing it applies the template; else
+    // from Start over, where dismissing keeps the layout.
+    bool first = true;
+    std::optional<ImportRead> windows11;  // nullopt while it reads
+    std::optional<ImportRead> windows10;
+    std::wstring error;              // why the last choice failed
+    bool busy = false;               // a picked file is being read
+    std::weak_ptr<DialogSpec> spec;  // its dialog, once shown
+};
+
+// The welcome screen showing, null when none is.
+std::shared_ptr<WelcomeState> g_welcome;
+
+
+// WELCOME REFILLER
+// Refills the welcome screen's rows for `state`, while it still shows.
+void RefillWelcome(std::shared_ptr<WelcomeState> const& state) {
+    auto spec = state->spec.lock();
+    if (spec && g_dialogSpec == spec) {
+        RefillSettings();
+    }
+}
+
+
+// WELCOME CHOICE APPLIER
+// Applies the welcome screen's choice `offer` as the layout by
+// ImportLayout's `mode`, closing the screen.
+void ApplyWelcome(std::shared_ptr<WelcomeState> const& state,
+                  std::shared_ptr<ImportOffer> const& offer, int mode) {
+    if (g_welcome != state) {
+        return;
+    }
+    g_welcome = nullptr;
+    g_welcomeDue = false;
+    if (g_dialogSpec && g_dialogSpec == state->spec.lock()) {
+        CloseDialog(L"chosen");
+    }
+    ApplyImport(*offer, mode);
+}
+
+
+// WELCOME CHOICE BUILDER
+// Builds one of the welcome screen's large buttons, `title` over
+// `description`, which runs `onClick`, or is greyed out with `reason` in
+// place of the description when that is not "".
+xc::Button WelcomeChoice(std::wstring const& title,
+                         std::wstring const& description,
+                         std::wstring const& reason,
+                         std::function<void()> onClick) {
+    xc::Button button;
+    button.HorizontalAlignment(HorizontalAlignment::Stretch);
+    button.HorizontalContentAlignment(HorizontalAlignment::Left);
+    button.Padding(ThicknessHelper::FromLengths(16, 12, 16, 12));
+    button.Margin(ThicknessHelper::FromLengths(0, 0, 0, 4));
+    button.CornerRadius(StyleCorners());
+    button.Background(CardFill());
+    button.BorderBrush(CardStroke());
+    button.BorderThickness(ThicknessHelper::FromUniformLength(1));
+    xc::StackPanel text;
+    xc::TextBlock name;
+    name.Text(title);
+    name.FontSize(16);
+    name.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+    name.TextWrapping(TextWrapping::Wrap);
+    text.Children().Append(name);
+    xc::TextBlock words;
+    words.Text(reason.empty() ? description : reason);
+    words.FontSize(12);
+    words.Opacity(0.7);
+    words.TextWrapping(TextWrapping::Wrap);
+    text.Children().Append(words);
+    button.Content(text);
+    button.IsEnabled(reason.empty());
+    button.Click([onClick](auto&&, auto&&) { onClick(); });
+    return button;
+}
+
+
+// WELCOME ROW FILLER
+// Fills the welcome screen's rows for `state` into `rows`: the four choices,
+// a link to import a LayoutModification.xml, and the last choice's error.
+void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
+                     xc::StackPanel const& rows) {
+    // Words why a source is greyed out: reading, failed, or "" for neither.
+    auto reason = [](std::optional<ImportRead> const& read,
+                     wchar_t const* reading) {
+        return !read ? std::wstring(reading)
+                     : read->offer ? std::wstring() : read->error;
+    };
+    // Picks a file of `kind` and reads it, applying it or showing its error.
+    auto browse = [state](int kind) {
+        auto spec = g_dialogSpec;
+        if (!spec || state->busy || g_welcome != state) return;
+        // Weak, as the spec holds this pick handler.
+        std::weak_ptr<WelcomeState> weak = state;
+        spec->picked = [weak](std::wstring const& path) {
+            auto state = weak.lock();
+            if (!state || g_welcome != state) return;
+            state->error.clear();
+            bool xml = path.size() > 4 &&
+                       _wcsicmp(path.c_str() + path.size() - 4, L".xml") == 0;
+            if (!xml) {
+                auto offer = std::make_shared<ImportOffer>();
+                state->error = ReadLayoutFile(path, offer->layout, offer->cells);
+                if (state->error.empty()) {
+                    ApplyWelcome(state, offer, kImportReplace);
+                } else {
+                    RefillWelcome(state);
+                }
+                return;
+            }
+            int columns = g_layout.columns;
+            state->busy = ReadImportAsync(
+                [path, columns](auto const& names) {
+                    return ReadWindows10Start(path, columns, names);
+                },
+                [state](ImportRead got) {
+                    state->busy = false;
+                    if (got.offer) {
+                        ApplyWelcome(state, got.offer, kImportGroups);
+                        return;
+                    }
+                    state->error = got.error;
+                    RefillWelcome(state);
+                });
+            RefillWelcome(state);
+        };
+        BrowseForPath(spec, kind);
+    };
+    xc::TextBlock intro;
+    intro.Text(state->first
+                   ? L"Choose where your tiles come from. You can import more "
+                     L"later from Customize Start."
+                   : L"Choose where your tiles come from. Your layout stays "
+                     L"as it is until you choose.");
+    intro.TextWrapping(TextWrapping::Wrap);
+    intro.Margin(ThicknessHelper::FromLengths(0, 0, 0, 12));
+    rows.Children().Append(intro);
+    std::vector<xc::Button> choices;
+    choices.push_back(WelcomeChoice(
+        L"Import from Windows 11 Start",
+        L"The apps pinned in Windows' own Start, as one group of Medium tiles.",
+        reason(state->windows11, L"Reading Windows' Pinned list..."), [state] {
+            if (state->windows11 && state->windows11->offer) {
+                auto offer = state->windows11->offer;
+                offer->cells = g_grid.cells;
+                ApplyWelcome(state, offer, kImportGroups);
+            }
+        }));
+    choices.push_back(WelcomeChoice(
+        L"Import from Windows 10 Start",
+        L"The tile groups of Windows 10's Start on this PC, as ExplorerPatcher "
+        L"shows it, with their sizes and places.",
+        reason(state->windows10, L"Looking for Windows 10's tile grid..."),
+        [state] {
+            if (state->windows10 && state->windows10->offer) {
+                ApplyWelcome(state, state->windows10->offer, kImportGroups);
+            }
+        }));
+    for (auto const& c : choices) rows.Children().Append(c);
+    xc::HyperlinkButton xml;
+    xml.Content(winrt::box_value(L"Or import a LayoutModification.xml file..."));
+    xml.FontSize(12);
+    xml.Margin(ThicknessHelper::FromLengths(0, 0, 0, 8));
+    xml.IsEnabled(!state->busy);
+    xml.Click([browse](auto&&, auto&&) { browse(kPickStartXml); });
+    rows.Children().Append(xml);
+    choices.push_back(WelcomeChoice(
+        L"Open a Metrology layout file",
+        L"A layout exported from Metrology, on this PC or another, with its "
+        L"appearance.",
+        state->busy ? L"Reading the file..." : L"",
+        [browse] { browse(kPickLayout); }));
+    rows.Children().Append(choices.back());
+    choices.push_back(WelcomeChoice(
+        L"Start with Life at a glance",
+        L"A few tiles to begin with, and a Play and explore group of the "
+        L"Store, Xbox, Photos, Media Player and Solitaire, as installed.",
+        L"", [state] { ApplyWelcome(state, TemplateOffer(), kImportGroups); }));
+    rows.Children().Append(choices.back());
+    if (!state->error.empty()) {
+        xc::TextBlock error;
+        error.Text(state->error);
+        error.TextWrapping(TextWrapping::Wrap);
+        error.Margin(ThicknessHelper::FromLengths(0, 8, 0, 0));
+        rows.Children().Append(error);
+    }
+    // Focus in the card is what lets Escape reach the dialog layer.
+    for (auto const& c : choices) {
+        if (c.IsEnabled()) {
+            g_dialogPrimary = c;
+            break;
+        }
+    }
+}
+
+
+// THE WELCOME SHOWER
+// Shows the welcome screen, which asks where the tiles come from and makes
+// the choice the layout: Windows 11's pins or Windows 10's tile grid, both
+// read as it opens, a layout file, or the template. Dismissing it applies
+// the template when `first`, so Start is never left empty, and from Start
+// over keeps the layout.
+void ShowWelcome(bool first) {
+    auto state = std::make_shared<WelcomeState>();
+    state->first = first;
+    g_welcome = state;
+    // Stores what a source read into `slot`, and shows it.
+    auto arrive = [state](std::optional<ImportRead> WelcomeState::*slot) {
+        return [state, slot](ImportRead got) {
+            (*state).*slot = std::move(got);
+            RefillWelcome(state);
+        };
+    };
+    if (!ReadImportAsync(ReadWindowsPins, arrive(&WelcomeState::windows11))) {
+        state->windows11 =
+            ImportRead{nullptr, L"Windows' Pinned list could not be read."};
+    }
+    int columns = g_layout.columns;
+    if (!ReadImportAsync(
+            [columns](auto const& names) {
+                return ReadWindows10Start(L"", columns, names);
+            },
+            arrive(&WelcomeState::windows10))) {
+        state->windows10 =
+            ImportRead{nullptr, L"This PC has no Windows 10 tile grid."};
+    }
+    auto page = std::make_shared<SettingsPage>();
+    page->buttons = false;
+    page->fill = [state](xc::StackPanel const& rows) {
+        FillWelcomeRows(state, rows);
+    };
+    page->cancel = [state] {
+        if (g_welcome != state) return;
+        g_welcome = nullptr;
+        if (state->first) {
+            g_welcomeDue = false;
+            Log(L"[layout] welcome screen dismissed, applying the template");
+            ApplyImport(*TemplateOffer(), kImportGroups);
+        }
+    };
+    ShowSettings(first ? L"Welcome to Start" : L"Start over", page);
+    state->spec = g_dialogSpec;
+}
+
+
+// WELCOME DUE SHOWER
+// Shows the welcome screen while a first layout waits for its choice
+// (g_welcomeDue) and no dialog shows.
+void ShowWelcomeIfDue() {
+    if (g_welcomeDue && g_dialog && !g_dialogSpec && !g_unloading) {
+        ShowWelcome(true);
+    }
+}
+
+
 // START OVER SHOWER
-// Shows the Start over dialog, whose Start over button replaces every tile
-// group with the starting tiles (SeedGroup), keeping the appearance choices.
+// Shows the Start over dialog, whose Start over button opens the welcome
+// screen (ShowWelcome), which keeps the layout until a choice replaces it.
 void ShowStartOver() {
     auto page = std::make_shared<SettingsPage>();
     page->fill = [](xc::StackPanel const& rows) {
         rows.Children().Append(RowCard(
             L"Replace every group",
-            L"Your tile groups are replaced by a few starting tiles. Your "
-            L"appearance choices stay. Export the layout first to keep a copy.",
+            L"Next, choose where your tiles come from. They replace your "
+            L"tile groups; your appearance choices stay, unless you open a "
+            L"layout file. Export the layout first to keep a copy.",
             nullptr));
     };
-    page->ok = [] {
-        Group g = SeedGroup();
-        Log(L"[layout] started over with %zu tiles", g.tiles.size());
-        g_layout.groups.clear();
-        g_layout.groups.push_back(std::move(g));
-        g_layoutLoaded = true;
-        Commit();
-    };
+    page->ok = [] { ShowWelcome(false); };
     ShowSettings(L"Start over", page, L"Start over");
 }
 
@@ -22935,7 +23249,7 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
               &g_windows10Note)));
     rows.Children().Append(RowCard(
         L"Start over",
-        L"Replaces every group with a few starting tiles.",
+        L"Replaces every group with tiles from where you choose.",
         DialogButton(L"Start over...", false, [] {
             if (g_dialogSpec && g_dialogSpec->page) {
                 SubmitSettings();
@@ -25993,10 +26307,11 @@ xc::Panel FindFrameRoot() {
 // APPS APPLIER
 // Applies apps the worker enumerated: builds new icons and keeps the rest,
 // lists only Steam games with a Start menu shortcut, as Windows does, but
-// offers all of them to Pin a Steam game (g_steamGames), loads the layout or
-// seeds one if there is none yet (EnsureLayout), hides or shows tiles as
-// their apps went or came back (ReconcileMissingTiles), and redraws the list
-// and tiles; with no new apps, it only tries a layout not yet loaded again.
+// offers all of them to Pin a Steam game (g_steamGames), loads the layout or,
+// with none yet, shows the welcome screen (EnsureLayout, ShowWelcomeIfDue),
+// hides or shows tiles as their apps went or came back
+// (ReconcileMissingTiles), and redraws the list and tiles; with no new
+// apps, it only tries a layout not yet loaded again.
 // During a drag it leaves them pending, as redrawing would end the drag.
 void ApplyPendingApps() {
     if (g_dragActive) {
@@ -26012,6 +26327,7 @@ void ApplyPendingApps() {
         if (!g_layoutLoaded && EnsureLayout()) {
             ReconcileMissingTiles();
             RenderTiles();
+            ShowWelcomeIfDue();
         }
         return;
     }
@@ -26056,6 +26372,7 @@ void ApplyPendingApps() {
     ReconcileMissingTiles();
     RenderAppList();
     RenderTiles();
+    ShowWelcomeIfDue();
 }
 
 
@@ -26349,6 +26666,8 @@ void Inject() {
         if (g_dialogSpec) {
             DrawDialog();
             Log(L"[dialog] %s drawn again", g_dialogSpec->title.c_str());
+        } else {
+            ShowWelcomeIfDue();
         }
 
         frame.Children().Append(g_root);

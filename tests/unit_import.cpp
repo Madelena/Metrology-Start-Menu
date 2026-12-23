@@ -1,9 +1,10 @@
 // =============================================================================
 // LAYOUT IMPORT TESTS
 // =============================================================================
-// Tests exporting and importing layout files, and reading Windows 11's pins
-// and Windows 10's layouts; included by run.cpp after unit_layout_io.cpp,
-// whose LayoutSandbox it uses.
+// Tests exporting and importing layout files, reading Windows 11's pins and
+// Windows 10's layouts, and the first run's wait for the welcome screen;
+// included by run.cpp after unit_layout_io.cpp, whose LayoutSandbox it
+// uses.
 
 // A layout as another PC might export it: Fluent, 8 cells across, two groups.
 static char const kExported[] =
@@ -593,3 +594,41 @@ TEST(Win10Size_MapsEachSize) {
     CHECK_EQ(Win10Size(0, 0), 1);
 }
 
+
+// FIRST RUN TEST
+// Checks that with no layout.json EnsureLayout leaves the layout empty and
+// unsaved for the welcome screen, and asks nothing more of LoadLayout until
+// a choice is made; and that a bad layout is kept as layout.bad.json.
+TEST(EnsureLayout_WaitsForWelcome) {
+    LayoutSandbox box;
+    auto names = g_names;
+    g_names = {{L"MSEdge", L"Edge"}};
+    CHECK(EnsureLayout());
+    CHECK(g_welcomeDue);
+    CHECK(!g_layoutLoaded);
+    CHECK(g_layout.groups.empty());
+    CHECK(!FileExists(box.path));
+    CHECK(WriteBytes(box.path, ReadFixture(L"layout-minimal.json")));
+    CHECK(!EnsureLayout());
+    CHECK(g_layout.groups.empty());
+    g_names = std::move(names);
+    CHECK_EQ(BadLayoutPath(L"C:\\x\\layout.json"), L"C:\\x\\layout.bad.json");
+}
+
+
+// PLAY GROUP TEST
+// Checks that PlayGroup holds the installed ones of its apps, in order.
+TEST(PlayGroup_HoldsInstalledApps) {
+    auto names = g_names;
+    g_names = {{L"Microsoft.Windows.Photos_8wekyb3d8bbwe!App", L"Photos"},
+               {L"Microsoft.WindowsStore_8wekyb3d8bbwe!App", L"Store"}};
+    Group g = PlayGroup(1);
+    CHECK_EQ(g.name, L"Play and explore");
+    CHECK_EQ(g.column, 1);
+    CHECK(GroupIds(g) ==
+          (std::vector<std::wstring>{L"Microsoft.WindowsStore_8wekyb3d8bbwe!App",
+                                     L"Microsoft.Windows.Photos_8wekyb3d8bbwe!App"}));
+    g_names.clear();
+    CHECK(PlayGroup(0).tiles.empty());
+    g_names = std::move(names);
+}
