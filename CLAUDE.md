@@ -47,6 +47,12 @@ Run tests, Tail mod log.
   newline=''`, assert one match). PowerShell's `Get-Content`/`Set-Content`
   mangled its glyph literals, and the file's line endings are LF. A write
   while a build has the file open fails; wait for the build.
+- The mod is meant for the Windhawk catalog (#120), whose PR validation
+  refuses or flags: a missing or mismatched `@github`, any line containing
+  `InternalWh` (call `Wh_Log` and friends only), a symbol hook array
+  whose target module is in neither its name nor a comment above it, and
+  `WH_HOOK_SYMBOLS_OPTIONS` or `noUndecoratedSymbols`: name symbols by
+  their undecorated form, without `__ptr64`.
 - Merging two branches nearly always conflicts on the `@version` line only:
   take the higher version, then bump it.
 

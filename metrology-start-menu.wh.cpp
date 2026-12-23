@@ -2,8 +2,9 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         1.0.0
+// @version         1.0.1
 // @author          Madelena
+// @github          https://github.com/Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
 // @include         SearchHost.exe
@@ -47,6 +48,17 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   is free; the width stops at whole group columns.
 - Full screen mode, turned on and off with Full screen in the tile area's
   right-click menu, covers the screen above the taskbar, as in Windows 10.
+
+## What it reads, fetches and writes
+
+- **Reads** the Windows notification database for live tiles and badges,
+  apps' Jump Lists, the Start and color settings in Windows, the desktop
+  wallpaper, and Steam's local files for game art and play stats only.
+- **Fetches** only the feeds, calendars and web pages you add to tiles,
+  their pictures and icons, and Steam news and art for Steam tiles.
+- **Writes** your layout to `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`,
+  and the icons of website and Jump List tiles to a `sites` folder beside
+  it. The log file is written only while Write a log file is on.
 */
 // ==/WindhawkModReadme==
 
@@ -1634,12 +1646,13 @@ bool RotateLog(std::wstring const& path, ULONGLONG maxBytes) {
 
 
 // FILE LOGGER
-// Logs a printf-style line to Windhawk when its Debug logging is on, and
-// appends it to g_logPath when the Write a log file setting is on, kept under
-// kLogMaxBytes (RotateLog); formats nothing when both are off.
+// Logs a printf-style line to Wh_Log, which shows it while Windhawk's Debug
+// logging is on, and appends it to g_logPath when the Write a log file setting
+// is on, kept under kLogMaxBytes (RotateLog).
 void Log(const wchar_t* format, ...) {
-    // Wh_Log's own switch, read here so an unwanted line is never formatted.
-    bool toWindhawk = !g_unloaded && InternalWh_IsLogEnabled(InternalWhModPtr);
+    // Windhawk's own log switch is internal API, which the catalog's review
+    // refuses, so a line is formatted whenever the mod is loaded.
+    bool toWindhawk = !g_unloaded;
     bool toFile = g_logToFile && !g_logPath.empty();
     if (!toWindhawk && !toFile) {
         return;
@@ -3417,20 +3430,21 @@ bool ResolvePinHelper() {
         return resolved == 1;
     }
     HMODULE broker = GetModuleHandleW(L"windows.internal.shell.broker.dll");
-    WindhawkUtils::SYMBOL_HOOK hooks[] = {
-        {{L"?SetTaskbarPin@TaskbarPinHelper@@YAJPEAUIShellItem@@_N"
-          L"W4PINNEDLISTMODIFYCALLER@@1@Z"},
+    // windows.internal.shell.broker.dll: found by symbol only, never hooked.
+    WindhawkUtils::SYMBOL_HOOK shellBrokerDllHooks[] = {
+        {{L"long __cdecl TaskbarPinHelper::SetTaskbarPin(struct IShellItem *,"
+          L"bool,enum PINNEDLISTMODIFYCALLER,bool)"},
          &g_setTaskbarPin},
-        {{L"?CanPinToTaskbar@TaskbarPinHelper@@YAJPEAUIShellItem@@PEA_N@Z"},
+        {{L"long __cdecl TaskbarPinHelper::CanPinToTaskbar(struct IShellItem *,"
+          L"bool *)"},
          &g_canPinToTaskbar},
-        {{L"?IsPinnedToTaskbar@TaskbarPinHelper@@YAJPEAUIShellItem@@PEA_N@Z"},
+        {{L"long __cdecl TaskbarPinHelper::IsPinnedToTaskbar("
+          L"struct IShellItem *,bool *)"},
          &g_isPinnedToTaskbar},
     };
-    WH_HOOK_SYMBOLS_OPTIONS options{sizeof(options)};
-    options.noUndecoratedSymbols = TRUE;
     bool found = broker &&
-                 WindhawkUtils::HookSymbols(broker, hooks, ARRAYSIZE(hooks),
-                                            &options) &&
+                 WindhawkUtils::HookSymbols(broker, shellBrokerDllHooks,
+                                            ARRAYSIZE(shellBrokerDllHooks)) &&
                  g_setTaskbarPin && g_canPinToTaskbar && g_isPinnedToTaskbar;
     resolved = found ? 1 : 0;
     Log(L"[taskbar] pin helper %s",
