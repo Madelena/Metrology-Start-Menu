@@ -11,7 +11,6 @@
 >   `%LOCALAPPDATA%\MetrologyStartMenu`, not chunked Windhawk mod storage.
 > - **Deploy:** builds are installed by `scripts/deploy.ps1` through a
 >   scheduled task, not pasted into Windhawk.
-> - **Not built yet:** importing `LayoutModification.xml`.
 > - **Touch dragging** is press and hold, then move, as in Windows 10, not
 >   XAML's `CanDrag`, whose threshold started drags on clicks.
 >

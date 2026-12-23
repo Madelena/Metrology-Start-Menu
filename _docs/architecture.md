@@ -335,11 +335,24 @@ differ from their default:
   installed and, with Add, apps already pinned, and repacking groups that
   lost a tile or were arranged for other cells; it is pure, so `tests/`
   round-trips it.
-- **Windows 11's pins.** `ImportWindowsPins` exports Windows' Pinned list
-  on a thread of its own (`ExportStartPins`, see CLAUDE.md, "Pinned list"),
-  parses it (`ParseStartPins`), matches each pin to an app
-  (`MatchStartPin`), and offers the apps as one group through the same
-  Import layout dialog, with `kImportGroups` for Replace.
+- **Reading imports.** `ReadImportAsync` runs a reader on a thread of its
+  own, COM initialized, with a copy of the apps' names, and hands its
+  `ImportRead`, an `ImportOffer` or an error, back on the UI thread.
+  `ResolveStartPins` matches pins to apps for every reader: by id, a
+  shortcut's app id or target, or its name (`MatchStartPin`).
+- **Windows 11's pins.** `ReadWindowsPins` exports Windows' Pinned list
+  (`ExportStartPins`, see CLAUDE.md, "Pinned list") and parses it
+  (`ParseStartPins`); `ImportWindowsPins` offers the apps as one group
+  through the same Import layout dialog, with `kImportGroups` for Replace.
+- **Windows 10's layouts.** `ReadWindows10Start` reads either Start's own
+  tile grid from the CloudStore (`ReadTileGridBlob`, `ParseTileGrid` with
+  its `BondReader`, see CLAUDE.md, "Windows 10 tile grid") or a
+  `LayoutModification.xml` (`ParseStartLayoutXml`, with Windows'
+  `XmlDocument`), both into a `Win10Layout`, whose tiles keep their sizes
+  and cells; `BuildWin10Groups` makes the groups, spreading an XML file's
+  across the group columns, which has none of its own, and the tile grid's
+  offer carries its column count (`ImportOffer::columns`), taken unless
+  adding. Both pure parsers are tested on synthetic input.
 
 **Settings that Start sets.** The appearance choices are plain values in
 `Layout`, described in `kChoices`, and with the column count, tiles per
@@ -647,7 +660,8 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   every value as it was on opening, the cells included. More settings'
   two rows only `Launch` `ms-settings:personalization-start` and
   `ms-settings:colors`. The Layout file section (`FillLayoutFileRows`)
-  browses with the `kPickLayoutSave` and `kPickLayout` pick kinds, then
+  browses with the `kPickLayoutSave` and `kPickLayout` pick kinds, a
+  picked `.xml` going to `ImportWindows10Start`, then
   closes Customize Start as OK would before opening the Import layout
   dialog (`ShowImportDialog`, applied by `ApplyImport`) or Start over
   (`ShowStartOver`), each a settings page whose OK button is relabelled

@@ -100,8 +100,9 @@ below damages the layout, close Start, copy the backup over
       Press Cancel: everything goes back.
 - [ ] Customize Start shows Appearance (Theme, Tile style, Tile blur,
       Background, Icon style, Live tile animation), Layout (Group columns,
-      Tiles per group), Layout file (Export layout, Import layout, Start
-      over) and More settings (the two Windows settings rows) headings.
+      Tiles per group), Layout file (Export layout, Import layout, Import
+      Windows 11 Start, Import Windows 10 Start, Start over) and More
+      settings (the two Windows settings rows) headings.
 - [ ] Customize Start, Export layout: Export... opens a save picker in
       Documents offering "Metrology layout.json"; save, and the row says
       where it went. Start over..., then Start over: one starting group is
@@ -117,6 +118,17 @@ below damages the layout, close Start, copy the backup over
       groups adds a Pinned group of Medium tiles in Windows' Pinned order.
       The log's `[import]` lines name the pins left out, and list Start's
       item lists.
+- [ ] Customize Start, Import Windows 10 Start, on a PC where
+      ExplorerPatcher's Windows 10 Start has tiles: Import... opens the
+      Import layout dialog counting its groups and tiles; Replace my layout
+      puts the groups in their group columns, each tile at its size and
+      place as Windows 10 showed them. The log's `[import]` line for the
+      tile grid lists no other tile fields. On a PC without one, the row is
+      greyed out and says why.
+- [ ] Customize Start, Import..., pick a `LayoutModification.xml` from
+      Windows 10's `Export-StartLayout`: its groups import with their names,
+      tile sizes and places, the groups taking the group columns in turn;
+      desktop app tiles map to the right apps.
 - [ ] Customize Start, Background: pick Wallpaper. Start shows the desktop
       wallpaper sharp, under the tint, lined up with the desktop around it
       with no seam at its edges. Resize Start and move it with the Start

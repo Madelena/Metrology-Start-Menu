@@ -1,8 +1,9 @@
 // =============================================================================
 // LAYOUT IMPORT TESTS
 // =============================================================================
-// Tests exporting and importing layout files and reading Windows 11's pins;
-// included by run.cpp after unit_layout_io.cpp, whose LayoutSandbox it uses.
+// Tests exporting and importing layout files, and reading Windows 11's pins
+// and Windows 10's layouts; included by run.cpp after unit_layout_io.cpp,
+// whose LayoutSandbox it uses.
 
 // A layout as another PC might export it: Fluent, 8 cells across, two groups.
 static char const kExported[] =
@@ -258,3 +259,337 @@ TEST(MatchStartPin_TriesEachWay) {
     CHECK_EQ(MatchStartPin(gone, L"", L"", names, targets), L"");
     CHECK_EQ(MatchStartPin({L"Not.Installed!App"}, L"", L"", names, targets), L"");
 }
+
+
+
+// A LayoutModification.xml as Windows 10's Export-StartLayout writes one,
+// with a folder, a secondary tile and a size Start has none of.
+static char const kStartXml[] =
+    R"(<?xml version="1.0" encoding="utf-8"?>)"
+    "\n"
+    R"(<LayoutModificationTemplate Version="1" )"
+    R"(xmlns="http://schemas.microsoft.com/Start/2014/LayoutModification" )"
+    R"(xmlns:defaultlayout="http://schemas.microsoft.com/Start/2014/FullDefaultLayout" )"
+    R"(xmlns:start="http://schemas.microsoft.com/Start/2014/StartLayout">)"
+    R"(<LayoutOptions StartTileGroupCellWidth="8" />)"
+    R"(<DefaultLayoutOverride><StartLayoutCollection>)"
+    R"(<defaultlayout:StartLayout GroupCellWidth="8">)"
+    R"(<start:Group Name="Work">)"
+    R"(<start:Tile Size="4x2" Column="0" Row="0" AppUserModelID="App.Wide!App" />)"
+    R"(<start:DesktopApplicationTile Size="2x2" Column="4" Row="0" )"
+    R"(DesktopApplicationLinkPath="%APPDATA%\Microsoft\Windows\Start Menu\Programs\Tool.lnk" />)"
+    R"(<start:SecondaryTile AppUserModelID="Edge!MicrosoftEdge" TileID="x" )"
+    R"(Size="2x2" Row="2" Column="0" />)"
+    R"(<start:Folder Size="2x2" Row="2" Column="2">)"
+    R"(<start:Tile Size="2x2" Column="0" Row="0" AppUserModelID="App.Folded!App" />)"
+    R"(</start:Folder></start:Group>)"
+    R"(<start:Group Name="Play">)"
+    R"(<start:DesktopApplicationTile Size="1x1" Column="0" Row="0" )"
+    R"(DesktopApplicationID="MSEdge" />)"
+    R"(<start:Tile Size="2x4" Column="1" Row="0" AppUserModelID="App.Odd!App" />)"
+    R"(</start:Group></defaultlayout:StartLayout>)"
+    R"(</StartLayoutCollection></DefaultLayoutOverride>)"
+    R"(</LayoutModificationTemplate>)";
+
+
+// XML LAYOUT CHECKER
+// Checks that `layout` is what kStartXml holds.
+static void CheckStartXml(std::optional<Win10Layout> const& layout) {
+    CHECK(layout.has_value());
+    if (!layout) return;
+    CHECK_EQ(layout->cells, 8);
+    CHECK_EQ(layout->groups.size(), 2u);
+    CHECK_EQ(layout->skipped.size(), 1u);
+    CHECK_EQ(layout->skipped.count(L"SecondaryTile") ? layout->skipped.at(L"SecondaryTile") : 0, 1);
+    if (layout->groups.size() != 2) return;
+    auto const& work = layout->groups[0];
+    CHECK_EQ(work.name, L"Work");
+    CHECK_EQ(work.column, -1);
+    CHECK_EQ(work.tiles.size(), 3u);
+    if (work.tiles.size() == 3) {
+        CHECK_EQ(work.tiles[0].pin.id, L"App.Wide!App");
+        CHECK_EQ(work.tiles[0].size, 2);
+        CHECK_EQ(work.tiles[0].row, 0);
+        CHECK_EQ(work.tiles[0].col, 0);
+        CHECK_EQ(work.tiles[1].pin.id, L"");
+        CHECK_EQ(work.tiles[1].pin.link,
+                 L"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Tool.lnk");
+        CHECK_EQ(work.tiles[1].col, 4);
+        // A folder's tile joins its group without a cell.
+        CHECK_EQ(work.tiles[2].pin.id, L"App.Folded!App");
+        CHECK_EQ(work.tiles[2].row, -1);
+        CHECK_EQ(work.tiles[2].col, -1);
+    }
+    auto const& play = layout->groups[1];
+    CHECK_EQ(play.name, L"Play");
+    CHECK_EQ(play.tiles.size(), 2u);
+    if (play.tiles.size() == 2) {
+        CHECK_EQ(play.tiles[0].pin.id, L"MSEdge");
+        CHECK_EQ(play.tiles[0].size, 0);
+        CHECK_EQ(play.tiles[1].size, 1);
+        CHECK_EQ(play.tiles[1].col, 1);
+    }
+}
+
+
+// START LAYOUT XML PARSER TEST
+// Checks that ParseStartLayoutXml reads groups, tile kinds, sizes, cells and
+// the cells across a group, in UTF-8 with or without a byte order mark and
+// in UTF-16, and refuses what is not XML or holds no group.
+TEST(ParseStartLayoutXml_ReadsGroupsAndTiles) {
+    std::string text = kStartXml;
+    CheckStartXml(ParseStartLayoutXml(text));
+    CheckStartXml(ParseStartLayoutXml("\xEF\xBB\xBF" + text));
+    std::wstring wide(winrt::to_hstring(text));
+    std::string utf16 = "\xFF\xFE";
+    utf16.append((char const*)wide.data(), wide.size() * 2);
+    CheckStartXml(ParseStartLayoutXml(utf16));
+    CHECK(!ParseStartLayoutXml("not xml").has_value());
+    CHECK(!ParseStartLayoutXml("<LayoutModificationTemplate/>").has_value());
+    CHECK(!ParseStartLayoutXml("").has_value());
+}
+
+
+// A Bond Compact Binary v1 writer, for synthetic tile grid blobs.
+struct BondWriter {
+    std::string out;
+
+    // BYTE WRITER
+    // Writes one byte.
+    void Byte(int b) {
+        out += (char)(uint8_t)b;
+    }
+
+    // VARINT WRITER
+    // Writes an unsigned LEB128 varint.
+    void Varint(uint64_t v) {
+        do {
+            uint8_t b = v & 0x7F;
+            v >>= 7;
+            Byte(b | (v ? 0x80 : 0));
+        } while (v);
+    }
+
+    // FIELD HEADER WRITER
+    // Writes a field's header, its id in the header byte up to 5.
+    void Field(int id, int type) {
+        if (id <= 5) {
+            Byte(id << 5 | type);
+        } else {
+            Byte(0xC0 | type);
+            Byte(id);
+        }
+    }
+
+    // WIDE STRING WRITER
+    // Writes a UTF-16 string's count and code units.
+    void WString(std::wstring const& s) {
+        Varint(s.size());
+        for (wchar_t c : s) {
+            Byte(c & 0xFF);
+            Byte(c >> 8);
+        }
+    }
+
+    // INT32 FIELD WRITER
+    // Writes field `id` as a zigzag int32.
+    void Int32(int id, int v) {
+        Field(id, kBondInt32);
+        Varint((uint32_t)((v << 1) ^ (v >> 31)));
+    }
+
+    // PAIR FIELD WRITER
+    // Writes field `id` as a struct of two ints, left out when 0, as Bond
+    // leaves out defaults.
+    void Pair(int id, int a, int b) {
+        Field(id, kBondStruct);
+        if (a) Int32(0, a);
+        if (b) Int32(1, b);
+        Byte(kBondStop);
+    }
+
+    // STRING LIST FIELD WRITER
+    // Writes field `id` as a list of wide strings.
+    void Strings(int id, std::vector<std::wstring> const& list) {
+        Field(id, kBondList);
+        Byte(kBondWString);
+        Varint(list.size());
+        for (auto const& s : list) WString(s);
+    }
+};
+
+
+// TEST TILE GRID BUILDER
+// Builds a tile grid blob as the CloudStore holds one: groups Work in group
+// column 1 and Play in column 0, 8 cells across, with a Wide, a Medium, a
+// Small and a secondary tile.
+static std::string TestTileGrid() {
+    BondWriter w;
+    w.out = std::string("\x02\0\0\0", 4) + std::string(12, '\0') +
+            std::string("CB\x01\0", 4);
+    w.Field(0, kBondStruct);
+    w.Int32(20, 8);
+    w.Strings(141, {L"{G1}", L"{G2}"});
+    w.Byte(kBondStop);
+    // The tiles, by their keys.
+    w.Field(10, kBondMap);
+    w.Byte(kBondWString);
+    w.Byte(kBondStruct);
+    w.Varint(4);
+    w.WString(L"{T1}");
+    w.Field(0, kBondStruct);
+    w.Byte(kBondStop);
+    w.Field(10, kBondWString);
+    w.WString(L"P~App.Wide!App");
+    w.Pair(20, 0, 0);
+    w.Pair(30, 4, 2);
+    w.Field(50, kBondBool);
+    w.Byte(1);
+    w.Byte(kBondStop);
+    w.WString(L"{T2}");
+    w.Field(10, kBondWString);
+    w.WString(L"W~MSEdge");
+    w.Pair(20, 4, 0);
+    w.Pair(30, 2, 2);
+    w.Field(99, kBondUInt32);
+    w.Varint(7);
+    w.Byte(kBondStop);
+    w.WString(L"{T3}");
+    w.Field(10, kBondWString);
+    w.WString(L"S~Edge.Site");
+    w.Pair(30, 2, 2);
+    w.Byte(kBondStop);
+    w.WString(L"{T4}");
+    w.Field(10, kBondWString);
+    w.WString(L"P~App.Small!App");
+    w.Pair(20, 0, 2);
+    w.Pair(30, 1, 1);
+    w.Byte(kBondStop);
+    // The groups, by their keys.
+    w.Field(20, kBondMap);
+    w.Byte(kBondWString);
+    w.Byte(kBondStruct);
+    w.Varint(2);
+    w.WString(L"{G1}");
+    w.Field(10, kBondWString);
+    w.WString(L"Work");
+    w.Pair(30, 1, 0);
+    w.Strings(61, {L"{T1}", L"{T2}", L"{T3}"});
+    w.Field(80, kBondStruct);
+    w.Byte(kBondStop);
+    w.Byte(kBondStop);
+    w.WString(L"{G2}");
+    w.Field(10, kBondWString);
+    w.WString(L"Play");
+    w.Pair(30, 0, 0);
+    w.Strings(61, {L"{T4}"});
+    w.Byte(kBondStop);
+    w.Byte(kBondStop);
+    return w.out;
+}
+
+
+// TILE GRID PARSER TEST
+// Checks that ParseTileGrid reads groups in group column order with their
+// tiles' apps, sizes and cells, leaves out a tile that names no app, and
+// refuses a blob cut short or without its marker.
+TEST(ParseTileGrid_ReadsGroupsAndTiles) {
+    std::string blob = TestTileGrid();
+    std::wstring diag;
+    auto layout = ParseTileGrid(blob, diag);
+    CHECK(layout.has_value());
+    CHECK(diag.find(L"other tile fields: 99") != std::wstring::npos);
+    if (layout) {
+        CHECK_EQ(layout->cells, 8);
+        CHECK_EQ(layout->skipped.count(L"tile of kind S"), 1u);
+        CHECK_EQ(layout->groups.size(), 2u);
+    }
+    if (layout && layout->groups.size() == 2) {
+        auto const& play = layout->groups[0];
+        CHECK_EQ(play.name, L"Play");
+        CHECK_EQ(play.column, 0);
+        CHECK_EQ(play.tiles.size(), 1u);
+        if (play.tiles.size() == 1) {
+            CHECK_EQ(play.tiles[0].pin.id, L"App.Small!App");
+            CHECK_EQ(play.tiles[0].size, 0);
+            CHECK_EQ(play.tiles[0].row, 2);
+            CHECK_EQ(play.tiles[0].col, 0);
+        }
+        auto const& work = layout->groups[1];
+        CHECK_EQ(work.name, L"Work");
+        CHECK_EQ(work.column, 1);
+        CHECK_EQ(work.tiles.size(), 2u);
+        if (work.tiles.size() == 2) {
+            CHECK_EQ(work.tiles[0].pin.id, L"App.Wide!App");
+            CHECK_EQ(work.tiles[0].size, 2);
+            CHECK_EQ(work.tiles[1].pin.id, L"MSEdge");
+            CHECK_EQ(work.tiles[1].size, 1);
+            CHECK_EQ(work.tiles[1].col, 4);
+            CHECK_EQ(work.tiles[1].row, 0);
+        }
+    }
+    for (size_t cut : {blob.size() - 1, blob.size() / 2, (size_t)24}) {
+        CHECK(!ParseTileGrid(std::string_view(blob).substr(0, cut), diag)
+                   .has_value());
+    }
+    std::string unmarked = blob;
+    unmarked[16] = 'X';
+    CHECK(!ParseTileGrid(unmarked, diag).has_value());
+    // A count far past the blob's end is refused, not looped over.
+    std::string huge = blob.substr(0, 20) + std::string("\xCD\x0A\x12\x0A\xFF\xFF\xFF\x0F", 8);
+    CHECK(!ParseTileGrid(huge, diag).has_value());
+}
+
+
+// WINDOWS 10 GROUP BUILDER TEST
+// Checks that BuildWin10Groups gives each tile its matched app, size and
+// cell, leaves out unmatched tiles, keeps a group's own column and spreads
+// groups without one across the columns.
+TEST(BuildWin10Groups_MatchesAndSpreads) {
+    auto xml = ParseStartLayoutXml(kStartXml);
+    CHECK(xml.has_value());
+    if (!xml) return;
+    auto pins = Win10Pins(*xml);
+    CHECK_EQ(pins.size(), 5u);
+    std::vector<std::wstring> ids{L"App.Wide!App", L"", L"App.Folded!App",
+                                  L"MSEdge", L"App.Odd!App"};
+    auto groups = BuildWin10Groups(*xml, ids, 2);
+    CHECK_EQ(groups.size(), 2u);
+    if (groups.size() == 2) {
+        CHECK_EQ(groups[0].column, 0);
+        CHECK_EQ(groups[1].column, 1);
+        CHECK(GroupIds(groups[0]) ==
+              (std::vector<std::wstring>{L"App.Wide!App", L"App.Folded!App"}));
+        CHECK(GroupIds(groups[1]) ==
+              (std::vector<std::wstring>{L"MSEdge", L"App.Odd!App"}));
+        CHECK_EQ(groups[0].tiles.empty() ? -9 : groups[0].tiles[0].size, 2);
+        CHECK_EQ(groups[1].tiles.empty() ? -9 : groups[1].tiles[0].size, 0);
+    }
+    // One column holds every group.
+    for (auto const& g : BuildWin10Groups(*xml, ids, 1)) CHECK_EQ(g.column, 0);
+
+    std::wstring diag;
+    auto grid = ParseTileGrid(TestTileGrid(), diag);
+    CHECK(grid.has_value());
+    if (grid) {
+        auto placed = BuildWin10Groups(*grid, {L"App.Small!App", L"", L"MSEdge"}, 1);
+        CHECK_EQ(placed.size(), 2u);
+        if (placed.size() == 2) {
+            CHECK_EQ(placed[1].column, 1);
+            CHECK(GroupIds(placed[1]) == std::vector<std::wstring>{L"MSEdge"});
+        }
+    }
+}
+
+
+// WINDOWS 10 TILE SIZER TEST
+// Checks that Win10Size maps each Windows 10 size, and others to Medium.
+TEST(Win10Size_MapsEachSize) {
+    CHECK_EQ(Win10Size(1, 1), 0);
+    CHECK_EQ(Win10Size(2, 2), 1);
+    CHECK_EQ(Win10Size(4, 2), 2);
+    CHECK_EQ(Win10Size(4, 4), 3);
+    CHECK_EQ(Win10Size(2, 4), 1);
+    CHECK_EQ(Win10Size(0, 0), 1);
+}
+

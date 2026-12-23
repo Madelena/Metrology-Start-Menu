@@ -24,7 +24,9 @@ layout:
 - **A left rail** with Lock, Sign out, Documents, Pictures, Settings and Power.
 - **Light and dark themes** that follow Windows, using your accent colour.
 - **Layout files:** export your groups, tiles and appearance to a file, and
-  import one on this PC or another, from Customize Start.
+  import one on this PC or another, from Customize Start. Windows 11's
+  Pinned list and Windows 10's tile groups, from its Start on this PC
+  (ExplorerPatcher) or a `LayoutModification.xml`, import there too.
 - **Windows 10 motion:** tiles tilt when pressed and animate in when Start
   opens.
 

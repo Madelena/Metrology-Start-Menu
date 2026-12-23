@@ -164,6 +164,20 @@ update breaks something.
   no folders. `ImportWindowsPins` uses it, Export-StartLayout in PowerShell
   if the class fails in Start. Whether Start's own tree holds the folders is
   unknown; `SurveyStartItems` logs its item lists.
+- **Windows 10 tile grid:** Windows 10's Start, which ExplorerPatcher runs on
+  Windows 11, keeps its tiles in the `Data` value of
+  `HKCU\...\CloudStore\Store\Cache\DefaultAccount\$de${<GUID>}$start.tilegrid$windows.data.curatedtilecollection.tilecollection\Current`
+  (`ReadTileGridBlob` finds the GUID's folder by its suffix):
+  a 4-byte version, a FILETIME, 4 zero bytes, `43 42 01 00` ("CB" 1) and
+  Bond Compact Binary v1. Field 0 holds the cells across a group (20) and
+  the groups' keys (141); field 10 maps tile keys to tiles, whose id is 10 (`P~` and an
+  AUMID, or `W~` and a desktop AppsFolder id), cell 20 (`{0: column,
+  1: row}`) and size 30 (`{0: width, 1: height}` in cells); field 20 maps
+  group keys to groups, with name 10, place 30 (`{0: group column, 1: first
+  cell row}`) and tile keys 61. Bond leaves out fields that are 0. Decoded
+  from one machine's grid, which had no tile folder, so a folder's shape is
+  unknown: `ParseTileGrid` logs tile fields it does not know under
+  `[import]`.
 - **Settings links:** `ms-settings:appsfeatures-app?<family name>` opens
   Installed apps and ignores the app, even with Settings closed, and no
   other link reaches an app's Advanced options, so the menus have no App

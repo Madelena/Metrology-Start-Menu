@@ -776,7 +776,7 @@ enum PickKind {
     kPickNote,
     kPickNoteFolder,
     kPickPicture,
-    kPickLayout,      // a layout file to import
+    kPickLayout,      // a layout file to import, Metrology's or Windows 10's
     kPickLayoutSave   // where to export the layout, in a save picker
 };
 // A settings dialog's content (BuildSettingsCard), kept across its redraws;
@@ -18262,8 +18262,8 @@ PickSpec DescribePick(int kind) {
             return {true, {}, L"", L"Choose a notes folder",
                     L"Browse folder...", true};
         case kPickLayout:
-            return {false, {L".json"}, L"Metrology layout", L"Import a layout",
-                    L"Import...", true};
+            return {false, {L".json", L".xml"}, L"Layout files",
+                    L"Import a layout", L"Import...", true};
         case kPickLayoutSave:
             return {false, {L".json"}, L"Metrology layout", L"Export the layout",
                     L"Export...", true, true};
@@ -21602,6 +21602,10 @@ struct ImportOffer {
     std::wstring source;  // where it came from, as the dialog names it
     std::wstring note;    // what could not be read, "" for nothing
     bool whole = true;    // a layout file, whose Replace takes its appearance
+    // Group columns its groups ask for, taken unless adding; 0 for none.
+    int columns = 0;
+    // What it is, for the log, which never names a file.
+    std::wstring origin = L"a layout file";
 };
 
 // What the Layout file rows of Customize Start last did, shown under each
@@ -21609,6 +21613,7 @@ struct ImportOffer {
 std::wstring g_exportNote;
 std::wstring g_importNote;
 std::wstring g_windowsPinsNote;
+std::wstring g_windows10Note;
 
 
 // TILE INSTALL CHECKER
@@ -21620,8 +21625,9 @@ bool TileInstalled(std::wstring const& id) {
 
 
 // IMPORT APPLIER
-// Applies `offer` to g_layout as ImportLayout's `mode`, logging what it took
-// and left out, then shows and saves the result.
+// Applies `offer` to g_layout as ImportLayout's `mode`, with its group
+// columns unless adding, logging what it took and left out, then shows and
+// saves the result.
 void ApplyImport(ImportOffer offer, int mode) {
     auto result = ImportLayout(g_layout, std::move(offer.layout), offer.cells,
                                mode, TileInstalled);
@@ -21631,11 +21637,15 @@ void ApplyImport(ImportOffer offer, int mode) {
     }
     Log(L"[layout] imported %s by %s: %d groups, %d tiles, %d already pinned; "
         L"not installed: %s",
-        offer.whole ? L"a layout file" : L"Windows 11 Start",
-        mode == kImportAdd ? L"adding" : L"replacing", result.groups,
-        result.tiles, result.pinned, absent.empty() ? L"none" : absent.c_str());
+        offer.origin.c_str(), mode == kImportAdd ? L"adding" : L"replacing",
+        result.groups, result.tiles, result.pinned,
+        absent.empty() ? L"none" : absent.c_str());
     g_layoutLoaded = true;
-    if (mode == kImportReplace) {
+    bool widen = mode != kImportAdd && offer.columns > 0;
+    if (widen) {
+        g_layout.columns = std::clamp(offer.columns, 1, kMaxColumns);
+    }
+    if (mode == kImportReplace || widen) {
         // Chosen anew, so even the same picture loads afresh.
         g_pictureFailed.clear();
         g_backdropAsked = -1;
@@ -21873,25 +21883,26 @@ void SurveyStartItems() {
 }
 
 
-// WINDOWS PINS IMPORTER
-// Imports Windows 11's Pinned list on a thread of its own (ExportStartPins),
-// matching each pin to an app (MatchStartPin), then on Start's UI thread
-// offers its apps as one group of Medium tiles (OfferImport), or notes on
-// Customize Start's row why it could not.
-//
-// TODO: make each of Windows' Pinned folders a group (#65), once
-// SurveyStartItems' log shows where Start keeps them.
-void ImportWindowsPins(std::shared_ptr<DialogSpec> const& from) {
-    static constexpr wchar_t kReading[] = L"Reading Windows' Pinned list...";
+// What an import read on a thread of its own: the offer, or an error to show.
+struct ImportRead {
+    std::shared_ptr<ImportOffer> offer;
+    std::wstring error;
+};
+
+
+// IMPORT THREAD STARTER
+// Starts `read` on a thread of its own, COM initialized, with a copy of the
+// apps' names, and hands what it read to `done` on Start's UI thread;
+// returns false when it could not start.
+bool ReadImportAsync(
+    std::function<ImportRead(std::map<std::wstring, std::wstring> const&)> read,
+    std::function<void(ImportRead)> done) {
     auto dispatcher = g_dispatcher;
-    // A second click while the first still reads is ignored.
-    if (!dispatcher || g_unloading || g_windowsPinsNote == kReading) {
-        return;
+    if (!dispatcher || g_unloading) {
+        return false;
     }
-    SurveyStartItems();
-    g_windowsPinsNote = kReading;
-    RefreshSettingsPage();
-    std::thread([from, dispatcher, names = g_names]() mutable {
+    std::thread([read = std::move(read), done = std::move(done), dispatcher,
+                 names = g_names]() mutable {
         HRESULT init = CoInitializeEx(
             nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
         // Uninitializes last, after every COM release below.
@@ -21902,122 +21913,915 @@ void ImportWindowsPins(std::shared_ptr<DialogSpec> const& from) {
             }
         } com{SUCCEEDED(init)};
         auto disp = std::move(dispatcher);
+        ImportRead got;
         // An exception escaping a std::thread would end Start.
         try {
-            std::wstring error;
-            std::vector<std::wstring> ids, unmatched;
-            int skipped = 0;
-            {
-                wchar_t temp[MAX_PATH];
-                DWORD n = GetTempPathW(MAX_PATH, temp);
-                std::wstring path = std::wstring(temp, n && n < MAX_PATH ? n : 0) +
-                                    L"metrology-start-pins.json";
-                DeleteFileW(path.c_str());
-                std::string utf8;
-                std::optional<std::vector<StartPin>> pins;
-                if (ExportStartPins(path) &&
-                    ReadWholeFile(path, utf8) == FileRead::Read) {
-                    pins = ParseStartPins(utf8, skipped);
-                }
-                DeleteFileW(path.c_str());
-                if (!pins) {
-                    error = L"Windows' Pinned list could not be read.";
-                } else {
-                    // Desktop apps' shortcut targets, to match pins by.
-                    std::map<std::wstring, std::wstring> targets;
-                    for (auto const& [id, name] : names) {
-                        if (g_unloading) return;
-                        if (id.find(L'!') != std::wstring::npos) continue;
-                        std::wstring target =
-                            ItemString(ParseAppItem(id).get(), kPkeyLinkTarget);
-                        if (!target.empty()) targets.emplace(Lower(target), id);
-                    }
-                    for (auto const& pin : *pins) {
-                        std::wstring aumid, target;
-                        if (!pin.link.empty()) {
-                            wchar_t full[MAX_PATH];
-                            DWORD len = ExpandEnvironmentStringsW(
-                                pin.link.c_str(), full, MAX_PATH);
-                            winrt::com_ptr<IShellItem2> item;
-                            if (len && len <= MAX_PATH &&
-                                SUCCEEDED(SHCreateItemFromParsingName(
-                                    full, nullptr, IID_PPV_ARGS(item.put())))) {
-                                aumid = ItemString(item.get(), kPkeyAppUserModelId);
-                                target = ItemString(item.get(), kPkeyLinkTarget);
-                            }
-                        }
-                        std::wstring id =
-                            MatchStartPin(pin, aumid, target, names, targets);
-                        if (!id.empty()) {
-                            if (std::find(ids.begin(), ids.end(), id) == ids.end()) {
-                                ids.push_back(id);
-                            }
-                        } else {
-                            // A shortcut's file name alone, as its folder may
-                            // name the user.
-                            std::wstring const& what = pin.id.empty() ? pin.link : pin.id;
-                            unmatched.push_back(
-                                what.substr(what.find_last_of(L"\\/") + 1));
-                        }
-                    }
-                    std::wstring list;
-                    for (auto const& u : unmatched) {
-                        list += (list.empty() ? L"" : L", ") + u;
-                    }
-                    Log(L"[import] Windows 11 Pinned list: %zu pins, %zu matched, "
-                        L"%d not apps; not installed: %s",
-                        pins->size(), ids.size(), skipped,
-                        list.empty() ? L"none" : list.c_str());
-                    if (ids.empty()) {
-                        error = L"Windows' Pinned list holds no installed app.";
-                    }
-                }
-            }
-            if (g_unloading) {
-                return;
-            }
+            got = read(names);
+        } catch (...) {
+            got = {nullptr, L"It could not be read."};
+            if (!g_unloading) Log(L"[import] reading thread threw");
+        }
+        if (g_unloading) {
+            return;
+        }
+        try {
             disp.RunAsync(wui::Core::CoreDispatcherPriority::Normal,
-                          [from, error, ids, unmatched, skipped] {
-                if (g_unloading) return;
-                if (!error.empty()) {
-                    g_windowsPinsNote = error;
-                    RefreshSettingsPage();
-                    return;
-                }
-                g_windowsPinsNote.clear();
-                auto offer = std::make_shared<ImportOffer>();
-                offer->whole = false;
-                offer->source = L"Windows 11 Start";
-                Group g{L"Pinned", 0, {}};
-                for (auto const& id : ids) g.tiles.push_back(NewTile(id, 1));
-                offer->layout.groups.push_back(std::move(g));
-                offer->cells = g_grid.cells;
-                offer->note = L"Windows' Pinned folders are not read yet, so "
-                              L"every pin goes in one group.";
-                size_t left = unmatched.size() + skipped;
-                if (left) {
-                    offer->note += L" " + CountText(left, L"pin") +
-                                   L" that " + (left == 1 ? L"is" : L"are") +
-                                   L" not an installed app " +
-                                   (left == 1 ? L"is" : L"are") + L" left out.";
-                }
-                OfferImport(from, offer);
+                          [done = std::move(done), got = std::move(got)] {
+                if (!g_unloading) done(got);
             });
         } catch (...) {
-            if (g_unloading) return;
-            Log(L"[import] Windows pins thread threw");
-            // Otherwise the row would say it is reading, and refuse clicks,
-            // until Customize Start next opens.
-            try {
-                disp.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
-                    if (g_unloading || g_windowsPinsNote != kReading) return;
-                    g_windowsPinsNote = L"Windows' Pinned list could not be read.";
-                    RefreshSettingsPage();
-                });
-            } catch (...) {
-            }
         }
     }).detach();
+    return true;
+}
+
+
+// START PINS RESOLVER
+// Resolves each of `pins` to an installed app's id in `names`
+// (MatchStartPin), reading a shortcut pin's app id and target from the
+// shortcut; gives an id per pin, "" for none, and adds each unmatched pin's
+// id or shortcut file name to `unmatched`.
+std::vector<std::wstring> ResolveStartPins(
+    std::vector<StartPin> const& pins,
+    std::map<std::wstring, std::wstring> const& names,
+    std::vector<std::wstring>& unmatched) {
+    std::vector<std::wstring> ids(pins.size());
+    // Desktop apps' shortcut targets, read only when a pin is a shortcut.
+    std::map<std::wstring, std::wstring> targets;
+    if (std::any_of(pins.begin(), pins.end(),
+                    [](StartPin const& p) { return !p.link.empty(); })) {
+        for (auto const& [id, name] : names) {
+            if (g_unloading) return ids;
+            if (id.find(L'!') != std::wstring::npos) continue;
+            std::wstring target =
+                ItemString(ParseAppItem(id).get(), kPkeyLinkTarget);
+            if (!target.empty()) targets.emplace(Lower(target), id);
+        }
+    }
+    for (size_t i = 0; i < pins.size() && !g_unloading; i++) {
+        auto const& pin = pins[i];
+        std::wstring aumid, target;
+        if (!pin.link.empty()) {
+            wchar_t full[MAX_PATH];
+            DWORD len =
+                ExpandEnvironmentStringsW(pin.link.c_str(), full, MAX_PATH);
+            winrt::com_ptr<IShellItem2> item;
+            if (len && len <= MAX_PATH &&
+                SUCCEEDED(SHCreateItemFromParsingName(
+                    full, nullptr, IID_PPV_ARGS(item.put())))) {
+                aumid = ItemString(item.get(), kPkeyAppUserModelId);
+                target = ItemString(item.get(), kPkeyLinkTarget);
+            }
+        }
+        ids[i] = MatchStartPin(pin, aumid, target, names, targets);
+        if (ids[i].empty()) {
+            // A shortcut's file name alone, as its folder may name the user.
+            std::wstring const& what = pin.id.empty() ? pin.link : pin.id;
+            unmatched.push_back(what.substr(what.find_last_of(L"\\/") + 1));
+        }
+    }
+    return ids;
+}
+
+
+// UNMATCHED PIN LISTER
+// Lists unmatched pins for the log, "none" for no pins.
+std::wstring ListUnmatched(std::vector<std::wstring> const& unmatched) {
+    std::wstring list;
+    for (auto const& u : unmatched) {
+        list += (list.empty() ? L"" : L", ") + u;
+    }
+    return list.empty() ? L"none" : list;
+}
+
+
+// LEFT OUT NOTE WORDER
+// Words an import's note that `n` of its `what`s, not installed apps, are
+// left out; "" for none.
+std::wstring LeftOutNote(size_t n, std::wstring const& what) {
+    if (!n) return {};
+    wchar_t const* verb = n == 1 ? L"is" : L"are";
+    return CountText(n, what) + L" that " + verb + L" not an installed app " +
+           verb + L" left out.";
+}
+
+
+// WINDOWS PINS READER
+// Reads Windows 11's Pinned list (ExportStartPins) and matches each pin to an
+// app (ResolveStartPins), offering the apps as one Pinned group of Medium
+// tiles; for ReadImportAsync's thread.
+//
+// TODO: make each of Windows' Pinned folders a group (#65), once
+// SurveyStartItems' log shows where Start keeps them.
+ImportRead ReadWindowsPins(std::map<std::wstring, std::wstring> const& names) {
+    wchar_t temp[MAX_PATH];
+    DWORD n = GetTempPathW(MAX_PATH, temp);
+    std::wstring path = std::wstring(temp, n && n < MAX_PATH ? n : 0) +
+                        L"metrology-start-pins.json";
+    DeleteFileW(path.c_str());
+    std::string utf8;
+    std::optional<std::vector<StartPin>> pins;
+    int skipped = 0;
+    if (ExportStartPins(path) && ReadWholeFile(path, utf8) == FileRead::Read) {
+        pins = ParseStartPins(utf8, skipped);
+    }
+    DeleteFileW(path.c_str());
+    if (!pins) {
+        return {nullptr, L"Windows' Pinned list could not be read."};
+    }
+    std::vector<std::wstring> unmatched;
+    auto ids = ResolveStartPins(*pins, names, unmatched);
+    Group g{L"Pinned", 0, {}};
+    std::set<std::wstring> seen;
+    for (auto const& id : ids) {
+        if (!id.empty() && seen.insert(id).second) {
+            g.tiles.push_back(NewTile(id, 1));
+        }
+    }
+    Log(L"[import] Windows 11 Pinned list: %zu pins, %zu matched, %d not "
+        L"apps; not installed: %s",
+        pins->size(), g.tiles.size(), skipped, ListUnmatched(unmatched).c_str());
+    if (g.tiles.empty()) {
+        return {nullptr, L"Windows' Pinned list holds no installed app."};
+    }
+    auto offer = std::make_shared<ImportOffer>();
+    offer->layout.groups.push_back(std::move(g));
+    offer->whole = false;
+    offer->source = L"Windows 11 Start";
+    offer->origin = L"Windows 11 Start";
+    offer->note = L"Windows' Pinned folders are not read yet, so every pin "
+                  L"goes in one group.";
+    std::wstring left = LeftOutNote(unmatched.size() + skipped, L"pin");
+    if (!left.empty()) offer->note += L" " + left;
+    return {offer, {}};
+}
+
+
+// WINDOWS PINS IMPORTER
+// Imports Windows 11's Pinned list for Customize Start's row
+// (ReadWindowsPins), offering its apps (OfferImport) or noting on the row
+// why it could not; a click while it still reads is ignored.
+void ImportWindowsPins(std::shared_ptr<DialogSpec> const& from) {
+    static constexpr wchar_t kReading[] = L"Reading Windows' Pinned list...";
+    if (g_windowsPinsNote == kReading) {
+        return;
+    }
+    SurveyStartItems();
+    bool started = ReadImportAsync(ReadWindowsPins, [from](ImportRead got) {
+        if (!got.offer) {
+            g_windowsPinsNote = got.error;
+            RefreshSettingsPage();
+            return;
+        }
+        g_windowsPinsNote.clear();
+        // The pins have no cells yet, so any width holds them.
+        got.offer->cells = g_grid.cells;
+        OfferImport(from, got.offer);
+    });
+    if (started) {
+        g_windowsPinsNote = kReading;
+        RefreshSettingsPage();
+    }
+}
+
+
+// One tile of a Windows 10 Start layout, its app not matched yet.
+struct Win10Tile {
+    StartPin pin;
+    int size = 1;  // a kSizeNames index
+    int row = -1;  // its cell in its group, -1 for none, as in a tile folder
+    int col = -1;
+};
+
+// One tile group of a Windows 10 Start layout.
+struct Win10Group {
+    std::wstring name;
+    int column = -1;  // its group column, -1 where the source keeps none
+    int top = 0;      // its first cell row in that column
+    std::vector<Win10Tile> tiles;
+};
+
+// A Windows 10 Start layout, from LayoutModification.xml or the tile grid.
+struct Win10Layout {
+    int cells = 6;  // cells across a group
+    std::vector<Win10Group> groups;
+    // Kinds of tile left out, such as SecondaryTile, and how many of each.
+    std::map<std::wstring, int> skipped;
+};
+
+
+// WINDOWS 10 TILE SIZER
+// Sizes a Windows 10 tile `w` cells wide and `h` tall as a kSizeNames index,
+// Medium for a size Start has none of, such as the schema's 2x4.
+int Win10Size(int w, int h) {
+    if (w == 1 && h == 1) return 0;
+    if (w == 4 && h == 2) return 2;
+    if (w == 4 && h == 4) return 3;
+    return 1;
+}
+
+
+// START LAYOUT XML PARSER
+// Parses a Windows 10 LayoutModification.xml, as Export-StartLayout or an
+// organization writes it, in UTF-8 or UTF-16: each start:Group with its
+// apps' tiles, a tile folder's tiles flattened into its group, other tiles
+// counted in `skipped`; nullopt when it is not XML or has no group.
+std::optional<Win10Layout> ParseStartLayoutXml(std::string const& bytes) {
+    std::string utf8 = bytes;
+    if (bytes.size() >= 2 && (uint8_t)bytes[0] == 0xFF &&
+        (uint8_t)bytes[1] == 0xFE) {
+        std::wstring wide((bytes.size() - 2) / 2, L'\0');
+        memcpy(wide.data(), bytes.data() + 2, wide.size() * 2);
+        utf8 = winrt::to_string(wide);
+    }
+    utf8 = StripDoctype(utf8);
+    if (utf8.starts_with("\xEF\xBB\xBF")) {
+        utf8.erase(0, 3);
+    }
+    // Its encoding names the file's bytes, which a string no longer has.
+    if (utf8.starts_with("<?xml")) {
+        size_t end = utf8.find("?>");
+        utf8.erase(0, end == std::string::npos ? utf8.size() : end + 2);
+    }
+    wx::XmlDocument doc;
+    try {
+        wx::XmlLoadSettings settings;
+        settings.ResolveExternals(false);
+        doc.LoadXml(winrt::to_hstring(utf8), settings);
+    } catch (winrt::hresult_error const&) {
+        return std::nullopt;
+    }
+    // An element's name without its namespace prefix.
+    auto local = [](wx::IXmlNode const& node) {
+        std::wstring name(node.NodeName());
+        return name.substr(name.find(L':') + 1);
+    };
+    Win10Layout layout;
+    bool any = false;
+    // Adds tile `el` to `group`, or a folder's tiles, those without cells.
+    std::function<void(wx::IXmlNode const&, Win10Group&, bool)> addTile =
+        [&](wx::IXmlNode const& el, Win10Group& group, bool inFolder) {
+            std::wstring kind = local(el);
+            if (kind == L"Folder") {
+                for (auto const& c : el.ChildNodes()) {
+                    if (c.NodeType() == wx::NodeType::ElementNode) {
+                        addTile(c, group, true);
+                    }
+                }
+                return;
+            }
+            Win10Tile tile;
+            if (kind == L"Tile") {
+                tile.pin.id = Trim(Attr(el, L"AppUserModelID"));
+            } else if (kind == L"DesktopApplicationTile") {
+                tile.pin.id = Trim(Attr(el, L"DesktopApplicationID"));
+                tile.pin.link = Trim(Attr(el, L"DesktopApplicationLinkPath"));
+            }
+            if (tile.pin.id.empty() && tile.pin.link.empty()) {
+                layout.skipped[kind]++;
+                return;
+            }
+            std::wstring size = Attr(el, L"Size");
+            size_t x = size.find(L'x');
+            if (x != std::wstring::npos) {
+                tile.size = Win10Size(_wtoi(size.c_str()),
+                                      _wtoi(size.c_str() + x + 1));
+            }
+            if (!inFolder) {
+                std::wstring row = Attr(el, L"Row"), col = Attr(el, L"Column");
+                tile.row = row.empty() ? -1 : std::max(0, _wtoi(row.c_str()));
+                tile.col = col.empty() ? -1 : std::max(0, _wtoi(col.c_str()));
+            }
+            group.tiles.push_back(std::move(tile));
+        };
+    // Walks every element in document order, so groups keep theirs.
+    std::function<void(wx::IXmlNode const&)> walk =
+        [&](wx::IXmlNode const& node) {
+            for (auto const& c : node.ChildNodes()) {
+                if (c.NodeType() != wx::NodeType::ElementNode) continue;
+                std::wstring name = local(c);
+                if (name == L"LayoutOptions" || name == L"StartLayout") {
+                    std::wstring width =
+                        Attr(c, name == L"LayoutOptions"
+                                    ? L"StartTileGroupCellWidth"
+                                    : L"GroupCellWidth");
+                    if (!width.empty()) {
+                        layout.cells = _wtoi(width.c_str()) == 8 ? 8 : 6;
+                    }
+                }
+                if (name != L"Group") {
+                    walk(c);
+                    continue;
+                }
+                any = true;
+                Win10Group group;
+                group.name = Attr(c, L"Name");
+                for (auto const& t : c.ChildNodes()) {
+                    if (t.NodeType() == wx::NodeType::ElementNode) {
+                        addTile(t, group, false);
+                    }
+                }
+                layout.groups.push_back(std::move(group));
+            }
+        };
+    walk(doc);
+    if (!any) {
+        return std::nullopt;
+    }
+    return layout;
+}
+
+
+// Bond's Compact Binary type ids, the low 5 bits of each field's header.
+enum BondType {
+    kBondStop = 0,
+    kBondStopBase = 1,
+    kBondBool = 2,
+    kBondUInt8 = 3,
+    kBondUInt16 = 4,
+    kBondUInt32 = 5,
+    kBondUInt64 = 6,
+    kBondFloat = 7,
+    kBondDouble = 8,
+    kBondString = 9,
+    kBondStruct = 10,
+    kBondList = 11,
+    kBondSet = 12,
+    kBondMap = 13,
+    kBondInt8 = 14,
+    kBondInt16 = 15,
+    kBondInt32 = 16,
+    kBondInt64 = 17,
+    kBondWString = 18,
+};
+
+// A reader of Bond's Compact Binary v1, the encoding of the CloudStore's
+// Data values; a read past the end, or of a malformed value, sets `bad` and
+// reads zeros from then on.
+struct BondReader {
+    std::string_view data;
+    size_t pos = 0;
+    bool bad = false;
+
+    // BYTE READER
+    // Reads one byte.
+    uint8_t Byte() {
+        if (bad || pos >= data.size()) {
+            bad = true;
+            return 0;
+        }
+        return (uint8_t)data[pos++];
+    }
+
+    // BYTES LEFT COUNTER
+    // Counts the bytes left to read.
+    size_t Left() const {
+        return pos < data.size() ? data.size() - pos : 0;
+    }
+
+    // VARINT READER
+    // Reads an unsigned LEB128 varint.
+    uint64_t Varint() {
+        uint64_t v = 0;
+        for (int shift = 0; shift < 64 && !bad; shift += 7) {
+            uint8_t b = Byte();
+            v |= uint64_t(b & 0x7F) << shift;
+            if (!(b & 0x80)) return v;
+        }
+        bad = true;
+        return 0;
+    }
+
+    // BYTE SKIPPER
+    // Skips `n` bytes.
+    void Advance(uint64_t n) {
+        if (bad || n > Left()) {
+            bad = true;
+            return;
+        }
+        pos += (size_t)n;
+    }
+
+    // FIELD HEADER READER
+    // Reads the next field's header into `id` and `type`, passing a base
+    // struct's end; false at the struct's end or once bad.
+    bool Field(int& id, int& type) {
+        while (!bad) {
+            uint8_t h = Byte();
+            type = h & 0x1F;
+            id = h >> 5;
+            if (id == 6) {
+                id = Byte();
+            } else if (id == 7) {
+                id = Byte();
+                id |= Byte() << 8;
+            }
+            if (type != kBondStopBase) {
+                return type != kBondStop && !bad;
+            }
+        }
+        return false;
+    }
+
+    // CONTAINER HEADER READER
+    // Reads a list's or set's element type into `type` and gives its count,
+    // v2's packed count too; marks bad a count the bytes left cannot hold.
+    uint64_t Elements(int& type) {
+        uint8_t h = Byte();
+        type = h & 0x1F;
+        uint64_t n = (h >> 5) ? (h >> 5) - 1 : Varint();
+        if (n > Left()) bad = true;
+        return bad ? 0 : n;
+    }
+
+    // INTEGER READER
+    // Reads a value of any integer type as an integer, skipping one of any
+    // other type and giving 0.
+    int64_t Int(int type) {
+        switch (type) {
+            case kBondBool:
+            case kBondUInt8:
+                return Byte();
+            case kBondInt8:
+                return (int8_t)Byte();
+            case kBondUInt16:
+            case kBondUInt32:
+            case kBondUInt64:
+                return (int64_t)Varint();
+            case kBondInt16:
+            case kBondInt32:
+            case kBondInt64: {
+                uint64_t v = Varint();
+                return (int64_t)(v >> 1) ^ -(int64_t)(v & 1);
+            }
+            default:
+                Skip(type);
+                return 0;
+        }
+    }
+
+    // WIDE STRING READER
+    // Reads a UTF-16 string, skipping a value of any other type and giving "".
+    std::wstring WString(int type) {
+        if (type != kBondWString) {
+            Skip(type);
+            return {};
+        }
+        uint64_t n = Varint();
+        if (bad || n > Left() / 2) {
+            bad = true;
+            return {};
+        }
+        std::wstring s((size_t)n, L'\0');
+        for (size_t i = 0; i < n; i++) {
+            s[i] = (wchar_t)((uint8_t)data[pos] | (uint8_t)data[pos + 1] << 8);
+            pos += 2;
+        }
+        return s;
+    }
+
+    // VALUE SKIPPER
+    // Skips a value of `type`, nested no deeper than 32 structs and
+    // containers.
+    void Skip(int type, int depth = 0) {
+        if (bad || depth > 32) {
+            bad = true;
+            return;
+        }
+        int id = 0, t = 0;
+        switch (type) {
+            case kBondBool:
+            case kBondUInt8:
+            case kBondInt8:
+                Byte();
+                break;
+            case kBondUInt16:
+            case kBondUInt32:
+            case kBondUInt64:
+            case kBondInt16:
+            case kBondInt32:
+            case kBondInt64:
+                Varint();
+                break;
+            case kBondFloat:
+                Advance(4);
+                break;
+            case kBondDouble:
+                Advance(8);
+                break;
+            case kBondString:
+                Advance(Varint());
+                break;
+            case kBondWString: {
+                uint64_t n = Varint();
+                Advance(n > Left() ? Left() + 1 : n * 2);
+                break;
+            }
+            case kBondStruct:
+                while (Field(id, t)) Skip(t, depth + 1);
+                break;
+            case kBondList:
+            case kBondSet:
+                for (uint64_t n = Elements(t); n > 0 && !bad; n--) {
+                    Skip(t, depth + 1);
+                }
+                break;
+            case kBondMap: {
+                int k = Byte() & 0x1F, v = Byte() & 0x1F;
+                uint64_t n = Varint();
+                if (n > Left()) bad = true;
+                for (; n > 0 && !bad; n--) {
+                    Skip(k, depth + 1);
+                    Skip(v, depth + 1);
+                }
+                break;
+            }
+            default:
+                bad = true;
+        }
+    }
+};
+
+
+// TILE GRID PARSER
+// Parses the Data value of Windows 10 Start's tile grid (see CLAUDE.md,
+// "Windows 10 tile grid") into its groups in group column order, each tile
+// with its app, size and cell, counting in `skipped` tiles whose id names no
+// app; adds a summary with no names to `diag`; nullopt when it is not one.
+std::optional<Win10Layout> ParseTileGrid(std::string_view blob,
+                                         std::wstring& diag) {
+    // Bond's Compact Binary v1 marker, after a version, a FILETIME and 4 bytes.
+    size_t start = blob.substr(0, 64).find(std::string_view("CB\x01\x00", 4));
+    if (start == std::string_view::npos) {
+        diag = L"no Compact Binary marker";
+        return std::nullopt;
+    }
+    BondReader r{blob, start + 4};
+    Win10Layout layout;
+    struct GroupRead {
+        Win10Group group;
+        std::vector<std::wstring> keys;  // its tiles' keys in the tile map
+    };
+    std::map<std::wstring, Win10Tile> tiles;
+    std::map<std::wstring, GroupRead> groups;
+    std::vector<std::wstring> order;  // the groups' keys, in the grid's order
+    std::set<int> unknown;            // tile field ids not read, for the log
+    std::map<std::wstring, int> kinds;
+    // Reads a struct of two ints, such as a cell or a size, absent ones 0.
+    auto pair = [&](int type, int& a, int& b) {
+        a = b = 0;
+        if (type != kBondStruct) {
+            r.Skip(type);
+            return;
+        }
+        int id, t;
+        while (r.Field(id, t)) {
+            if (id == 0) {
+                a = (int)r.Int(t);
+            } else if (id == 1) {
+                b = (int)r.Int(t);
+            } else {
+                r.Skip(t);
+            }
+        }
+    };
+    // Reads a list of wide strings onto `out`.
+    auto strings = [&](int type, std::vector<std::wstring>& out) {
+        if (type != kBondList && type != kBondSet) {
+            r.Skip(type);
+            return;
+        }
+        int et;
+        for (uint64_t n = r.Elements(et); n > 0 && !r.bad; n--) {
+            out.push_back(r.WString(et));
+        }
+    };
+    // Reads a map of wide string keys to structs, each struct by `value`.
+    auto map = [&](int type, std::function<void(std::wstring const&)> value) {
+        if (type != kBondMap) {
+            r.Skip(type);
+            return;
+        }
+        int k = r.Byte() & 0x1F, v = r.Byte() & 0x1F;
+        uint64_t n = r.Varint();
+        if (n > r.Left()) r.bad = true;
+        for (; n > 0 && !r.bad; n--) {
+            if (k == kBondWString && v == kBondStruct) {
+                value(r.WString(k));
+            } else {
+                r.Skip(k);
+                r.Skip(v);
+            }
+        }
+    };
+    int id, type;
+    while (r.Field(id, type)) {
+        if (id == 0 && type == kBondStruct) {
+            int f, t;
+            while (r.Field(f, t)) {
+                if (f == 20) {
+                    layout.cells = r.Int(t) == 8 ? 8 : 6;
+                } else if (f == 141) {
+                    strings(t, order);
+                } else {
+                    r.Skip(t);
+                }
+            }
+        } else if (id == 10) {
+            map(type, [&](std::wstring const& key) {
+                Win10Tile tile;
+                std::wstring tileId;
+                int w = 2, h = 2;
+                int f, t;
+                while (r.Field(f, t)) {
+                    if (f == 10) {
+                        tileId = r.WString(t);
+                    } else if (f == 20) {
+                        pair(t, tile.col, tile.row);
+                    } else if (f == 30) {
+                        pair(t, w, h);
+                    } else {
+                        // Field 0 is the tile's GUID; 50 and 200 are flags.
+                        if (f != 0 && f != 50 && f != 200) unknown.insert(f);
+                        r.Skip(t);
+                    }
+                }
+                tile.size = Win10Size(w, h);
+                // "P~" names a packaged app, "W~" a desktop one.
+                size_t tilde = tileId.find(L'~');
+                std::wstring kind = tilde == std::wstring::npos
+                                        ? L"none"
+                                        : tileId.substr(0, tilde);
+                kinds[kind]++;
+                if (kind == L"P" || kind == L"W") {
+                    tile.pin.id = tileId.substr(tilde + 1);
+                    tiles[key] = std::move(tile);
+                } else {
+                    layout.skipped[L"tile of kind " + kind]++;
+                }
+            });
+        } else if (id == 20) {
+            map(type, [&](std::wstring const& key) {
+                GroupRead g;
+                int f, t;
+                while (r.Field(f, t)) {
+                    if (f == 10) {
+                        g.group.name = r.WString(t);
+                    } else if (f == 30) {
+                        pair(t, g.group.column, g.group.top);
+                    } else if (f == 61) {
+                        strings(t, g.keys);
+                    } else {
+                        r.Skip(t);
+                    }
+                }
+                g.group.column = std::max(0, g.group.column);
+                groups[key] = std::move(g);
+            });
+        } else {
+            r.Skip(type);
+        }
+    }
+    if (r.bad) {
+        diag = L"malformed at byte " + std::to_wstring(r.pos);
+        return std::nullopt;
+    }
+    // A group's place in the grid's own order breaks a tie of column and row.
+    auto rank = [&](std::wstring const& key) {
+        return std::find(order.begin(), order.end(), key) - order.begin();
+    };
+    std::vector<std::pair<std::wstring, GroupRead*>> sorted;
+    for (auto& [key, g] : groups) sorted.emplace_back(key, &g);
+    std::stable_sort(sorted.begin(), sorted.end(),
+                     [&](auto const& a, auto const& b) {
+        return std::make_tuple(a.second->group.column, a.second->group.top,
+                               rank(a.first)) <
+               std::make_tuple(b.second->group.column, b.second->group.top,
+                               rank(b.first));
+    });
+    size_t placed = 0;
+    for (auto& [key, g] : sorted) {
+        for (auto const& k : g->keys) {
+            auto it = tiles.find(k);
+            if (it == tiles.end()) continue;
+            g->group.tiles.push_back(it->second);
+            placed++;
+        }
+        layout.groups.push_back(std::move(g->group));
+    }
+    diag = std::to_wstring(tiles.size()) + L" app tiles in " +
+           std::to_wstring(groups.size()) + L" groups, " +
+           std::to_wstring(tiles.size() - std::min(tiles.size(), placed)) +
+           L" in none; " + std::to_wstring(layout.cells) + L" cells; kinds:";
+    for (auto const& [kind, n] : kinds) {
+        diag += L" " + kind + L" " + std::to_wstring(n);
+    }
+    diag += L"; other tile fields:";
+    for (int f : unknown) diag += L" " + std::to_wstring(f);
+    if (unknown.empty()) diag += L" none";
+    return layout;
+}
+
+
+// WINDOWS 10 PIN LISTER
+// Lists the pins of `layout`'s tiles in reading order, group by group.
+std::vector<StartPin> Win10Pins(Win10Layout const& layout) {
+    std::vector<StartPin> pins;
+    for (auto const& g : layout.groups) {
+        for (auto const& t : g.tiles) pins.push_back(t.pin);
+    }
+    return pins;
+}
+
+
+// WINDOWS 10 GROUP BUILDER
+// Builds tile groups from `layout`, the app of its n-th tile in reading order
+// being `ids[n]`, "" leaving the tile out, and each group with no column of
+// its own going to the next of `columns` in turn, as Windows 10 put its two
+// groups side by side.
+std::vector<Group> BuildWin10Groups(Win10Layout const& layout,
+                                    std::vector<std::wstring> const& ids,
+                                    int columns) {
+    std::vector<Group> groups;
+    size_t n = 0, spread = 0;
+    for (auto const& w : layout.groups) {
+        int column = w.column >= 0
+                         ? w.column
+                         : (int)(spread++ % (size_t)std::max(1, columns));
+        Group g{w.name, column, {}};
+        for (auto const& t : w.tiles) {
+            std::wstring id = n < ids.size() ? ids[n] : std::wstring();
+            n++;
+            if (id.empty()) continue;
+            Tile tile = NewTile(id, t.size);
+            tile.row = t.row;
+            tile.col = t.col;
+            g.tiles.push_back(std::move(tile));
+        }
+        groups.push_back(std::move(g));
+    }
+    return groups;
+}
+
+
+// TILE GRID READER
+// Reads the Data value of Windows 10 Start's tile grid from the CloudStore,
+// whichever account folder holds it, into `blob`; false when this PC has
+// none.
+bool ReadTileGridBlob(std::string& blob) {
+    static constexpr wchar_t kStore[] =
+        L"Software\\Microsoft\\Windows\\CurrentVersion\\CloudStore\\Store\\"
+        L"Cache\\DefaultAccount";
+    static constexpr std::wstring_view kSuffix =
+        L"$start.tilegrid$windows.data.curatedtilecollection.tilecollection";
+    HKEY store;
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, kStore, 0, KEY_READ, &store) !=
+        ERROR_SUCCESS) {
+        return false;
+    }
+    bool found = false;
+    wchar_t name[512];
+    for (DWORD i = 0; !found; i++) {
+        DWORD length = (DWORD)std::size(name);
+        if (RegEnumKeyExW(store, i, name, &length, nullptr, nullptr, nullptr,
+                          nullptr) != ERROR_SUCCESS) {
+            break;
+        }
+        if (!std::wstring_view(name, length).ends_with(kSuffix)) continue;
+        std::wstring sub = std::wstring(name, length) + L"\\Current";
+        DWORD size = 0;
+        if (RegGetValueW(store, sub.c_str(), L"Data", RRF_RT_REG_BINARY,
+                         nullptr, nullptr, &size) != ERROR_SUCCESS ||
+            !size) {
+            continue;
+        }
+        blob.resize(size);
+        found = RegGetValueW(store, sub.c_str(), L"Data", RRF_RT_REG_BINARY,
+                             nullptr, blob.data(), &size) == ERROR_SUCCESS;
+        blob.resize(found ? size : 0);
+    }
+    RegCloseKey(store);
+    return found;
+}
+
+
+// TILE GRID TILE COUNTER
+// Counts the app tiles in Windows 10 Start's tile grid (ParseTileGrid), 0
+// when this PC has none or it does not parse.
+size_t CountTileGridTiles() {
+    std::string blob;
+    std::wstring diag;
+    if (!ReadTileGridBlob(blob)) return 0;
+    auto layout = ParseTileGrid(blob, diag);
+    size_t n = 0;
+    if (layout) {
+        for (auto const& g : layout->groups) n += g.tiles.size();
+    }
+    return n;
+}
+
+
+// WINDOWS 10 START READER
+// Reads a Windows 10 Start layout, Start's own tile grid when `path` is ""
+// (ParseTileGrid), else LayoutModification.xml at `path`
+// (ParseStartLayoutXml), and matches each tile to an app (ResolveStartPins),
+// offering its groups with their sizes and cells, spread across `columns`
+// when it gives no group columns; for ReadImportAsync's thread.
+ImportRead ReadWindows10Start(std::wstring const& path, int columns,
+                              std::map<std::wstring, std::wstring> const& names) {
+    std::optional<Win10Layout> layout;
+    if (path.empty()) {
+        std::string blob;
+        if (!ReadTileGridBlob(blob)) {
+            return {nullptr, L"This PC has no Windows 10 tile grid."};
+        }
+        std::wstring diag;
+        layout = ParseTileGrid(blob, diag);
+        Log(L"[import] Windows 10 tile grid, %zu bytes: %s", blob.size(),
+            diag.c_str());
+        if (!layout) {
+            return {nullptr, L"Windows 10's tile grid could not be read."};
+        }
+    } else {
+        std::string bytes;
+        if (ReadWholeFile(path, bytes) != FileRead::Read) {
+            Log(L"[import] Windows 10 layout file unreadable, error %u",
+                GetLastError());
+            return {nullptr, L"The file could not be read."};
+        }
+        layout = ParseStartLayoutXml(bytes);
+        if (!layout) {
+            Log(L"[import] not a Windows 10 layout file, %zu bytes",
+                bytes.size());
+            return {nullptr, L"That is not a Windows 10 Start layout file."};
+        }
+    }
+    std::vector<std::wstring> unmatched;
+    auto ids = ResolveStartPins(Win10Pins(*layout), names, unmatched);
+    auto offer = std::make_shared<ImportOffer>();
+    offer->layout.groups = BuildWin10Groups(*layout, ids, columns);
+    size_t tiles = 0;
+    int widest = 0;
+    for (auto const& g : offer->layout.groups) {
+        tiles += g.tiles.size();
+        if (!g.tiles.empty()) widest = std::max(widest, g.column + 1);
+    }
+    std::wstring skipped;
+    size_t left = unmatched.size();
+    for (auto const& [kind, n] : layout->skipped) {
+        skipped += (skipped.empty() ? L"" : L", ") + kind + L" " +
+                   std::to_wstring(n);
+        left += n;
+    }
+    Log(L"[import] Windows 10 Start: %zu groups, %zu tiles matched; left "
+        L"out: %s; not installed: %s",
+        layout->groups.size(), tiles, skipped.empty() ? L"none" : skipped.c_str(),
+        ListUnmatched(unmatched).c_str());
+    if (!tiles) {
+        return {nullptr, L"It holds no app installed on this PC."};
+    }
+    offer->cells = layout->cells;
+    offer->whole = false;
+    offer->columns = path.empty() ? widest : 0;
+    offer->source = path.empty() ? L"Windows 10 Start"
+                                 : path.substr(path.find_last_of(L"\\/") + 1);
+    offer->origin = path.empty() ? L"Windows 10 Start's tile grid"
+                                 : L"a Windows 10 Start layout file";
+    offer->note = LeftOutNote(left, L"tile");
+    return {offer, {}};
+}
+
+
+// WINDOWS 10 START IMPORTER
+// Imports a Windows 10 Start layout for a Customize Start row
+// (ReadWindows10Start), the tile grid when `path` is "", else a
+// LayoutModification.xml, offering it (OfferImport) or noting on the row why
+// it could not; a click while it still reads is ignored.
+void ImportWindows10Start(std::shared_ptr<DialogSpec> const& from,
+                          std::wstring const& path) {
+    static constexpr wchar_t kReading[] = L"Reading...";
+    std::wstring* note = path.empty() ? &g_windows10Note : &g_importNote;
+    if (*note == kReading) {
+        return;
+    }
+    int columns = g_layout.columns;
+    bool started = ReadImportAsync(
+        [path, columns](auto const& names) {
+            return ReadWindows10Start(path, columns, names);
+        },
+        [from, note](ImportRead got) {
+            if (!got.offer) {
+                *note = got.error;
+                RefreshSettingsPage();
+                return;
+            }
+            note->clear();
+            OfferImport(from, got.offer);
+        });
+    if (started) {
+        *note = kReading;
+        RefreshSettingsPage();
+    }
 }
 
 
@@ -22048,7 +22852,8 @@ void ShowStartOver() {
 // LAYOUT FILE ROW FILLER
 // Fills Customize Start's Layout file section into `rows`: Export and
 // Import, which work through file pickers (BrowseForPath), Import Windows 11
-// Start (ImportWindowsPins) and Start over.
+// Start (ImportWindowsPins), Import Windows 10 Start (ImportWindows10Start)
+// and Start over.
 void FillLayoutFileRows(xc::StackPanel const& rows) {
     rows.Children().Append(SettingsHeading(L"Layout file"));
     // Opens a picker of `kind` for the dialog, handing its path to `picked`.
@@ -22083,6 +22888,11 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
             // Weak, as the spec holds this pick handler.
             std::weak_ptr<DialogSpec> weak = g_dialogSpec;
             browse(kPickLayout, [weak](std::wstring const& path) {
+                if (path.size() > 4 &&
+                    _wcsicmp(path.c_str() + path.size() - 4, L".xml") == 0) {
+                    ImportWindows10Start(weak.lock(), path);
+                    return;
+                }
                 auto offer = std::make_shared<ImportOffer>();
                 std::wstring error =
                     ReadLayoutFile(path, offer->layout, offer->cells);
@@ -22098,7 +22908,8 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
         }),
         0,
         noted(L"Adds the groups of a layout file exported from Metrology, or "
-              L"replaces your layout with it.",
+              L"of a Windows 10 LayoutModification.xml, or replaces your "
+              L"layout with it.",
               &g_importNote)));
     rows.Children().Append(RowCard(
         L"Import Windows 11 Start", L"",
@@ -22109,6 +22920,19 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
         noted(L"Adds the apps pinned in Windows' own Start as a tile group, "
               L"or replaces your groups with them.",
               &g_windowsPinsNote)));
+    bool grid = CountTileGridTiles() > 0;
+    auto windows10 = DialogButton(L"Import...", false, [] {
+        ImportWindows10Start(g_dialogSpec, L"");
+    });
+    windows10.IsEnabled(grid);
+    rows.Children().Append(RowCard(
+        L"Import Windows 10 Start", L"", windows10, 0,
+        noted(grid ? L"Adds the tile groups of Windows 10's Start on this PC, "
+                     L"as ExplorerPatcher shows it, or replaces your groups "
+                     L"with them."
+                   : L"This PC has no Windows 10 tile grid. Import a "
+                     L"LayoutModification.xml with Import layout instead.",
+              &g_windows10Note)));
     rows.Children().Append(RowCard(
         L"Start over",
         L"Replaces every group with a few starting tiles.",
@@ -22327,6 +23151,7 @@ void ShowCustomizeStart() {
     g_exportNote.clear();
     g_importNote.clear();
     g_windowsPinsNote.clear();
+    g_windows10Note.clear();
     ShowSettings(L"Customize Start", page);
 }
 
