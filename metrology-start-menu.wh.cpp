@@ -21878,28 +21878,32 @@ void SurveyStartItems() {
 // matching each pin to an app (MatchStartPin), then on Start's UI thread
 // offers its apps as one group of Medium tiles (OfferImport), or notes on
 // Customize Start's row why it could not.
-// Windows' Pinned folders are not read yet, so every pin goes in one group.
+//
+// TODO: make each of Windows' Pinned folders a group (#65), once
+// SurveyStartItems' log shows where Start keeps them.
 void ImportWindowsPins(std::shared_ptr<DialogSpec> const& from) {
+    static constexpr wchar_t kReading[] = L"Reading Windows' Pinned list...";
     auto dispatcher = g_dispatcher;
-    if (!dispatcher || g_unloading) {
+    // A second click while the first still reads is ignored.
+    if (!dispatcher || g_unloading || g_windowsPinsNote == kReading) {
         return;
     }
     SurveyStartItems();
-    g_windowsPinsNote = L"Reading Windows' Pinned list...";
+    g_windowsPinsNote = kReading;
     RefreshSettingsPage();
     std::thread([from, dispatcher, names = g_names]() mutable {
+        HRESULT init = CoInitializeEx(
+            nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        // Uninitializes last, after every COM release below.
+        struct ComScope {
+            bool on;
+            ~ComScope() {
+                if (on) CoUninitialize();
+            }
+        } com{SUCCEEDED(init)};
+        auto disp = std::move(dispatcher);
         // An exception escaping a std::thread would end Start.
         try {
-            HRESULT init = CoInitializeEx(
-                nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
-            // Uninitializes last, after every COM release below.
-            struct ComScope {
-                bool on;
-                ~ComScope() {
-                    if (on) CoUninitialize();
-                }
-            } com{SUCCEEDED(init)};
-            auto disp = std::move(dispatcher);
             std::wstring error;
             std::vector<std::wstring> ids, unmatched;
             int skipped = 0;
@@ -22000,8 +22004,17 @@ void ImportWindowsPins(std::shared_ptr<DialogSpec> const& from) {
                 OfferImport(from, offer);
             });
         } catch (...) {
-            if (!g_unloading) {
-                Log(L"[import] Windows pins thread threw");
+            if (g_unloading) return;
+            Log(L"[import] Windows pins thread threw");
+            // Otherwise the row would say it is reading, and refuse clicks,
+            // until Customize Start next opens.
+            try {
+                disp.RunAsync(wui::Core::CoreDispatcherPriority::Normal, [] {
+                    if (g_unloading || g_windowsPinsNote != kReading) return;
+                    g_windowsPinsNote = L"Windows' Pinned list could not be read.";
+                    RefreshSettingsPage();
+                });
+            } catch (...) {
             }
         }
     }).detach();
@@ -22067,8 +22080,9 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
               &g_exportNote)));
     rows.Children().Append(RowCard(
         L"Import layout", L"", DialogButton(L"Import...", false, [browse] {
-            auto from = g_dialogSpec;
-            browse(kPickLayout, [from](std::wstring const& path) {
+            // Weak, as the spec holds this pick handler.
+            std::weak_ptr<DialogSpec> weak = g_dialogSpec;
+            browse(kPickLayout, [weak](std::wstring const& path) {
                 auto offer = std::make_shared<ImportOffer>();
                 std::wstring error =
                     ReadLayoutFile(path, offer->layout, offer->cells);
@@ -22079,7 +22093,7 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
                 }
                 g_importNote.clear();
                 offer->source = path.substr(path.find_last_of(L"\\/") + 1);
-                OfferImport(from, offer);
+                OfferImport(weak.lock(), offer);
             });
         }),
         0,
