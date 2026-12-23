@@ -87,10 +87,12 @@ below damages the layout, close Start, copy the backup over
       the next opening. Turn it back on: the recent items return.
 - [ ] In a tile's Jump List, right-click a recent file. If a small menu with
       Pin to Start opens, pin it; if not, send the mod log's `[jumppin]`
-      lines. Then pick Pin a Jump List item..., and pin a task such as New
-      window. Each lands as a Medium tile at the end of the tile's group,
-      named as in the Jump List, with the entry's icon and the app's icon in
-      its branding row.
+      lines. Then open the tile's More: Pin a recent file... and Pin a
+      task... show, the Jump List ends without a Pin item, and Pin a task...
+      pins a task such as New window. Each lands as a Medium tile at the end
+      of the tile's group, named as in the Jump List, with the entry's icon
+      and the app's icon in its branding row. An app whose Jump List has no
+      tasks has no Pin a task... in its More, in the tile or app menu.
 - [ ] Click both new tiles: the file opens in the app it came from, the task
       runs. Restart Start (redeploy) and click them again. More > Open file
       location on the file's tile shows the file in File Explorer.

@@ -367,8 +367,8 @@ Windows' `ShowAllAppsSection`, run by `LoadLayout` and
   in color, loads only from a URI; `PruneJumpIcons` deletes those unused for
   30 days. A menu re-reads a Jump List when Windows' recent items setting
   (`TrackDocsOn`) has changed since its last read. Each entry has its own
-  `ContextFlyout` (`JumpEntryMenu`), and Pin a Jump List item...
-  (`ShowJumpPicker`) lists them all; either queues `RequestJumpPin`, whose
+  `ContextFlyout` (`JumpEntryMenu`), and Pin a recent file... and Pin a
+  task... under More (`AddJumpPickItems`, `ShowJumpPicker`) list them all; either queues `RequestJumpPin`, whose
   `PinJumpEntry` copies what a later launch needs out of the kept COM object
   into a `JumpPin` (`DescribeJumpPin`), saves the entry's icon at tile size
   in the sites folder, and hands both to `AddJumpTile` on the UI thread. A

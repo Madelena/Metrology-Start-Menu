@@ -6104,16 +6104,20 @@ std::wstring JumpEntryTileId(std::wstring const& app, JumpEntry const& entry) {
 
 
 // JUMP PICK LISTER
-// Lists the entries of `data` that `pinned` lacks (JumpEntryTileId), in menu
-// order, as Pin a Jump List item's choices: "category/entry" and the name.
+// Lists the file entries of `data`, or with `tasks` every other entry, that
+// `pinned` lacks (JumpEntryTileId), in menu order, as Pin a recent file's or
+// Pin a task's choices: "category/entry" and the name.
 std::vector<std::pair<std::wstring, std::wstring>> JumpPickChoices(
     JumpData const& data, std::wstring const& app,
-    std::set<std::wstring> const& pinned) {
+    std::set<std::wstring> const& pinned, bool tasks) {
     std::vector<std::pair<std::wstring, std::wstring>> choices;
     for (size_t c = 0; c < data.categories.size(); c++) {
         auto const& entries = data.categories[c].entries;
         for (size_t e = 0; e < entries.size(); e++) {
-            if (pinned.contains(JumpEntryTileId(app, entries[e]))) continue;
+            if (entries[e].file == tasks ||
+                pinned.contains(JumpEntryTileId(app, entries[e]))) {
+                continue;
+            }
             choices.emplace_back(std::to_wstring(c) + L"/" + std::to_wstring(e),
                                  entries[e].name);
         }
@@ -13138,16 +13142,16 @@ void OpenJumpTile(Tile const& tile, int action = kJumpRun) {
 
 
 // JUMP PICKER SHOWER
-// Shows Pin a Jump List item, a dialog listing the entries of app `id`'s
-// Jump List not pinned yet (JumpPickChoices), which pins the one picked to
-// the end of group `group` (RequestJumpPin).
-void ShowJumpPicker(std::wstring const& id, uint64_t group) {
+// Shows Pin a recent file, or with `tasks` Pin a task, a dialog listing app
+// `id`'s Jump List entries of that kind not pinned yet (JumpPickChoices),
+// which pins the one picked to the end of group `group` (RequestJumpPin).
+void ShowJumpPicker(std::wstring const& id, uint64_t group, bool tasks) {
     JumpData data = GetJumpList(id);
     auto spec = std::make_shared<DialogSpec>();
-    spec->title = L"Pin a Jump List item";
-    spec->placeholder = L"Search the Jump List";
+    spec->title = tasks ? L"Pin a task" : L"Pin a recent file";
+    spec->placeholder = tasks ? L"Search tasks" : L"Search recent files";
     spec->action = L"Pin";
-    spec->choices = JumpPickChoices(data, id, PinnedIds());
+    spec->choices = JumpPickChoices(data, id, PinnedIds(), tasks);
     spec->submit = [id, gen = data.gen, group](std::wstring const& pick) {
         size_t c = 0, e = 0;
         if (!ParseJumpPick(pick, c, e)) {
@@ -13209,19 +13213,18 @@ xc::MenuFlyout JumpEntryMenu(std::wstring const& id, int gen, size_t category,
 
 
 // JUMP ITEM ADDER
-// Adds an app's Jump List to `menu`, cut to JumpRows: each category's name as
-// a header that takes no clicks, unless it has no readable name, its entries
-// with their own icons, each with a menu of its own to pin it to Start
-// (JumpEntryMenu), Pin a Jump List item... (ShowJumpPicker), then a
-// separator; nothing when it has none. Pins go to group `group`.
-void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id,
-                  uint64_t group = 0) {
+// Adds an app's Jump List to `menu`, cut to JumpRows, and returns the read it
+// showed: each category's name as a header that takes no clicks, unless it
+// has no readable name, its entries with their own icons, each with a menu
+// of its own to pin it to Start (JumpEntryMenu), then a separator; nothing
+// when it has none. Pins go to group `group`.
+JumpData AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id,
+                      uint64_t group = 0) {
     if (IsAppless(id) || g_unloading) {
-        return;
+        return {};
     }
     JumpData data = GetJumpList(id);
-    // One row less, for Pin a Jump List item...
-    auto counts = CountJumpRows(data, JumpRows() - 1);
+    auto counts = CountJumpRows(data, JumpRows());
     bool any = false;
     auto pinned = PinnedIds();
     for (size_t c = 0; c < data.categories.size(); c++) {
@@ -13253,10 +13256,25 @@ void AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id,
         }
     }
     if (any) {
-        menu.Items().Append(MenuItem(L"Pin a Jump List item...", [id, group] {
-            ShowJumpPicker(id, group);
-        }, L"\uE718"));
         menu.Items().Append(xc::MenuFlyoutSeparator());
+    }
+    return data;
+}
+
+
+// JUMP PICK ITEM ADDER
+// Adds Pin a recent file... and Pin a task... to `more`, each opening its
+// picker (ShowJumpPicker) and only while `data`, app `id`'s read, has an
+// entry of that kind not pinned yet; pins go to group `group`.
+void AddJumpPickItems(xc::MenuFlyoutSubItem const& more, std::wstring const& id,
+                      uint64_t group, JumpData const& data) {
+    auto pinned = PinnedIds();
+    for (bool tasks : {false, true}) {
+        if (JumpPickChoices(data, id, pinned, tasks).empty()) continue;
+        more.Items().Append(MenuItem(tasks ? L"Pin a task..." : L"Pin a recent file...",
+                                     [id, group, tasks] {
+            ShowJumpPicker(id, group, tasks);
+        }, L"\uE718"));
     }
 }
 
@@ -13497,8 +13515,9 @@ UIElement BuildAppRow(AppEntry const& app) {
     // Fills the app menu; the shell is asked only on opening, not per row.
     auto fillMenu = [id](xc::MenuFlyout const& menu, bool withApp) {
         menu.Items().Clear();
+        JumpData jump;
         if (withApp) {
-            AddJumpItems(menu, id);
+            jump = AddJumpItems(menu, id);
         }
         bool pinned = false;
         for (auto const& group : g_layout.groups) {
@@ -13518,7 +13537,9 @@ UIElement BuildAppRow(AppEntry const& app) {
             }, L"\uE718"));
         }
         if (withApp) {
-            AddAppItems(menu, xc::MenuFlyoutSubItem(), id);
+            xc::MenuFlyoutSubItem more;
+            AddJumpPickItems(more, id, 0, jump);
+            AddAppItems(menu, more, id);
         }
     };
     AttachMenu(row, fillMenu, true);
@@ -18025,8 +18046,9 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         if (!tile) {
             return;
         }
+        JumpData jump;
         if (withApp) {
-            AddJumpItems(menu, id, g_layout.groups[gi].key);
+            jump = AddJumpItems(menu, id, g_layout.groups[gi].key);
         }
         xc::MenuFlyoutSubItem resize;
         resize.Text(L"Resize");
@@ -18075,6 +18097,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
             }, L"\uE7FC"));
         }
         if (withApp) {
+            AddJumpPickItems(more, id, g_layout.groups[gi].key, jump);
             AddAppItems(menu, more, id);
         } else if (more.Items().Size() > 0) {
             more.Text(L"More");

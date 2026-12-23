@@ -158,8 +158,8 @@ TEST(JumpTileId_StableAndPrivate) {
 
 
 // JUMP PICK TEST
-// Checks Pin a Jump List item's choices, in menu order without the entries
-// already pinned, and that each choice's id parses back to its entry.
+// Checks Pin a recent file's and Pin a task's choices, each of its own kind in
+// menu order without those already pinned, and that ids parse back.
 TEST(JumpPickChoices_ListsUnpinnedAndParsesBack) {
     JumpData data;
     data.categories = {
@@ -169,9 +169,12 @@ TEST(JumpPickChoices_ListsUnpinnedAndParsesBack) {
     };
     std::set<std::wstring> pinned{JumpTileId(L"App", L"c:\\b.txt")};
     using Choices = std::vector<std::pair<std::wstring, std::wstring>>;
-    CHECK(JumpPickChoices(data, L"App", pinned) ==
-          (Choices{{L"0/0", L"A.txt"}, {L"1/0", L"New window"}}));
-    CHECK(JumpPickChoices(data, L"Other", pinned).size() == 3);
+    CHECK(JumpPickChoices(data, L"App", pinned, false) == (Choices{{L"0/0", L"A.txt"}}));
+    CHECK(JumpPickChoices(data, L"App", pinned, true) ==
+          (Choices{{L"1/0", L"New window"}}));
+    CHECK(JumpPickChoices(data, L"Other", pinned, false).size() == 2);
+    pinned.insert(JumpTileId(L"App", L"New window|x||"));
+    CHECK(JumpPickChoices(data, L"App", pinned, true).empty());
     size_t c = 9, e = 9;
     CHECK(ParseJumpPick(L"1/0", c, e));
     CHECK_EQ(c, (size_t)1);
