@@ -128,10 +128,10 @@ below damages the layout, close Start, copy the backup over
       Metro it fills the rail's width.
       Press Cancel: everything goes back.
 - [ ] Customize Start shows Appearance (Theme, Tile style, Tile blur,
-      Tile backplate, Background, Icon style, Live tile animation, Open
-      animation), Layout (Group columns, Tiles per group), Layout file (Export layout, Import layout, Import
-      Start over) and More
-      settings (the two Windows settings rows) headings.
+      Tile backplate, Background, Icon style, Live tile animation), Layout
+      (Group columns, Tiles per group), Layout file (Export layout, Import
+      layout, Start over) and More settings (the two Windows settings
+      rows) headings.
 - [ ] Customize Start, Export layout: Export... opens a save picker in
       Documents offering "Metrology layout.json"; save, and the row says
       where it went. Start over..., then Start over: the welcome screen
@@ -220,22 +220,6 @@ below damages the layout, close Start, copy the backup over
       opened. Switch to Metro: tiles look as before.
 - [ ] Customize Start, Live tile animation: pick the other one; live tiles
       flip the new way at once. Press Cancel: they flip the old way again.
-- [ ] Customize Start, Open animation: Slide up opens exactly as before.
-      Pick Fade and zoom, press OK and reopen Start: the background fades
-      in while the tiles and the All apps list zoom in, once, no slower than
-      before. Click empty tile area, a drag handle, the jump grid and a
-      group name: it never replays. Launch an app from a tile and reopen:
-      it plays again. Close Start with Escape, the Windows key and a click
-      outside, reopen each time: never a frame of Start at full size before
-      the zoom, and never a Start left transparent. With full screen mode
-      it plays too, zooming from the middle of the tiles even when Start was
-      closed on the All apps view. With the All apps list hidden by the
-      hamburger button, it is not zoomed. Turn Windows' Animation effects off (Settings >
-      Accessibility > Visual effects) and reopen: nothing fades or zooms.
-      Pick Fade and zoom and press Cancel: Slide up again, also after
-      restarting Start. Send the
-      `[openanim]` lines of the mod log from the first two openings after
-      a deploy (#112).
 - [ ] Customize Start, Tiles per group: pick 4 Medium tiles; the groups
       widen and their tiles reflow at once. Pick 3 again: every tile is back
       exactly where it was. Pick 4 and press Cancel: same. Pick 4 and press

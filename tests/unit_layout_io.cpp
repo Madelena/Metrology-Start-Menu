@@ -118,7 +118,6 @@ TEST(LayoutFromJson_WrongTypesThrow) {
              "{\"theme\":3}",
              "{\"tileBlur\":1}",
              "{\"tileBackplate\":1}",
-             "{\"openAnimation\":1}",
              "{\"groups\":{}}",
              "{\"groups\":[7]}",
              "{\"groups\":[{\"name\":5}]}",
@@ -1030,24 +1029,25 @@ TEST(LoadLayout_LeavesLockedFileAlone) {
 }
 
 
-// OPEN ANIMATION KEY TEST
-// Checks that Open animation reads Slide up when absent or unknown and
-// round-trips Fade and zoom, which LayoutToJson alone writes.
-TEST(LayoutJson_OpenAnimationKey) {
+// RETIRED OPEN ANIMATION KEY TEST
+// Checks that a layout saved with the retired openAnimation key, of any
+// type, still loads as it would without it, and is saved without it.
+TEST(LayoutJson_RetiredOpenAnimationKey) {
     int cells = 0;
-    std::optional<Layout> plain = LayoutFromJson(OneGroupJson(""), cells);
-    CHECK(plain && plain->openAnimation == kOpenSlide);
-    if (plain) {
-        CHECK(LayoutToJson(*plain, cells).find("openAnimation") ==
-              std::string::npos);
-        plain->openAnimation = kOpenFadeZoom;
-        std::string out = LayoutToJson(*plain, cells);
-        CHECK(out.find("\"openAnimation\":\"fadeZoom\"") != std::string::npos);
-        std::optional<Layout> again = LayoutFromJson(out, cells);
-        CHECK(again && again->openAnimation == kOpenFadeZoom &&
-              LayoutToJson(*again, cells) == out);
+    std::string plain = OneGroupJson("");
+    std::optional<Layout> base = LayoutFromJson(plain, cells);
+    CHECK(base.has_value());
+    if (!base) return;
+    std::string want = LayoutToJson(*base, cells);
+    for (std::string old : {"\"openAnimation\":\"fadeZoom\",",
+                            "\"openAnimation\":1,"}) {
+        std::string json = plain;
+        json.insert(1, old);
+        std::optional<Layout> read = LayoutFromJson(json, cells);
+        CHECK(read.has_value());
+        if (!read) continue;
+        std::string out = LayoutToJson(*read, cells);
+        CHECK_EQ(out, want);
+        CHECK(out.find("openAnimation") == std::string::npos);
     }
-    std::optional<Layout> odd =
-        LayoutFromJson("{\"openAnimation\":\"spin\"}", cells);
-    CHECK(odd && odd->openAnimation == kOpenSlide);
 }
