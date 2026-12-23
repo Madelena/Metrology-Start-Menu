@@ -60,7 +60,7 @@ TEST(ImportLayout_ReplaceRoundTrips) {
     g_grid.cells = cells;
     std::string exported = LayoutToJson(g_layout, g_grid.cells);
 
-    // Start over: one seeded group, in 6 cells, appearance its own.
+    // Reset: one seeded group, in 6 cells, appearance its own.
     Layout fresh;
     fresh.unset = 0;
     fresh.groups.push_back(Group{L"Seed", 0, {Tile{L"App.Z", 1, true, 0, 0}}});

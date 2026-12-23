@@ -130,11 +130,11 @@ below damages the layout, close Start, copy the backup over
 - [ ] Customize Start shows Appearance (Theme, Tile style, Tile blur,
       Tile backplate, Background, Icon style, Live tile animation), Layout
       (Group columns, Tiles per group), Layout file (Export layout, Import
-      layout, Start over) and More settings (the two Windows settings
+      layout, Reset) and More settings (the two Windows settings
       rows) headings.
 - [ ] Customize Start, Export layout: Export... opens a save picker in
       Documents offering "Metrology layout.json"; save, and the row says
-      where it went. Start over..., then Start over: the welcome screen
+      where it went. Reset..., then Reset: the welcome screen
       opens over the layout; Start with Life at a glance leaves the
       template's groups, the appearance unchanged. Import..., pick the
       file: the Import layout dialog counts its groups and tiles; Replace
@@ -163,13 +163,13 @@ below damages the layout, close Start, copy the backup over
       Metrology layout file: the error shows and the choices stay.
 - [ ] Write "not json" to layout.json and open Start: it is kept as
       layout.bad.json and the welcome screen shows.
-- [ ] Start over, then Escape on the welcome screen: the layout is as it
+- [ ] Reset, then Escape on the welcome screen: the layout is as it
       was.
-- [ ] Start over, Import from Windows 11 Start: within a few seconds the
+- [ ] Reset, Import from Windows 11 Start: within a few seconds the
       groups become one Pinned group of Medium tiles in Windows' Pinned
       order. The log's `[import]` lines name the pins left out, and list
       Start's item lists.
-- [ ] Start over, Import from Windows 10 Start, on a PC where
+- [ ] Reset, Import from Windows 10 Start, on a PC where
       ExplorerPatcher's Windows 10 Start has tiles: the groups take their
       group columns, each tile at its size and place as Windows 10 showed
       them. The log's `[import]` line for the tile grid lists no other tile

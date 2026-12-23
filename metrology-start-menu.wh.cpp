@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.20.2
+// @version         0.20.3
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -830,6 +830,7 @@ struct SettingsPage {
     std::function<void()> cancel;  // puts back what the rows changed
     std::set<std::wstring> open;   // keys of the groups expanded
     bool buttons = true;           // OK and Cancel under the rows
+    bool danger = false;           // OK in the critical color (DangerButton)
     double scroll = 0;             // the rows' scroll offset
 };
 
@@ -3498,6 +3499,8 @@ struct AssetContext {
 // worker thread only.
 std::map<std::wstring, std::pair<ULONGLONG, std::vector<std::wstring>>>
     g_packageDirs;
+// Guards g_packageDirs, as the jump thread reads Jump List logos (ReadJumpLogo).
+std::mutex g_packageDirsMutex;
 // Resolved file URIs, empty for a miss, per ms-appx request; worker only.
 std::map<std::wstring, std::wstring> g_appxImages;
 
@@ -3532,7 +3535,8 @@ AssetContext ReadAssetContext() {
 // Finds the install folders of a family's main and resource packages, main
 // first, cached until the main folder disappears in an app update, or for 60s
 // when none were found, since the app may be mid-install or reinstalled.
-std::vector<std::wstring> const& PackageDirs(std::wstring const& family) {
+std::vector<std::wstring> PackageDirs(std::wstring const& family) {
+    std::lock_guard lock(g_packageDirsMutex);
     ULONGLONG now = GetTickCount64();
     auto it = g_packageDirs.find(family);
     if (it != g_packageDirs.end()) {
@@ -5865,14 +5869,67 @@ bool ReadIconHandle(HICON icon, int px, HDC dc, AppEntry& out) {
 }
 
 
+// JUMP LOGO READER
+// Reads the ms-appx logo a packaged app gave a Jump List link, as Phone
+// Link's tasks have, `px` square into `icon`, from package `package` (a full
+// name); false when it gave none or no file reads.
+bool ReadJumpLogo(IUnknown* unk, std::wstring const& package, int px, HDC dc,
+                  AppEntry& icon) {
+    // PKEY_AppUserModel_DestListLogoUri.
+    static const PROPERTYKEY kLogo = {
+        {0x9F4C2855, 0x9F79, 0x4B39, {0xA8, 0xD0, 0xE1, 0xD4, 0x2D, 0xE1, 0xD5, 0xF3}},
+        29};
+    winrt::com_ptr<IPropertyStore> store;
+    if (package.empty() || FAILED(unk->QueryInterface(IID_PPV_ARGS(store.put())))) {
+        return false;
+    }
+    PROPVARIANT v;
+    PropVariantInit(&v);
+    std::wstring uri;
+    if (SUCCEEDED(store->GetValue(kLogo, &v)) && v.vt == VT_LPWSTR && v.pwszVal) {
+        uri = v.pwszVal;
+    }
+    PropVariantClear(&v);
+    if (!Lower(uri).starts_with(L"ms-appx:")) {
+        return false;
+    }
+    // ms-appx:///Assets/x.png or ms-appx://<package>/Assets/x.png.
+    std::wstring path = uri.substr(8);
+    if (path.starts_with(L"//")) {
+        size_t slash = path.find(L'/', 2);
+        path = slash == std::wstring::npos ? L"" : path.substr(slash);
+    }
+    path = path.substr(0, path.find_first_of(L"?#"));
+    std::replace(path.begin(), path.end(), L'/', L'\\');
+    path.erase(0, path.find_first_not_of(L'\\'));
+    wchar_t family[128];
+    UINT32 n = ARRAYSIZE(family);
+    if (path.empty() || path.find(L"..") != std::wstring::npos ||
+        PackageFamilyNameFromFullName(package.c_str(), &n, family) != ERROR_SUCCESS) {
+        return false;
+    }
+    std::wstring file = FindPackageFile(PackageDirs(family), path, ReadAssetContext());
+    winrt::com_ptr<IShellItem> item;
+    return !file.empty() &&
+           SUCCEEDED(SHCreateItemFromParsingName(file.c_str(), nullptr,
+                                                 IID_PPV_ARGS(item.put()))) &&
+           ReadImage(item.get(), px, SIIGBF_RESIZETOFIT, dc, icon);
+}
+
+
 // JUMP ICON READER
 // Reads a Jump List object's icon `px` square into `icon`: a file's or
-// folder's icon for its type, else a link's own (IExtractIconW, which gives
-// its target's when it set none), else its target's; false when none reads.
-bool ReadJumpIcon(IUnknown* unk, int px, HDC dc, AppEntry& icon) {
+// folder's icon for its type, else a link's logo (ReadJumpLogo) from package
+// `package`, else its own (IExtractIconW, which gives its target's when it
+// set none), else its target's; false when none reads.
+bool ReadJumpIcon(IUnknown* unk, std::wstring const& package, int px, HDC dc,
+                  AppEntry& icon) {
     winrt::com_ptr<IShellItem> item;
     if (SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))) {
         return ReadIcon(item.get(), px, dc, icon);
+    }
+    if (ReadJumpLogo(unk, package, px, dc, icon)) {
+        return true;
     }
     winrt::com_ptr<IExtractIconW> extract;
     if (SUCCEEDED(unk->QueryInterface(kIidExtractIcon, extract.put_void()))) {
@@ -6108,7 +6165,7 @@ void FillJumpIcons(JumpData& data, JumpObjects const& objs,
                 continue;
             }
             AppEntry icon;
-            bool read = ReadJumpIcon(objs.lists[c][e].get(), px, dc, icon) &&
+            bool read = ReadJumpIcon(objs.lists[c][e].get(), objs.package, px, dc, icon) &&
                         !IconBlank(icon);
             // Phone Link's files on the phone read blank, so their type's.
             if (!read && (entry.file || data.categories[c].kind != kJumpTasks)) {
@@ -6635,7 +6692,7 @@ void PinJumpEntry(JumpTask const& task,
     int px = (int)std::lround(kJumpTileIconDips * WindowDpi(FindStartWindow()) / 96);
     HDC dc = GetDC(nullptr);
     AppEntry pixels;
-    if (!layout.empty() && ReadJumpIcon(unk, px, dc, pixels)) {
+    if (!layout.empty() && ReadJumpIcon(unk, objs->package, px, dc, pixels)) {
         // Held while SaveJumpIcon adopts or stamps the file, so that
         // PruneSiteFiles' re-check sees it as new.
         std::lock_guard lock(g_siteIconMutex);
@@ -20486,6 +20543,36 @@ void BrowseForPath(std::shared_ptr<DialogSpec> const& spec, int kind) {
 }
 
 
+// BUTTON PAINTER
+// Paints `button` filled with `fill` and labelled in `text`, through the
+// template's resource keys as well as its own brushes.
+void PaintButton(xc::Button const& button, wui::Color fill, wui::Color text) {
+    auto hover = fill;
+    hover.A = 0xE6;
+    auto pressed = fill;
+    pressed.A = 0xCC;
+    // Lightweight styling: the template's pointer-over and pressed states
+    // read these keys, where a local Background covers only the normal one.
+    auto resources = button.Resources();
+    for (auto [key, color] : std::initializer_list<
+             std::pair<wchar_t const*, wui::Color>>{
+             {L"ButtonBackground", fill},
+             {L"ButtonBackgroundPointerOver", hover},
+             {L"ButtonBackgroundPressed", pressed},
+             {L"ButtonBorderBrush", fill},
+             {L"ButtonBorderBrushPointerOver", hover},
+             {L"ButtonBorderBrushPressed", pressed},
+             {L"ButtonForeground", text},
+             {L"ButtonForegroundPointerOver", text},
+             {L"ButtonForegroundPressed", text}}) {
+        resources.Insert(winrt::box_value(key), xm::SolidColorBrush(color));
+    }
+    button.Background(xm::SolidColorBrush(fill));
+    button.BorderBrush(xm::SolidColorBrush(fill));
+    button.Foreground(xm::SolidColorBrush(text));
+}
+
+
 // DIALOG BUTTON MAKER
 // Makes a dialog button labelled `label` that runs `onClick`, with the tile
 // style's corners, and filled with the accent when `primary`.
@@ -20500,32 +20587,23 @@ xc::Button DialogButton(std::wstring const& label, bool primary,
         using wui::ViewManagement::UIColorType;
         auto accent = wui::ViewManagement::UISettings().GetColorValue(
             g_dark ? UIColorType::AccentLight2 : UIColorType::AccentDark1);
-        auto hover = accent;
-        hover.A = 0xE6;
-        auto pressed = accent;
-        pressed.A = 0xCC;
-        auto text = g_dark ? wui::Colors::Black() : wui::Colors::White();
-        // Lightweight styling: the template's pointer-over and pressed states
-        // read these keys, where a local Background covers only the normal one.
-        auto resources = button.Resources();
-        for (auto [key, color] : std::initializer_list<
-                 std::pair<wchar_t const*, wui::Color>>{
-                 {L"ButtonBackground", accent},
-                 {L"ButtonBackgroundPointerOver", hover},
-                 {L"ButtonBackgroundPressed", pressed},
-                 {L"ButtonBorderBrush", accent},
-                 {L"ButtonBorderBrushPointerOver", hover},
-                 {L"ButtonBorderBrushPressed", pressed},
-                 {L"ButtonForeground", text},
-                 {L"ButtonForegroundPointerOver", text},
-                 {L"ButtonForegroundPressed", text}}) {
-            resources.Insert(winrt::box_value(key), xm::SolidColorBrush(color));
-        }
-        button.Background(xm::SolidColorBrush(accent));
-        button.BorderBrush(xm::SolidColorBrush(accent));
-        button.Foreground(xm::SolidColorBrush(text));
+        PaintButton(button, accent,
+                    g_dark ? wui::Colors::Black() : wui::Colors::White());
     }
     button.Click([onClick](auto&&, auto&&) { onClick(); });
+    return button;
+}
+
+
+// DANGER BUTTON MAKER
+// Makes a dialog button (DialogButton) filled with Windows 11's critical
+// color, for an action that discards the layout.
+xc::Button DangerButton(std::wstring const& label, std::function<void()> onClick) {
+    auto button = DialogButton(label, false, std::move(onClick));
+    PaintButton(button,
+                g_dark ? wui::Color{0xFF, 0xFF, 0x99, 0xA4}
+                       : wui::Color{0xFF, 0xC4, 0x2B, 0x1C},
+                g_dark ? wui::Colors::Black() : wui::Colors::White());
     return button;
 }
 
@@ -21838,8 +21916,10 @@ xc::Border BuildSettingsCard(DialogSpec const& spec) {
         cd.Width(w);
         buttons.ColumnDefinitions().Append(cd);
     }
-    auto ok = DialogButton(spec.action.empty() ? L"OK" : spec.action, true,
-                           [] { SubmitSettings(); });
+    std::wstring okLabel = spec.action.empty() ? L"OK" : spec.action;
+    auto ok = spec.page->danger
+                  ? DangerButton(okLabel, [] { SubmitSettings(); })
+                  : DialogButton(okLabel, true, [] { SubmitSettings(); });
     xc::Grid::SetColumn(ok, 1);
     buttons.Children().Append(ok);
     auto cancel = DialogButton(L"Cancel", false, [] {
@@ -24741,7 +24821,7 @@ enum WelcomeBusy {
 // What the welcome screen knows: the tile grid it read, and its last error.
 struct WelcomeState {
     // Shown on first run, where dismissing it applies the template; else
-    // from Start over, where dismissing keeps the layout.
+    // from Reset, where dismissing keeps the layout.
     bool first = true;
     std::optional<ImportRead> windows10;  // nullopt while it reads
     std::wstring error;                   // why the last choice failed
@@ -25011,7 +25091,7 @@ void ShowWelcome(bool first) {
             ApplyImport(*TemplateOffer(), kImportGroups);
         }
     };
-    ShowSettings(first ? L"Welcome to Start" : L"Start over", page);
+    ShowSettings(first ? L"Welcome to Start" : L"Reset", page);
     state->spec = g_dialogSpec;
 }
 
@@ -25026,10 +25106,10 @@ void ShowWelcomeIfDue() {
 }
 
 
-// START OVER SHOWER
-// Shows the Start over dialog, whose Start over button opens the welcome
+// RESET SHOWER
+// Shows the Reset dialog, whose Reset button opens the welcome
 // screen (ShowWelcome), which keeps the layout until a choice replaces it.
-void ShowStartOver() {
+void ShowReset() {
     auto page = std::make_shared<SettingsPage>();
     page->fill = [](xc::StackPanel const& rows) {
         rows.Children().Append(RowCard(
@@ -25040,13 +25120,14 @@ void ShowStartOver() {
             nullptr));
     };
     page->ok = [] { ShowWelcome(false); };
-    ShowSettings(L"Start over", page, L"Start over");
+    page->danger = true;
+    ShowSettings(L"Reset", page, L"Reset");
 }
 
 
 // LAYOUT FILE ROW FILLER
 // Fills Customize Start's Layout file section into `rows`: Export and
-// Import, which work through file pickers (BrowseForPath), and Start over,
+// Import, which work through file pickers (BrowseForPath), and Reset,
 // whose welcome screen imports Windows 11's and Windows 10's Start.
 void FillLayoutFileRows(xc::StackPanel const& rows) {
     rows.Children().Append(SettingsHeading(L"Layout file"));
@@ -25118,16 +25199,16 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
               L"layout with it.",
               &g_importNote)));
     rows.Children().Append(RowCard(
-        L"Start over",
+        L"Reset",
         L"Replaces every group with tiles from where you choose.",
-        DialogButton(L"Start over...", false, [] {
+        DangerButton(L"Reset...", [] {
             auto from = g_dialogSpec;
             if (from && from->page) {
                 SubmitSettings();
                 // Still open with a text box's error, its previews unsaved.
                 if (g_dialogSpec == from) return;
             }
-            ShowStartOver();
+            ShowReset();
         })));
 }
 

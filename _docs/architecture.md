@@ -361,7 +361,7 @@ differ from their default:
   elsewhere first (`ApplyImport`) clears `g_welcomeDue` and closes a first
   run's screen (`ForgetFirstWelcome`).
   Dismissing it on first run applies the template (`TemplateOffer`:
-  `SeedGroup` and `PlayGroup`); from Start over (`ShowStartOver`) it keeps
+  `SeedGroup` and `PlayGroup`); from Reset (`ShowReset`) it keeps
   the layout.
 - **Layout files.** `ExportLayout` writes g_layout with `LayoutToJson`, and
   `ReadLayoutFile` reads one with `ParseLayoutText`, which `LoadLayout`
@@ -724,8 +724,8 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   browses with the `kPickLayoutSave` and `kPickLayout` pick kinds, a
   picked `.xml` going to `ImportWindows10Start`, then
   closes Customize Start as OK would before opening the Import layout
-  dialog (`ShowImportDialog`, applied by `ApplyImport`) or Start over
-  (`ShowStartOver`), each a settings page whose OK button is relabelled
+  dialog (`ShowImportDialog`, applied by `ApplyImport`) or Reset
+  (`ShowReset`), each a settings page whose OK button is relabelled
   through `ShowSettings`' `action`. Neither opens while a text box refuses
   its text and keeps Customize Start open, and `OfferImport` drops a slow
   read's offer while another dialog shows, as replacing it would skip its
