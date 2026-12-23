@@ -25,6 +25,10 @@ layout:
 - **An All apps list** with search and a letter jump grid.
 - **A left rail** with Lock, Sign out, Documents, Pictures, Settings and Power.
 - **Light and dark themes** that follow Windows, using your accent colour.
+- **Layout files:** export your groups, tiles and appearance to a file, and
+  import one on this PC or another, from Customize Start. Windows 11's
+  Pinned list and Windows 10's tile groups, from its Start on this PC
+  (ExplorerPatcher) or a `LayoutModification.xml`, import there too.
 - **Windows 10 motion:** tiles tilt when pressed and animate in when Start
   opens.
 
@@ -41,8 +45,9 @@ layout:
 2. In Windhawk, choose **Create a new mod**.
 3. Replace all the text with the contents of `metrology-start-menu.wh.cpp`.
 4. Click **Compile Mod**, then **Exit Editing Mode**.
-5. Open Start. The first time, it seeds a "Life at a glance" group with a few
-   common apps.
+5. Open Start. The first time, it asks where your tiles come from: Windows
+   11's pinned apps, Windows 10's tile groups, a Metrology layout file, or a
+   "Life at a glance" template of a few common apps.
 
 ### From a clone, with the deploy script
 

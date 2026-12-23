@@ -4,8 +4,8 @@
 // Runs the synthetic layouts, calendars and feeds in tests/fixtures through
 // LayoutFromJson and LayoutToJson, IcsEvents and ParseFeed, and compares what
 // comes out with the golden file beside each, and checks what SeedLayout
-// first makes; included by run.cpp after unit_ics.cpp, whose Wall and
-// ShowTime it uses.
+// and the template first make; included by run.cpp after unit_ics.cpp,
+// whose Wall and ShowTime it uses.
 
 // A layout fixture: `exact` ones must come back byte for byte, and the others
 // are compared with their .golden.json, what today's code makes of them.
@@ -14,7 +14,7 @@ struct LayoutFixture {
     bool exact;
 };
 const LayoutFixture kLayoutFixtures[] = {
-    {L"layout-minimal", true},  // what SeedLayout first saves
+    {L"layout-minimal", true},  // what the template first saves
     {L"layout-full", true},     // every tile kind and every saved option
     {L"layout-legacy", false},  // hand-written: old, sparse and out of range
 };
@@ -96,8 +96,9 @@ TEST(LayoutFromJson_BadText) {
 
 // SEEDED LAYOUT TEST
 // Checks that SeedLayout keeps every appearance choice, the column count and
-// tiles per group made before the first layout existed, and that LayoutPath
-// answers the same file in the run's own folder each time.
+// tiles per group made before the first layout existed, saving nothing until
+// the welcome screen's template fills it, and that LayoutPath answers the
+// same file in the run's own folder each time.
 TEST(SeedLayout_KeepsAppearanceChoices) {
     std::wstring path = LayoutPath();
     CHECK(path.starts_with(g_test.temp) &&
@@ -128,10 +129,20 @@ TEST(SeedLayout_KeepsAppearanceChoices) {
     CHECK_EQ(g_layout.height, 700.0);
     CHECK_EQ(g_layout.columns, 3);
     CHECK_EQ(g_layout.groupCells, 8);
+    CHECK(g_layout.groups.empty());
+    CHECK(g_welcomeDue);
+    CHECK(GetFileAttributesW(path.c_str()) == INVALID_FILE_ATTRIBUTES);
+    // What the welcome screen's Start with Life at a glance does.
+    auto offer = TemplateOffer();
+    ImportLayout(g_layout, offer->layout, offer->cells, kImportGroups,
+                 TileInstalled);
+    g_layoutLoaded = true;
+    SaveLayout();
     CHECK_EQ(g_layout.groups.size(), 1u);
     CHECK(ReadBytes(path).value_or("").find("\"iconStyle\":\"glass\"") !=
           std::string::npos);
     DeleteFileW(path.c_str());
+    g_welcomeDue = false;
     g_layout = std::move(kept);
     g_layoutLoaded = loaded;
     g_names = std::move(names);

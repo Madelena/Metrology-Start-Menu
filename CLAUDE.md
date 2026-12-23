@@ -149,6 +149,41 @@ update breaks something.
   `TaskbarPinHelper::SetTaskbarPin`, resolved by symbol, with an AppsFolder
   item that must be made on an STA: AppsFolder answers E_NOINTERFACE on
   the taskbar thread's MTA.
+- **Power menu:** Windows' own power menu was never reached from the mod
+  (#97); `FindStartFlyout` and `SurveyStartTree` log what Start's tree holds.
+  The mod's own menu reads Sleep and Hibernate from
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FlyoutMenuSettings`
+  and `GetPwrCapabilities`, and an update waiting from
+  `HKLM\SOFTWARE\Microsoft\WindowsUpdate\Orchestrator\ShutdownFlyoutOptions`
+  (nonzero, inferred, 0 seen with none waiting) or WindowsUpdate's
+  `RebootRequired` key; its Update and choices call `InitiateShutdownW`
+  with `SHUTDOWN_INSTALL_UPDATES`.
+- **Pinned list:** Windows 11's Pinned list is in `start2.bin` in Start's
+  package `LocalState`, encrypted: a 16-byte GUID, 16 more bytes, a FILETIME
+  and the length of the high-entropy rest. `Export-StartLayout` reads it
+  through a COM class in `StartTileData.dll`,
+  `{75AB852C-0441-46D4-A205-EF0A33F98255}`, whose IUnknown interface
+  `{0BAC4102-61E9-48A5-93DD-D295ABA65369}` has `ExportStartLayout(LPCWSTR)`
+  first; its desktop id variant answers E_NOTIMPL. The file is
+  `{"pinnedList":[...]}` of `packagedAppId`, `desktopAppId` and
+  `desktopAppLink` (a `.lnk` path with environment variables), flat, with
+  no folders. `ImportWindowsPins` uses it, Export-StartLayout in PowerShell
+  if the class fails in Start. Whether Start's own tree holds the folders is
+  unknown; `SurveyStartItems` logs its item lists.
+- **Windows 10 tile grid:** Windows 10's Start, which ExplorerPatcher runs on
+  Windows 11, keeps its tiles in the `Data` value of
+  `HKCU\...\CloudStore\Store\Cache\DefaultAccount\$de${<GUID>}$start.tilegrid$windows.data.curatedtilecollection.tilecollection\Current`
+  (`ReadTileGridBlob` finds the GUID's folder by its suffix):
+  a 4-byte version, a FILETIME, 4 zero bytes, `43 42 01 00` ("CB" 1) and
+  Bond Compact Binary v1. Field 0 holds the cells across a group (20) and
+  the groups' keys (141); field 10 maps tile keys to tiles, whose id is 10 (`P~` and an
+  AUMID, or `W~` and a desktop AppsFolder id), cell 20 (`{0: column,
+  1: row}`) and size 30 (`{0: width, 1: height}` in cells); field 20 maps
+  group keys to groups, with name 10, place 30 (`{0: group column, 1: first
+  cell row}`) and tile keys 61. Bond leaves out fields that are 0. Decoded
+  from one machine's grid, which had no tile folder, so a folder's shape is
+  unknown: `ParseTileGrid` logs tile fields it does not know under
+  `[import]`.
 - **Settings links:** `ms-settings:appsfeatures-app?<family name>` opens
   Installed apps and ignores the app, even with Settings closed, and no
   other link reaches an app's Advanced options, so the menus have no App

@@ -848,11 +848,12 @@ struct LayoutSandbox {
     bool loaded = g_layoutLoaded;
     TileGrid grid = g_grid;
     std::wstring path = LayoutPath();
-    std::wstring bad = path + L".bad";
+    std::wstring bad = BadLayoutPath(path);
 
     LayoutSandbox() {
         g_layout = Layout();
         g_layoutLoaded = false;
+        g_welcomeDue = false;
         g_settings.tileSize = 48;
         g_settings.tileGap = 4;
         g_settings.columnGap = 32;
@@ -870,6 +871,7 @@ struct LayoutSandbox {
         g_settings.fullScreenScale = 0;
         g_layout = std::move(layout);
         g_layoutLoaded = loaded;
+        g_welcomeDue = false;
         g_grid = grid;
     }
 };
@@ -969,7 +971,7 @@ TEST(PreviewGroupCells_RestoresOpeningPlacement) {
 
 // BAD LAYOUT TEST
 // Checks that LoadLayout moves a layout.json that does not parse, is empty
-// or holds a wrong-typed value aside to layout.json.bad, over an older one,
+// or holds a wrong-typed value aside to layout.bad.json, over an older one,
 // and answers Absent.
 TEST(LoadLayout_MovesBadFileAside) {
     LayoutSandbox box;

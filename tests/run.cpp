@@ -121,6 +121,8 @@ static bool g_settingsMoved = [] {
 #include "unit_helpers.cpp"
 #include "unit_wallpaper.cpp"
 #include "unit_jumplist.cpp"
+#include "unit_power.cpp"
+#include "unit_import.cpp"
 
 
 

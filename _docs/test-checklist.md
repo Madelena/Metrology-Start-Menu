@@ -111,6 +111,10 @@ below damages the layout, close Start, copy the backup over
 - [ ] Click the account button and the power button on the rail, once each.
       Each menu opens on a single click and stays open until you pick an item
       or click away. Do not pick Sign out, Shut down or Restart.
+- [ ] The power menu lists Sleep, Shut down and Restart, with Hibernate when
+      Control Panel's "Show in Power menu" has it, and Update and shut down
+      and Update and restart while Windows Update waits on a restart. The log's
+      `[rail]` lines say whether it is Windows' own menu and, if not, why.
 - [ ] Click a folder button on the rail, such as Settings. It opens and Start
       closes.
 
@@ -125,9 +129,58 @@ below damages the layout, close Start, copy the backup over
       Press Cancel: everything goes back.
 - [ ] Customize Start shows Appearance (Theme, Tile style, Tile blur,
       Tile backplate, Background, Icon style, Live tile animation, Open
-      animation), Layout
-      (Group columns, Tiles per group) and More settings (the two Windows
-      settings rows) headings.
+      animation), Layout (Group columns, Tiles per group), Layout file (Export layout, Import layout, Import
+      Windows 11 Start, Import Windows 10 Start, Start over) and More
+      settings (the two Windows settings rows) headings.
+- [ ] Customize Start, Export layout: Export... opens a save picker in
+      Documents offering "Metrology layout.json"; save, and the row says
+      where it went. Start over..., then Start over: the welcome screen
+      opens over the layout; Start with Life at a glance leaves the
+      template's groups, the appearance unchanged. Import..., pick the
+      file: the Import layout dialog counts its groups and tiles; Replace
+      my layout, Import: the old groups and appearance are back, and
+      layout.json matches the exported file apart from key order. Import it
+      again with Add its groups: no tile is added twice.
+- [ ] Customize Start, Import..., pick a file that is not a layout, such as
+      `{}` or a package.json: the row says so, and Customize Start stays
+      open. Pick a layout whose apps are all missing here: the row says it
+      holds no app installed on this PC.
+- [ ] Customize Start, type a bad path in Background picture, then
+      Import..., pick a layout: Customize Start stays open with the path's
+      error, and no Import layout dialog opens. The same for Start
+      over...
+- [ ] Customize Start, Import..., and while its picker is open, Export...:
+      it is greyed out.
+- [ ] Remove layout.json (smoke.ps1 backs it up) and open Start: the
+      welcome screen shows its four choices, the Windows 10 one greyed out
+      with "Looking" until it is read, then enabled, or greyed with the
+      reason. Choosing Windows 11 greys it with "Reading" until its pins
+      are read. Each choice, from a fresh start,
+      makes a layout and saves it: Windows 11's pins as one Pinned group;
+      Windows 10's tile grid at its sizes and places; a layout file with its
+      appearance; the template. Escape on the welcome screen applies the
+      template. Pick a file that is not a layout, or `{}`, from Open a
+      Metrology layout file: the error shows and the choices stay.
+- [ ] Write "not json" to layout.json and open Start: it is kept as
+      layout.bad.json and the welcome screen shows.
+- [ ] Start over, then Escape on the welcome screen: the layout is as it
+      was.
+- [ ] Customize Start, Import Windows 11 Start, Import...: within a few
+      seconds the Import layout dialog counts the pinned apps found; Add its
+      groups adds a Pinned group of Medium tiles in Windows' Pinned order.
+      The log's `[import]` lines name the pins left out, and list Start's
+      item lists.
+- [ ] Customize Start, Import Windows 10 Start, on a PC where
+      ExplorerPatcher's Windows 10 Start has tiles: Import... opens the
+      Import layout dialog counting its groups and tiles; Replace my layout
+      puts the groups in their group columns, each tile at its size and
+      place as Windows 10 showed them. The log's `[import]` line for the
+      tile grid lists no other tile fields. On a PC without one, the row is
+      greyed out and says why.
+- [ ] Customize Start, Import..., pick a `LayoutModification.xml` from
+      Windows 10's `Export-StartLayout`: its groups import with their names,
+      tile sizes and places, the groups taking the group columns in turn;
+      desktop app tiles map to the right apps.
 - [ ] Customize Start, Background: pick Wallpaper. Start shows the desktop
       wallpaper sharp, under the tint, lined up with the desktop around it
       with no seam at its edges. Resize Start and move it with the Start
