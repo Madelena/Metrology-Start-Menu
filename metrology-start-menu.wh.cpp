@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.20.0
+// @version         0.20.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -5453,6 +5453,10 @@ bool IsResourceString(std::wstring const& s) {
 // Tests whether a name is an id rather than words: a GUID, braced or not and
 // after an optional "::", or 32 or more hex digits.
 bool LooksLikeId(std::wstring s) {
+    // A link such as Game Bar's ms-gamingoverlay://, never words.
+    if (s.find(L"://") != std::wstring::npos && s.find(L' ') == std::wstring::npos) {
+        return true;
+    }
     if (s.starts_with(L"::")) s.erase(0, 2);
     if (s.size() >= 2 && s.front() == L'{' && s.back() == L'}') {
         s = s.substr(1, s.size() - 2);
@@ -6045,6 +6049,37 @@ void PruneJumpIcons() {
 }
 
 
+// JUMP TYPE ICON READER
+// Reads the icon of a file named `name`'s type `px` square into `icon`, by
+// its extension alone; false when it has none or no icon reads.
+bool ReadTypeIcon(std::wstring const& name, int px, HDC dc, AppEntry& icon) {
+    size_t dot = name.rfind(L'.');
+    if (dot == std::wstring::npos || dot == 0 || dot + 1 == name.size()) {
+        return false;
+    }
+    SHFILEINFOW info = {};
+    UINT size = px > 16 ? SHGFI_LARGEICON : SHGFI_SMALLICON;
+    if (!SHGetFileInfoW(name.substr(dot).c_str(), FILE_ATTRIBUTE_NORMAL, &info,
+                        sizeof(info), SHGFI_ICON | SHGFI_USEFILEATTRIBUTES | size) ||
+        !info.hIcon) {
+        return false;
+    }
+    bool ok = ReadIconHandle(info.hIcon, px, dc, icon);
+    DestroyIcon(info.hIcon);
+    return ok;
+}
+
+
+// ICON BLANK TESTER
+// Tests whether an icon read has no visible pixel.
+bool IconBlank(AppEntry const& icon) {
+    for (size_t i = 3; i < icon.bgra.size(); i += 4) {
+        if (icon.bgra[i]) return false;
+    }
+    return true;
+}
+
+
 // JUMP ICON FILLER
 // Fills each entry's icon with its PNG's URI (SaveJumpIcon), read at 16 DIPs
 // for Start's DPI, through `cache`, by size and entry key, "" for none.
@@ -6065,7 +6100,14 @@ void FillJumpIcons(JumpData& data, JumpObjects const& objs,
                 continue;
             }
             AppEntry icon;
-            if (ReadJumpIcon(objs.lists[c][e].get(), px, dc, icon)) {
+            bool read = ReadJumpIcon(objs.lists[c][e].get(), px, dc, icon) &&
+                        !IconBlank(icon);
+            // Phone Link's files on the phone read blank, so their type's.
+            if (!read && (entry.file || data.categories[c].kind != kJumpTasks)) {
+                icon = {};
+                read = ReadTypeIcon(entry.name, px, dc, icon) && !IconBlank(icon);
+            }
+            if (read) {
                 entry.icon = SaveJumpIcon(icon);
             }
             if (!entry.key.empty()) cache[key] = entry.icon;
@@ -6514,9 +6556,11 @@ std::wstring JumpEntryTileId(std::wstring const& app, JumpEntry const& entry) {
 
 
 // JUMP PICK LISTER
-// Lists the file entries of `data`, or with `tasks` every other entry, that
-// `pinned` lacks (JumpEntryTileId), in menu order, as Pin a recent file's or
-// Pin a task's choices: "category/entry" and the name.
+// Lists the entries of `data` outside its Tasks category, or with `tasks`
+// those in it, that `pinned` lacks (JumpEntryTileId), in menu order, as Pin a
+// recent file's or Pin a task's choices: "category/entry" and the name.
+//
+// By category, not JumpEntry::file, as many apps keep recent files as links.
 std::vector<std::pair<std::wstring, std::wstring>> JumpPickChoices(
     JumpData const& data, std::wstring const& app,
     std::set<std::wstring> const& pinned, bool tasks) {
@@ -6524,7 +6568,7 @@ std::vector<std::pair<std::wstring, std::wstring>> JumpPickChoices(
     for (size_t c = 0; c < data.categories.size(); c++) {
         auto const& entries = data.categories[c].entries;
         for (size_t e = 0; e < entries.size(); e++) {
-            if (entries[e].file == tasks ||
+            if ((data.categories[c].kind == kJumpTasks) != tasks ||
                 pinned.contains(JumpEntryTileId(app, entries[e]))) {
                 continue;
             }
@@ -14140,54 +14184,36 @@ void ParkFocus();
 
 
 // JUMP GRID ZOOMER
-// Zooms the list and the jump grid's visuals toward the grid shown or away,
-// from where they are now or, with `fromAway`, from the grid away; with
-// `animate` false rests both at once.
-void ZoomJumpGrid(bool show, bool animate, bool fromAway = false) {
+// Zooms the list and the jump grid toward the grid shown or away, from where
+// they are now, or with `animate` false sets them there at once; the grid
+// rests away (kJumpGridScale, transparent) while collapsed.
+//
+// XAML's own Scale and Opacity, as the list's OpacityTransition makes Windows
+// refuse its composition visual.
+void ZoomJumpGrid(bool show, bool animate) {
     try {
-        using Hosting::ElementCompositionPreview;
-        auto list = ElementCompositionPreview::GetElementVisual(g_appScroll);
-        auto grid = ElementCompositionPreview::GetElementVisual(g_jumpOverlay);
         // From the list, as the grid shares its row, and a collapsed grid
         // has no size yet.
         wf::Numerics::float3 centre{(float)g_appScroll.ActualWidth() / 2,
                                     (float)g_appScroll.ActualHeight() / 2, 0};
-        list.CenterPoint(centre);
-        grid.CenterPoint(centre);
-        float listTo = show ? kJumpListScale : 1;
-        float gridTo = show ? 1 : kJumpGridScale;
-        for (auto const& v : {list, grid}) {
-            v.StopAnimation(L"Scale");
+        g_appScroll.CenterPoint(centre);
+        g_jumpOverlay.CenterPoint(centre);
+        Vector3Transition scale{nullptr};
+        ScalarTransition fade{nullptr};
+        if (animate) {
+            scale = Vector3Transition();
+            scale.Duration(std::chrono::milliseconds(kJumpZoomMs));
+            fade = ScalarTransition();
+            fade.Duration(std::chrono::milliseconds(kJumpZoomMs));
         }
-        grid.StopAnimation(L"Opacity");
-        if (!animate) {
-            list.Scale({1, 1, 1});
-            grid.Scale({1, 1, 1});
-            grid.Opacity(1);
-            return;
-        }
-        if (fromAway) {
-            grid.Scale({kJumpGridScale, kJumpGridScale, 1});
-            grid.Opacity(0);
-        }
-        auto compositor = list.Compositor();
-        auto ease = compositor.CreateCubicBezierEasingFunction({0.1f, 0.9f},
-                                                               {0.2f, 1});
-        // Each from its value now, so a reversal midway goes back smoothly.
-        auto scale = [&](wc::Visual const& v, float to) {
-            auto anim = compositor.CreateVector3KeyFrameAnimation();
-            anim.InsertExpressionKeyFrame(0, L"this.StartingValue");
-            anim.InsertKeyFrame(1, {to, to, 1}, ease);
-            anim.Duration(std::chrono::milliseconds(kJumpZoomMs));
-            v.StartAnimation(L"Scale", anim);
-        };
-        scale(list, listTo);
-        scale(grid, gridTo);
-        auto fade = compositor.CreateScalarKeyFrameAnimation();
-        fade.InsertExpressionKeyFrame(0, L"this.StartingValue");
-        fade.InsertKeyFrame(1, show ? 1.0f : 0.0f, ease);
-        fade.Duration(std::chrono::milliseconds(kJumpZoomMs));
-        grid.StartAnimation(L"Opacity", fade);
+        g_appScroll.ScaleTransition(scale);
+        g_jumpOverlay.ScaleTransition(scale);
+        g_jumpOverlay.OpacityTransition(fade);
+        float list = show ? kJumpListScale : 1;
+        float grid = show ? 1 : kJumpGridScale;
+        g_appScroll.Scale({list, list, 1});
+        g_jumpOverlay.Scale({grid, grid, 1});
+        g_jumpOverlay.Opacity(show ? 1 : 0);
     } catch (winrt::hresult_error const& e) {
         Log(L"[apps] jump grid zoom failed: %08X", e.code().value);
     }
@@ -14221,6 +14247,7 @@ void ShowJumpOverlay(bool show, bool animate = true) {
     }
     if (!g_jumpOverlay || !g_appScroll) {
         if (g_jumpOverlay) {
+            g_jumpOverlay.Opacity(1);
             g_jumpOverlay.Visibility(show ? Visibility::Visible
                                           : Visibility::Collapsed);
         }
@@ -14228,8 +14255,7 @@ void ShowJumpOverlay(bool show, bool animate = true) {
     }
     // A closing grid stays up for its zoom, but clicks go to the list.
     g_jumpOverlay.IsHitTestVisible(show);
-    ZoomJumpGrid(show, zoom,
-                 show && g_jumpOverlay.Visibility() == Visibility::Collapsed);
+    ZoomJumpGrid(show, zoom);
     if (show || !zoom) {
         g_jumpOverlay.Visibility(show ? Visibility::Visible
                                       : Visibility::Collapsed);
@@ -14658,6 +14684,8 @@ UIElement BuildAppColumn() {
 
     RenderAppList();
     g_jumpOverlay = BuildJumpOverlay();
+    // Collapsed, so posed away, for its first zoom in.
+    ZoomJumpGrid(false, false);
     xc::Grid::SetRow(g_jumpOverlay, 1);
     col.Children().Append(g_jumpOverlay);
     g_appColumn = col;
@@ -23456,8 +23484,6 @@ struct ImportOffer {
 // row's description; cleared as the dialog opens.
 std::wstring g_exportNote;
 std::wstring g_importNote;
-std::wstring g_windowsPinsNote;
-std::wstring g_windows10Note;
 
 
 // TILE INSTALL CHECKER
@@ -23937,34 +23963,6 @@ ImportRead ReadWindowsPins(std::map<std::wstring, std::wstring> const& names) {
     std::wstring left = LeftOutNote(unmatched.size() + skipped, L"pin");
     if (!left.empty()) offer->note += L" " + left;
     return {offer, {}};
-}
-
-
-// WINDOWS PINS IMPORTER
-// Imports Windows 11's Pinned list for Customize Start's row
-// (ReadWindowsPins), offering its apps (OfferImport) or noting on the row
-// why it could not; a click while it still reads is ignored.
-void ImportWindowsPins(std::shared_ptr<DialogSpec> const& from) {
-    static constexpr wchar_t kReading[] = L"Reading Windows' Pinned list...";
-    if (g_windowsPinsNote == kReading) {
-        return;
-    }
-    SurveyStartItems();
-    bool started = ReadImportAsync(ReadWindowsPins, [from](ImportRead got) {
-        if (!got.offer) {
-            g_windowsPinsNote = got.error;
-            RefreshSettingsPage();
-            return;
-        }
-        g_windowsPinsNote.clear();
-        // The pins have no cells yet, so any width holds them.
-        got.offer->cells = g_grid.cells;
-        OfferImport(from, got.offer);
-    });
-    if (started) {
-        g_windowsPinsNote = kReading;
-        RefreshSettingsPage();
-    }
 }
 
 
@@ -24678,14 +24676,14 @@ ImportRead ReadWindows10Start(std::wstring const& path, int columns,
 
 
 // WINDOWS 10 START IMPORTER
-// Imports a Windows 10 Start layout for a Customize Start row
-// (ReadWindows10Start), the tile grid when `path` is "", else a
-// LayoutModification.xml, offering it (OfferImport) or noting on the row why
-// it could not; a click while it still reads is ignored.
+// Imports a Windows 10 LayoutModification.xml at `path` for Customize
+// Start's Import layout row (ReadWindows10Start), offering it (OfferImport)
+// or noting on the row why it could not; a click while it still reads is
+// ignored.
 void ImportWindows10Start(std::shared_ptr<DialogSpec> const& from,
                           std::wstring const& path) {
     static constexpr wchar_t kReading[] = L"Reading...";
-    std::wstring* note = path.empty() ? &g_windows10Note : &g_importNote;
+    std::wstring* note = &g_importNote;
     if (*note == kReading) {
         return;
     }
@@ -24907,6 +24905,7 @@ void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
         [state] {
             if (state->busy || g_welcome != state) return;
             state->error.clear();
+            SurveyStartItems();
             bool started = ReadImportAsync(ReadWindowsPins, [state](ImportRead got) {
                 state->busy = kWelcomeIdle;
                 if (got.offer) {
@@ -25039,10 +25038,9 @@ void ShowStartOver() {
 
 // LAYOUT FILE ROW FILLER
 // Fills Customize Start's Layout file section into `rows`: Export and
-// Import, which work through file pickers (BrowseForPath), Import Windows 11
-// Start (ImportWindowsPins), Import Windows 10 Start (ImportWindows10Start),
-// enabled when `grid` says this PC has a tile grid, and Start over.
-void FillLayoutFileRows(xc::StackPanel const& rows, bool grid) {
+// Import, which work through file pickers (BrowseForPath), and Start over,
+// whose welcome screen imports Windows 11's and Windows 10's Start.
+void FillLayoutFileRows(xc::StackPanel const& rows) {
     rows.Children().Append(SettingsHeading(L"Layout file"));
     // Opens a picker of `kind` for the dialog, handing its path to `picked`.
     auto browse = [](int kind, std::function<void(std::wstring const&)> picked) {
@@ -25112,27 +25110,6 @@ void FillLayoutFileRows(xc::StackPanel const& rows, bool grid) {
               L"layout with it.",
               &g_importNote)));
     rows.Children().Append(RowCard(
-        L"Import Windows 11 Start", L"",
-        DialogButton(L"Import...", false, [] {
-            ImportWindowsPins(g_dialogSpec);
-        }),
-        0,
-        noted(L"Adds the apps pinned in Windows' own Start as a tile group, "
-              L"or replaces your groups with them.",
-              &g_windowsPinsNote)));
-    auto windows10 = DialogButton(L"Import...", false, [] {
-        ImportWindows10Start(g_dialogSpec, L"");
-    });
-    windows10.IsEnabled(grid);
-    rows.Children().Append(RowCard(
-        L"Import Windows 10 Start", L"", windows10, 0,
-        noted(grid ? L"Adds the tile groups of Windows 10's Start on this PC, "
-                     L"as ExplorerPatcher shows it, or replaces your groups "
-                     L"with them."
-                   : L"This PC has no Windows 10 tile grid. Import a "
-                     L"LayoutModification.xml with Import layout instead.",
-              &g_windows10Note)));
-    rows.Children().Append(RowCard(
         L"Start over",
         L"Replaces every group with tiles from where you choose.",
         DialogButton(L"Start over...", false, [] {
@@ -25173,10 +25150,8 @@ void ShowCustomizeStart() {
     // Set once OK or Cancel ends the dialog, as the picture box can still
     // commit after that, as it loses focus.
     auto done = std::make_shared<bool>(false);
-    // Read once, as the rows refill on every theme or style preview.
-    bool grid = CountTileGridTiles() > 0;
     auto page = std::make_shared<SettingsPage>();
-    page->fill = [done, cells, tileCells, grid](xc::StackPanel const& rows) {
+    page->fill = [done, cells, tileCells](xc::StackPanel const& rows) {
         // Makes kChoices[`ci`]'s dropdown, which previews each pick.
         auto choice = [](int ci) {
             std::vector<std::wstring> names;
@@ -25311,7 +25286,7 @@ void ShowCustomizeStart() {
                              [cells, tileCells](int v) {
                 PreviewGroupCells(v ? 8 : 6, cells, *tileCells);
             })));
-        FillLayoutFileRows(rows, grid);
+        FillLayoutFileRows(rows);
         rows.Children().Append(SettingsHeading(L"More settings"));
         // Each label names the toggle ReadStartSettings, TrackDocsOn,
         // UpdateCompanionButton or OnColorValuesChanged follows; Launch
@@ -25386,8 +25361,6 @@ void ShowCustomizeStart() {
     };
     g_exportNote.clear();
     g_importNote.clear();
-    g_windowsPinsNote.clear();
-    g_windows10Note.clear();
     ShowSettings(L"Customize Start", page);
 }
 
@@ -26288,6 +26261,9 @@ winrt::event_token g_visibilityToken{};
 // Set while Start's visuals wait at the open animation's start values for
 // the opening, and the timer that rests them if no opening comes.
 bool g_openPrimed = false;
+// When Fade and zoom last started, so the activation after an uncloak that
+// started it does not start it again.
+ULONGLONG g_openPlayedAt = 0;
 DispatcherTimer g_openRestTimer{nullptr};
 // Openings LogOpenMotion has traced since injecting, and its frame handler.
 int g_motionTraces = 0;
@@ -26420,20 +26396,27 @@ void ArmOpenRest() {
 // OPEN ANIMATION PLAYER
 // Plays Fade and zoom on an opening DetectOpening found: Start's root fades
 // in while the tile area and All apps list zoom from 0.9 to full size, in
-// 250ms, easing out; rests Start instead when Fade and zoom is off.
-void PlayOpenAnimation() {
+// 250ms, easing out; rests Start instead when Fade and zoom is off. `by`
+// names the signal, the uncloak or the activation, for the log.
+void PlayOpenAnimation(wchar_t const* by) {
     if (!DecideOpenAnimation()) {
         if (g_openPrimed) PoseOpening(false);
         return;
     }
+    ULONGLONG now = GetTickCount64();
+    if (!g_openPrimed && g_openPlayedAt && now - g_openPlayedAt < 1000) {
+        return;
+    }
+    g_openPlayedAt = now;
+    Log(L"[openanim] playing, started by %s", by);
     try {
         auto zooms = PoseOpening(true);
         g_openPrimed = false;
         auto root =
             Hosting::ElementCompositionPreview::GetElementVisual(g_root);
         auto compositor = root.Compositor();
-        auto ease = compositor.CreateCubicBezierEasingFunction({0.1f, 0.9f},
-                                                               {0.2f, 1});
+        // Fluent's decelerate curve, as a steeper one looked like a pop.
+        auto ease = compositor.CreateCubicBezierEasingFunction({0, 0}, {0, 1});
         auto fade = compositor.CreateScalarKeyFrameAnimation();
         fade.InsertKeyFrame(0, 0);
         fade.InsertKeyFrame(1, 1, ease);
@@ -26560,17 +26543,24 @@ void MarkHidden(wchar_t const* signal) {
 
 
 // CLOAK WATCHER
-// Watches every window cloak and marks Start hidden when the shell cloaks
-// Start's CoreWindow, which is how it closes without hiding the window.
-void CALLBACK WatchCloak(HWINEVENTHOOK, DWORD, HWND hwnd, LONG idObject, LONG,
-                         DWORD, DWORD) {
+// Watches every window cloak and uncloak: marks Start hidden when the shell
+// cloaks Start's CoreWindow, which is how it closes without hiding the
+// window, and starts a primed Fade and zoom as it uncloaks.
+void CALLBACK WatchCloak(HWINEVENTHOOK, DWORD event, HWND hwnd, LONG idObject,
+                         LONG, DWORD, DWORD) {
     WCHAR cls[64];
     // Tooltip and flyout windows are cloaked too, and must not count.
-    if (idObject == OBJID_WINDOW &&
-        GetWindowThreadProcessId(hwnd, nullptr) == GetCurrentThreadId() &&
-        GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) &&
-        wcscmp(cls, kCoreWindowClass) == 0) {
+    if (idObject != OBJID_WINDOW ||
+        GetWindowThreadProcessId(hwnd, nullptr) != GetCurrentThreadId() ||
+        !GetClassNameW(hwnd, cls, ARRAYSIZE(cls)) ||
+        wcscmp(cls, kCoreWindowClass) != 0) {
+        return;
+    }
+    if (event == EVENT_OBJECT_CLOAKED) {
         MarkHidden(L"cloak");
+    } else if (g_openPrimed && !g_unloading) {
+        // Before the activation, which can come after Windows' slide up.
+        PlayOpenAnimation(L"uncloak");
     }
 }
 
@@ -26583,7 +26573,7 @@ void WatchOpenings() {
     // System-wide, since the shell may cloak Start from its own process.
     if (!g_cloakHook) {
         g_cloakHook =
-            SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_CLOAKED, nullptr,
+            SetWinEventHook(EVENT_OBJECT_CLOAKED, EVENT_OBJECT_UNCLOAKED, nullptr,
                             WatchCloak, 0, 0, WINEVENT_OUTOFCONTEXT);
     }
     if (!g_visibilityToken) {
@@ -28966,7 +28956,7 @@ void Inject() {
                 deactivatedAt = 0;
                 if (opened) {
                     // First, so the fade starts before the refits below.
-                    PlayOpenAnimation();
+                    PlayOpenAnimation(L"activation");
                     LogOpenMotion();
                     // The fallback for app changes no watcher reported.
                     RequestAppsRefresh(kAskOpen);

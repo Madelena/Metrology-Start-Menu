@@ -61,6 +61,8 @@ TEST(NameKind_SpotsIdsAndResources) {
     CHECK_EQ(std::wstring(NameKind(L"MS-RESOURCE:Pin")), std::wstring(L"resource"));
     CHECK_EQ(std::wstring(NameKind(L"@shell32.dll,-21")), std::wstring(L"resource"));
     CHECK(LooksLikeId(L"3F2504E0-4F89-11D3-9A0C-0305E82C3301"));
+    CHECK(LooksLikeId(L"ms-gamingoverlay://kglobalcommand/togglerecording"));
+    CHECK(!LooksLikeId(L"See https://example.com for more"));
     CHECK(LooksLikeId(L"{3f2504e0-4f89-11d3-9a0c-0305e82c3301}"));
     CHECK(LooksLikeId(L"::{3F2504E0-4F89-11D3-9A0C-0305E82C3301}"));
     CHECK(LooksLikeId(L"0123456789abcdef0123456789ABCDEF"));
@@ -159,21 +161,24 @@ TEST(JumpTileId_StableAndPrivate) {
 
 
 // JUMP PICK TEST
-// Checks Pin a recent file's and Pin a task's choices, each of its own kind in
-// menu order without those already pinned, and that ids parse back.
+// Checks Pin a recent file's and Pin a task's choices, split by the Tasks
+// category in menu order without those already pinned, and that ids parse back.
 TEST(JumpPickChoices_ListsUnpinnedAndParsesBack) {
     JumpData data;
     data.categories = {
         {L"Recent", kJumpRecent,
          {{L"A.txt", true, L"", L"c:\\a.txt"}, {L"B.txt", true, L"", L"c:\\b.txt"}}},
         {L"Tasks", kJumpTasks, {{L"New window", false, L"", L"New window|x||"}}},
+        // A recent file kept as a link, as Office keeps them.
+        {L"Frequent", kJumpFrequent, {{L"C.docx", false, L"", L"C.docx|y||"}}},
     };
     std::set<std::wstring> pinned{JumpTileId(L"App", L"c:\\b.txt")};
     using Choices = std::vector<std::pair<std::wstring, std::wstring>>;
-    CHECK(JumpPickChoices(data, L"App", pinned, false) == (Choices{{L"0/0", L"A.txt"}}));
+    CHECK(JumpPickChoices(data, L"App", pinned, false) ==
+          (Choices{{L"0/0", L"A.txt"}, {L"2/0", L"C.docx"}}));
     CHECK(JumpPickChoices(data, L"App", pinned, true) ==
           (Choices{{L"1/0", L"New window"}}));
-    CHECK(JumpPickChoices(data, L"Other", pinned, false).size() == 2);
+    CHECK(JumpPickChoices(data, L"Other", pinned, false).size() == 3);
     pinned.insert(JumpTileId(L"App", L"New window|x||"));
     CHECK(JumpPickChoices(data, L"App", pinned, true).empty());
     size_t c = 9, e = 9;

@@ -130,7 +130,7 @@ below damages the layout, close Start, copy the backup over
 - [ ] Customize Start shows Appearance (Theme, Tile style, Tile blur,
       Tile backplate, Background, Icon style, Live tile animation, Open
       animation), Layout (Group columns, Tiles per group), Layout file (Export layout, Import layout, Import
-      Windows 11 Start, Import Windows 10 Start, Start over) and More
+      Start over) and More
       settings (the two Windows settings rows) headings.
 - [ ] Customize Start, Export layout: Export... opens a save picker in
       Documents offering "Metrology layout.json"; save, and the row says
@@ -165,18 +165,15 @@ below damages the layout, close Start, copy the backup over
       layout.bad.json and the welcome screen shows.
 - [ ] Start over, then Escape on the welcome screen: the layout is as it
       was.
-- [ ] Customize Start, Import Windows 11 Start, Import...: within a few
-      seconds the Import layout dialog counts the pinned apps found; Add its
-      groups adds a Pinned group of Medium tiles in Windows' Pinned order.
-      The log's `[import]` lines name the pins left out, and list Start's
-      item lists.
-- [ ] Customize Start, Import Windows 10 Start, on a PC where
-      ExplorerPatcher's Windows 10 Start has tiles: Import... opens the
-      Import layout dialog counting its groups and tiles; Replace my layout
-      puts the groups in their group columns, each tile at its size and
-      place as Windows 10 showed them. The log's `[import]` line for the
-      tile grid lists no other tile fields. On a PC without one, the row is
-      greyed out and says why.
+- [ ] Start over, Import from Windows 11 Start: within a few seconds the
+      groups become one Pinned group of Medium tiles in Windows' Pinned
+      order. The log's `[import]` lines name the pins left out, and list
+      Start's item lists.
+- [ ] Start over, Import from Windows 10 Start, on a PC where
+      ExplorerPatcher's Windows 10 Start has tiles: the groups take their
+      group columns, each tile at its size and place as Windows 10 showed
+      them. The log's `[import]` line for the tile grid lists no other tile
+      fields. On a PC without one, the choice is greyed out and says why.
 - [ ] Customize Start, Import..., pick a `LayoutModification.xml` from
       Windows 10's `Export-StartLayout`: its groups import with their names,
       tile sizes and places, the groups taking the group columns in turn;

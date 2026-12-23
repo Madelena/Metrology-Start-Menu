@@ -167,7 +167,7 @@ update breaks something.
   first; its desktop id variant answers E_NOTIMPL. The file is
   `{"pinnedList":[...]}` of `packagedAppId`, `desktopAppId` and
   `desktopAppLink` (a `.lnk` path with environment variables), flat, with
-  no folders. `ImportWindowsPins` uses it, Export-StartLayout in PowerShell
+  no folders. The welcome screen uses it, Export-StartLayout in PowerShell
   if the class fails in Start. Whether Start's own tree holds the folders is
   unknown; `SurveyStartItems` logs its item lists.
 - **Windows 10 tile grid:** Windows 10's Start, which ExplorerPatcher runs on

@@ -390,8 +390,8 @@ differ from their default:
   shortcut's app id or target, or its name (`MatchStartPin`).
 - **Windows 11's pins.** `ReadWindowsPins` exports Windows' Pinned list
   (`ExportStartPins`, see CLAUDE.md, "Pinned list") and parses it
-  (`ParseStartPins`); `ImportWindowsPins` offers the apps as one group
-  through the same Import layout dialog, with `kImportGroups` for Replace.
+  (`ParseStartPins`); the welcome screen applies the apps as one group
+  with `kImportGroups`.
 - **Windows 10's layouts.** `ReadWindows10Start` reads either Start's own
   tile grid from the CloudStore (`ReadTileGridBlob`, `ParseTileGrid` with
   its `BondReader`, see CLAUDE.md, "Windows 10 tile grid") or a
