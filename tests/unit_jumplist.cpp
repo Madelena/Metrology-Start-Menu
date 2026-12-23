@@ -2,7 +2,8 @@
 // JUMP LIST TESTS
 // =============================================================================
 // Pins how Jump List names are loaded and judged, the recent items trace's
-// registry diff and the icon pixels and files; included by run.cpp.
+// registry diff, the icon pixels and files, Jump List tile ids, the picker's
+// choices and which saved tasks may run; included by run.cpp.
 
 
 // Package full name the resource tests load from; no such package exists.
@@ -186,4 +187,47 @@ TEST(JumpPickChoices_ListsUnpinnedAndParsesBack) {
                                L"Co.App!App", L"99999999/9999"}) {
         CHECK(!ParseJumpPick(bad, c, e));
     }
+}
+
+
+// TARGET NAME TEST
+// Checks that a link's target names its entry only when it is not the app
+// itself: never an exe, an AUMID or an AppsFolder item (#116).
+TEST(TargetNamesEntry_RefusesTheAppItself) {
+    std::wstring phone = L"Microsoft.YourPhone_8wekyb3d8bbwe!App";
+    CHECK(!TargetNamesEntry(L"c:\\apps\\discord\\discord.exe", L"Discord.exe", L""));
+    CHECK(!TargetNamesEntry(L"c:\\apps\\discord\\discord.exe", L"Discord", L""));
+    CHECK(!TargetNamesEntry(L"", phone, phone));
+    CHECK(!TargetNamesEntry(L"", L"Co.Mail_8w!App", L"Other!App"));
+    CHECK(!TargetNamesEntry(L"::{4234d49b-0245-4df3-b780-3893943456e1}\\" + Lower(phone),
+                            L"Phone Link", phone));
+    CHECK(!TargetNamesEntry(L"c:\\a\\co.app!app", L"Phone Link", L"Co.App!App"));
+    CHECK(!TargetNamesEntry(L"c:\\report.docx", L"", L"Co.App!App"));
+    CHECK(!TargetNamesEntry(L"c:\\report.docx", L"ms-resource:Pin", L"Co.App!App"));
+    CHECK(TargetNamesEntry(L"c:\\users\\me\\report.docx", L"Report.docx", L"Co.App!App"));
+    CHECK(TargetNamesEntry(L"c:\\users\\me\\notes", L"Notes", L""));
+    CHECK(TargetNamesEntry(L"", L"Hello! World", L""));
+}
+
+
+// JUMP TARGET TEST
+// Checks which saved task targets count as the app's own: its exe, or what
+// is beside or below it, unless the exe is one of Windows' own.
+TEST(JumpTargetInApp_AllowsOnlyTheAppsFolder) {
+    std::wstring win = L"C:\\Windows";
+    std::wstring co = L"C:\\Apps\\Co\\Co.exe";
+    CHECK(JumpTargetInApp(L"c:\\apps\\co\\co.exe", co, win));
+    CHECK(JumpTargetInApp(L"C:\\Apps\\Co\\app-2\\Co.exe", co, win));
+    CHECK(JumpTargetInApp(L"C:\\Apps\\Co\\Update.exe", co, win));
+    CHECK(!JumpTargetInApp(L"C:\\Apps\\Co\\..\\Other.exe", co, win));
+    CHECK(!JumpTargetInApp(L"C:\\Apps\\Cobalt\\Co.exe", co, win));
+    CHECK(!JumpTargetInApp(L"C:\\Windows\\System32\\cmd.exe", co, win));
+    CHECK(!JumpTargetInApp(L"C:/Apps/Co/Co.exe", co, win));
+    CHECK(!JumpTargetInApp(L"", co, win));
+    CHECK(!JumpTargetInApp(L"C:\\Apps\\Co\\Co.exe", L"", win));
+    CHECK(!JumpTargetInApp(L"C:\\Apps\\Co\\Co.exe", L"Co.exe", win));
+    std::wstring notepad = L"C:\\Windows\\System32\\notepad.exe";
+    CHECK(JumpTargetInApp(notepad, notepad, win));
+    CHECK(!JumpTargetInApp(L"C:\\Windows\\System32\\cmd.exe", notepad, win));
+    CHECK(!JumpTargetInApp(L"C:\\Windows\\cmd.exe", L"C:\\Windows\\notepad.exe", win));
 }

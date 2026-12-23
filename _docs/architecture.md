@@ -361,24 +361,30 @@ Windows' `ShowAllAppsSection`, run by `LoadLayout` and
   `GetJumpList`, which waits up to `kJumpWait` for a fresh read;
   `OpenJumpEntry` launches on the jump thread, which holds the entries'
   COM objects. The jump thread also reads each entry's icon
-  (`ReadJumpIcons`) and saves it as a PNG in
+  (`FillJumpIcons`) and saves it as a PNG in
   `%LOCALAPPDATA%\MetrologyStartMenu\jumpicons` under a hash of its pixels
   (`SaveJumpIcon`), since `BitmapIcon`, the only menu icon system XAML draws
   in color, loads only from a URI; `PruneJumpIcons` deletes those unused for
   30 days. A menu re-reads a Jump List when Windows' recent items setting
   (`TrackDocsOn`) has changed since its last read. Each entry has its own
   `ContextFlyout` (`JumpEntryMenu`), and Pin a recent file... and Pin a
-  task... under More (`AddJumpPickItems`, `ShowJumpPicker`) list them all; either queues `RequestJumpPin`, whose
-  `PinJumpEntry` copies what a later launch needs out of the kept COM object
-  into a `JumpPin` (`DescribeJumpPin`), saves the entry's icon at tile size
-  in the sites folder, and hands both to `AddJumpTile` on the UI thread. A
-  Jump List tile, `jump:` and a hash of its app and entry (`JumpTileId`),
-  keeps its `JumpPin` under `jump` in layout.json; `RunJumpTile` opens a file
-  with `OpenJumpFile` and a task through a link made again (`MakeJumpLink`),
-  and `CheckJumpTiles` marks the files gone on each opening (`g_jumpGone`). `AddAppItems` adds More from the shell's verbs
-  (`ReadAppActions`), with Uninstall last inside it. `AddTaskbarItem` reads
-  `GetTaskbarState`, and `RequestTaskbarPin` queues a change (see
-  CLAUDE.md, "Taskbar pinning").
+  task... under More (`AddJumpPickItems`, `ShowJumpPicker`) list them all;
+  either queues `RequestJumpPin`, whose `PinJumpEntry` finds the entry in
+  the kept reads (`FindKeptEntry`, by its key once its own read is gone),
+  copies what a later launch needs out of its COM object into a `JumpPin`
+  (`DescribeJumpPin`), saves the entry's icon at tile size in the sites
+  folder, and hands both to `AddJumpTile` on the UI thread. A Jump List
+  tile, `jump:` and a hash of its app and entry (`JumpTileId`), keeps its
+  `JumpPin` under `jump` in layout.json; `RunJumpTile` opens a file with
+  `OpenJumpFile` and a task through a link made again (`MakeJumpLink`), and
+  `CheckJumpTiles` marks the files gone on each opening (`g_jumpGone`).
+  Since layout.json can come from anyone, `RunJumpTile` never opens a file
+  of a dangerous type, and `CheckJumpTask` runs a task only as its app's:
+  a packaged app's by activation context alone, a desktop app's only on a
+  target inside its exe's folder (`JumpTargetInApp`).
+  `AddAppItems` adds More from the shell's verbs (`ReadAppActions`), with
+  Uninstall last inside it. `AddTaskbarItem` reads `GetTaskbarState`, and
+  `RequestTaskbarPin` queues a change (see CLAUDE.md, "Taskbar pinning").
 - **Start settings.** `WatchStartSettings` arms notifications on the
   registry keys; the worker reads them (`ReadStartSettings`), and
   `ApplyPendingStart` rebuilds the rail (`RebuildRail`) and reconciles the

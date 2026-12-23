@@ -4877,7 +4877,7 @@ enum JumpKind { kJumpPinned, kJumpCustom, kJumpFrequent, kJumpRecent, kJumpTasks
 struct JumpEntry {
     std::wstring name;
     bool file = false;  // a file or folder, else a task or other link
-    std::wstring icon;  // its icon's PNG as a file URI (ReadJumpIcons), or ""
+    std::wstring icon;  // its icon's PNG as a file URI (FillJumpIcons), or ""
     std::wstring key;   // spots repeats and keys the icon cache (DescribeJumpObject)
 };
 
@@ -4924,6 +4924,7 @@ struct JumpTask {
     int action = kJumpOpen;
     uint64_t group = 0;  // the Group::key a pin goes to, 0 for the first group
     std::shared_ptr<JumpPin const> saved;
+    std::wstring key;  // the entry's JumpEntry::key, for once `gen` is gone
 };
 
 // What the jump thread keeps of one read to open its entries: the objects by
@@ -5084,12 +5085,21 @@ std::map<std::wstring, std::wstring> ReadRecentItemsKeys() {
 // RECENT ITEMS TRACER
 // Logs, under [trackdocs], the recent items values as first read, then every
 // value in their keys that changed since the last read, so that flipping the
-// toggle and opening a menu shows which value it writes; jump thread only.
+// toggle and opening a menu shows which value it writes; at most once a
+// second, as each tile's prefetch reads; jump thread only.
 //
 // TODO: remove once #99 knows the value this build's toggle writes.
 void TraceRecentItemsKeys(bool track) {
     static std::optional<std::map<std::wstring, std::wstring>> last;
+    static ULONGLONG readAt = 0;
+    ULONGLONG tick = GetTickCount64();
+    if (last && tick - readAt < 1000) return;
+    readAt = tick;
     auto now = ReadRecentItemsKeys();
+    // Start rewrites these as it pleases, which would bury the one change sought.
+    std::erase_if(now, [](auto const& kv) {
+        return kv.first.starts_with(L"Start\\SearchBoxOffset");
+    });
     if (!last) {
         for (auto const& [name, value] : now) {
             if (IsRecentItemsValue(name)) {
@@ -5133,7 +5143,7 @@ bool IsResourceString(std::wstring const& s) {
 }
 
 
-// ID TEXT TESTER
+// ID LOOK TESTER
 // Tests whether a name is an id rather than words: a GUID, braced or not and
 // after an optional "::", or 32 or more hex digits.
 bool LooksLikeId(std::wstring s) {
@@ -5286,13 +5296,62 @@ std::wstring JumpFileName(IShellItem* item, std::wstring* trace) {
 }
 
 
+// AppsFolder's CLSID, which a link to an installed app targets as
+// "::{AppsFolder}\<id>".
+constexpr std::wstring_view kAppsFolderParsing = L"::{4234d49b-0245-4df3-b780-3893943456e1}";
+
+
+// TARGET NAME TESTER
+// Tests whether a link's target's display name `name` names the entry, not
+// the app `appId` whose Jump List it is: false for an exe, an AUMID, an
+// AppsFolder item, or a name NameKind does not call readable.
+//
+// Example: "Discord.exe", "Microsoft.YourPhone_8wekyb3d8bbwe!App" and a
+// target of "::{4234d49b-...}\Co.App!App" are refused; "Report.docx" passes.
+bool TargetNamesEntry(std::wstring const& target, std::wstring const& name,
+                      std::wstring const& appId) {
+    if (wcscmp(NameKind(name), L"name")) return false;
+    std::wstring t = Lower(target), n = Lower(name), a = Lower(appId);
+    if (t.ends_with(L".exe") || n.ends_with(L".exe")) return false;
+    if (t.starts_with(kAppsFolderParsing)) return false;
+    // "Family_hash!App" is a packaged app's id, never words.
+    if (n.find(L'!') != std::wstring::npos && n.find(L' ') == std::wstring::npos) {
+        return false;
+    }
+    return a.empty() || (n != a && t != a && !t.ends_with(L"\\" + a));
+}
+
+
+// PROPERTY KEY LISTER
+// Lists the keys a property store holds a value for, as "{fmtid},pid", for
+// the [jumpname] trace; never the values, which can be personal.
+std::wstring StoreKeys(IPropertyStore* store) {
+    DWORD n = 0;
+    if (!store || FAILED(store->GetCount(&n))) return L"none";
+    std::wstring keys;
+    for (DWORD i = 0; i < n; i++) {
+        PROPERTYKEY key;
+        if (FAILED(store->GetAt(i, &key))) continue;
+        wchar_t guid[40] = {};
+        StringFromGUID2(key.fmtid, guid, ARRAYSIZE(guid));
+        keys += (keys.empty() ? L"" : L";") + std::wstring(guid) + L"," +
+                std::to_wstring(key.pid);
+    }
+    return keys.empty() ? L"none" : keys;
+}
+
+
 // JUMP OBJECT DESCRIBER
-// Describes a Jump List object for the menu, filling its name, whether it is
-// a file, and its key, which spots repeats; false for separators and those
-// with no readable name. `trace`, when given, gets how the name was found for
-// the [jumpname] trace, never the name.
-bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
-                        JumpEntry& entry, std::wstring* trace = nullptr) {
+// Describes a Jump List object of read `objs` for the menu, filling its
+// name, whether it is a file, and its key, which spots repeats and makes a
+// pinned entry's tile id; false for separators and those with no readable
+// name. `trace`, when given, gets how the name was found, never the name.
+//
+// TODO: Phone Link's, Wino Mail's and Discord's links have no title, and
+// are left out until the trace's key list shows where the taskbar reads
+// their names from (#116).
+bool DescribeJumpObject(IUnknown* unk, JumpObjects const& objs, JumpEntry& entry,
+                        std::wstring* trace = nullptr) {
     PWSTR str = nullptr;
     std::wstring& key = entry.key;
     winrt::com_ptr<IShellItem> item;
@@ -5314,37 +5373,56 @@ bool DescribeJumpObject(IUnknown* unk, std::wstring const& package,
         PropVariantClear(&v);
         if (separator) return false;
     }
+    // Loads `raw` and keeps it only if it reads as words.
+    auto readable = [&](std::wstring const& raw) {
+        std::wstring s = LoadIndirect(raw, objs.package);
+        return wcscmp(NameKind(s), L"name") ? std::wstring() : s;
+    };
     std::wstring title = StoreString(store.get(), kPkeyTitle);
-    entry.name = LoadIndirect(title, package);
+    entry.name = readable(title);
+    // INFOTIPSIZE, the longest description a link holds.
+    wchar_t buf[1024] = {};
+    std::wstring description;
+    if (SUCCEEDED(link->GetDescription(buf, ARRAYSIZE(buf)))) description = buf;
+    if (entry.name.empty()) entry.name = readable(description);
     if (trace) {
-        *trace = std::wstring(L"link title=") +
-                 (title.empty()                ? L"empty"
-                  : title.starts_with(L"@")    ? L"@"
-                  : IsResourceString(title)    ? L"ms-resource"
-                                               : L"text") +
-                 L" loaded=" + (entry.name != title ? L"1" : L"0") +
+        // Names what kind of text a raw string is.
+        auto kind = [](std::wstring const& s) {
+            return s.empty()               ? L"empty"
+                   : s.starts_with(L"@")   ? L"@"
+                   : IsResourceString(s)   ? L"ms-resource"
+                                           : L"text";
+        };
+        buf[0] = 0;
+        link->GetArguments(buf, ARRAYSIZE(buf));
+        *trace = std::wstring(L"link title=") + kind(title) + L" description=" +
+                 kind(description) + L" args=" + (buf[0] ? L"1" : L"0") +
                  L" got=" + NameKind(entry.name);
+        if (title.empty()) *trace += L" keys=" + StoreKeys(store.get());
     }
-    if (wcscmp(NameKind(entry.name), L"name")) entry.name.clear();
     std::wstring target;
     PIDLIST_ABSOLUTE pidl = nullptr;
     if (SUCCEEDED(link->GetIDList(&pidl)) && pidl) {
-        if (entry.name.empty() &&
-            SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_NORMALDISPLAY, &str))) {
-            entry.name = str;
-            CoTaskMemFree(str);
-            if (trace) *trace += std::wstring(L" target=") + NameKind(entry.name);
-            if (wcscmp(NameKind(entry.name), L"name")) entry.name.clear();
-        }
         if (SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_DESKTOPABSOLUTEPARSING, &str))) {
             target = Lower(str);
             CoTaskMemFree(str);
         }
+        // A target names the entry only when it is not the app itself, such
+        // as a document; an app's own name is the same on every entry.
+        if (entry.name.empty() &&
+            SUCCEEDED(SHGetNameFromIDList(pidl, SIGDN_NORMALDISPLAY, &str))) {
+            std::wstring name = str;
+            CoTaskMemFree(str);
+            bool names = TargetNamesEntry(target, name, objs.appId);
+            if (trace) *trace += std::wstring(L" target=") + (names ? L"used" : L"app");
+            if (names) entry.name = name;
+        }
         CoTaskMemFree(pidl);
     }
-    // A packaged app's links all target the app and differ only in title and
-    // activation context, so a repeat must match in all four.
-    key = entry.name + L"|" + target + L"|" +
+    // The raw title, not the loaded name, so that a pinned task keeps its tile
+    // id across a change of display language; a packaged app's links all
+    // target the app, so a repeat must also match in the rest.
+    key = title + L"|" + description + L"|" + target + L"|" +
           StoreString(store.get(), kPkeyLinkArguments) + L"|" +
           StoreString(store.get(), kPkeyActivationContext);
     if (trace) *trace += entry.name.empty() ? L" dropped" : L" shown";
@@ -5664,7 +5742,7 @@ void PruneJumpIcons() {
 // JUMP ICON FILLER
 // Fills each entry's icon with its PNG's URI (SaveJumpIcon), read at 16 DIPs
 // for Start's DPI, through `cache`, by size and entry key, "" for none.
-void ReadJumpIcons(JumpData& data, JumpObjects const& objs,
+void FillJumpIcons(JumpData& data, JumpObjects const& objs,
                    std::map<std::wstring, std::wstring>& cache) {
     int px = std::max(16, (int)std::lround(16.0 * WindowDpi(FindStartWindow()) / 96));
     if (cache.size() > kJumpIconCacheMax) {
@@ -5694,7 +5772,7 @@ void ReadJumpIcons(JumpData& data, JumpObjects const& objs,
 // JUMP LIST READER
 // Reads an app's Jump List in menu order: Pinned, the app's own categories
 // (custom ones, Frequent, Recent) or Windows' default Recent when it set none,
-// then Tasks, with their icons through `icons` (ReadJumpIcons); leaves out
+// then Tasks, with their icons through `icons` (FillJumpIcons); leaves out
 // all but Tasks, which holds no files or history, while TrackDocsOn is off.
 JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs,
                       std::map<std::wstring, std::wstring>& icons) {
@@ -5725,7 +5803,7 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs,
             if (FAILED(list->GetAt(i, IID_PPV_ARGS(unk.put()))) || !unk) {
                 continue;
             }
-            bool named = DescribeJumpObject(unk.get(), objs.package, entry,
+            bool named = DescribeJumpObject(unk.get(), objs, entry,
                                             trace ? &how : nullptr);
             if (trace && !how.empty()) {
                 Log(L"[jumpname] %s, category kind %d, entry %u: %s", who.c_str(),
@@ -5791,7 +5869,7 @@ JumpData ReadJumpList(std::wstring const& id, JumpObjects& objs,
     }
     if (logged) traced.insert(appId);
     TrimJumpList(data, objs);
-    ReadJumpIcons(data, objs, icons);
+    FillJumpIcons(data, objs, icons);
     size_t items = 0;
     for (auto const& c : data.categories) items += c.entries.size();
     Log(L"[jumplist] %s -> appid %s: %zu items", id.c_str(), appId.c_str(), items);
@@ -5968,26 +6046,52 @@ bool InvokeJumpLink(IUnknown* unk) {
 }
 
 
+// KEPT ENTRY FINDER
+// Finds the object a JumpTask names among the kept reads, and the read in
+// `objs`: by its place in read `gen`, else, once that read is gone, by its
+// key in the newest read; null when neither holds it.
+IUnknown* FindKeptEntry(JumpTask const& task,
+                        std::map<std::wstring, std::deque<JumpObjects>> const& objects,
+                        JumpObjects const*& objs) {
+    objs = nullptr;
+    auto it = objects.find(task.id);
+    if (it == objects.end() || it->second.empty()) return nullptr;
+    for (auto const& o : it->second) {
+        if (o.gen != task.gen) continue;
+        objs = &o;
+        if (task.category < o.lists.size() && task.entry < o.lists[task.category].size()) {
+            return o.lists[task.category][task.entry].get();
+        }
+        return nullptr;
+    }
+    if (task.key.empty()) return nullptr;
+    // A menu or picker left open while Start reopened outlives kJumpKeep reads.
+    objs = &it->second.front();
+    for (auto const& list : objs->lists) {
+        for (auto const& unk : list) {
+            JumpEntry entry;
+            DescribeJumpObject(unk.get(), *objs, entry);
+            if (entry.key == task.key) return unk.get();
+        }
+    }
+    return nullptr;
+}
+
+
 // JUMP ENTRY LAUNCHER
 // Launches the entry a menu click asked for, from whichever kept read its
-// menu was built from, then closes Start on the UI thread.
+// menu was built from (FindKeptEntry), then closes Start on the UI thread.
 void LaunchJumpEntry(JumpTask const& task,
                      std::map<std::wstring, std::deque<JumpObjects>> const& objects) {
     if (g_unloading) {
         return;
     }
     JumpObjects const* objs = nullptr;
-    if (auto it = objects.find(task.id); it != objects.end()) {
-        for (auto const& o : it->second) {
-            if (o.gen == task.gen) objs = &o;
-        }
-    }
-    if (!objs || task.category >= objs->lists.size() ||
-        task.entry >= objs->lists[task.category].size()) {
-        Log(L"[jumplist] %s: entry gone, its read is no longer kept", task.id.c_str());
+    IUnknown* unk = FindKeptEntry(task, objects, objs);
+    if (!unk) {
+        Log(L"[jumplist] %s: entry gone, no kept read holds it", task.id.c_str());
         return;
     }
-    IUnknown* unk = objs->lists[task.category][task.entry].get();
     winrt::com_ptr<IShellItem> item;
     bool ok = SUCCEEDED(unk->QueryInterface(IID_PPV_ARGS(item.put())))
                   ? OpenJumpFile(task.id, objs->appId, item.get())
@@ -6146,28 +6250,23 @@ bool ParseJumpPick(std::wstring const& pick, size_t& category, size_t& entry) {
 
 // JUMP ENTRY PINNER
 // Pins the entry a Pin to Start asked for, from whichever kept read its menu
-// or dialog was built from: describes it (DescribeJumpPin), saves its icon at
-// a tile's size beside the website icons, which PruneSiteIcons keeps while a
-// tile uses it, and hands both to AddJumpTile on the UI thread.
+// or dialog was built from (FindKeptEntry): describes it (DescribeJumpPin),
+// saves its icon at a tile's size beside the website icons, which
+// PruneSiteFiles keeps while a tile uses it, and hands both to AddJumpTile on
+// the UI thread.
 void PinJumpEntry(JumpTask const& task,
                   std::map<std::wstring, std::deque<JumpObjects>> const& objects) {
     JumpObjects const* objs = nullptr;
-    if (auto it = objects.find(task.id); it != objects.end()) {
-        for (auto const& o : it->second) {
-            if (o.gen == task.gen) objs = &o;
-        }
-    }
-    if (!objs || task.category >= objs->lists.size() ||
-        task.entry >= objs->lists[task.category].size()) {
-        Log(L"[jumppin] %s: entry gone, its read is no longer kept", task.id.c_str());
+    IUnknown* unk = FindKeptEntry(task, objects, objs);
+    if (!unk) {
+        Log(L"[jumppin] %s: entry gone, no kept read holds it", task.id.c_str());
         return;
     }
-    IUnknown* unk = objs->lists[task.category][task.entry].get();
     auto pin = std::make_shared<JumpPin>();
     pin->app = task.id;
     pin->appId = objs->appId;
     JumpEntry entry;
-    if (!DescribeJumpObject(unk, objs->package, entry) || !DescribeJumpPin(unk, *pin)) {
+    if (!DescribeJumpObject(unk, *objs, entry) || !DescribeJumpPin(unk, *pin)) {
         Log(L"[jumppin] %s: entry %zu/%zu cannot be pinned", task.id.c_str(),
             task.category, task.entry);
         return;
@@ -6178,7 +6277,8 @@ void PinJumpEntry(JumpTask const& task,
     HDC dc = GetDC(nullptr);
     AppEntry pixels;
     if (!layout.empty() && ReadJumpIcon(unk, px, dc, pixels)) {
-        // Held, so PruneSiteFiles cannot delete the file before a tile uses it.
+        // Held while SaveJumpIcon adopts or stamps the file, so that
+        // PruneSiteFiles' re-check sees it as new.
         std::lock_guard lock(g_siteIconMutex);
         icon = SaveJumpIcon(pixels, layout.substr(0, layout.rfind(L'\\')) + L"\\sites");
     }
@@ -6197,14 +6297,76 @@ void PinJumpEntry(JumpTask const& task,
 }
 
 
+// JUMP TARGET TESTER
+// Tests whether a saved task's target `target` is the app's own exe `exe`,
+// or, unless `exe` is in Windows' folder `windir`, a file beside or below it.
+//
+// Example: with exe "C:\Apps\Co\Co.exe", "C:\Apps\Co\app-2\Co.exe" passes
+// and "C:\Apps\Co\..\Other.exe" fails; with exe "C:\Windows\notepad.exe",
+// only that exe passes, not "C:\Windows\System32\cmd.exe".
+bool JumpTargetInApp(std::wstring const& target, std::wstring const& exe,
+                     std::wstring const& windir) {
+    std::wstring t = Lower(target), x = Lower(exe), w = Lower(windir);
+    if (t.empty() || x.empty() || t.find(L"..") != std::wstring::npos ||
+        t.find(L'/') != std::wstring::npos) {
+        return false;
+    }
+    if (t == x) return true;
+    size_t slash = x.rfind(L'\\');
+    if (slash == std::wstring::npos) return false;
+    std::wstring dir = x.substr(0, slash + 1);
+    // Beside an exe of Windows' own, a sibling could be any Windows program.
+    if (!w.empty() && dir.starts_with(w + L"\\")) return false;
+    return t.starts_with(dir);
+}
+
+
+// JUMP TASK CHECKER
+// Checks a Jump List tile's saved task against the app it names, and returns
+// what may run of it: a packaged app's task by its activation context alone,
+// or a desktop app's whose target is the app's (JumpTargetInApp); null for
+// anything else, as layout.json is a file anyone can hand the user.
+std::optional<JumpPin> CheckJumpTask(JumpPin const& pin) {
+    std::wstring package;
+    std::wstring appId = JumpAppId(pin.app, package);
+    winrt::com_ptr<IShellItem2> app;
+    ULONG modern = 0;
+    if (!pin.linkAppId.empty() && !_wcsicmp(pin.linkAppId.c_str(), appId.c_str()) &&
+        SUCCEEDED(SHCreateItemInKnownFolder(FOLDERID_AppsFolder, 0, appId.c_str(),
+                                            IID_PPV_ARGS(app.put()))) &&
+        SUCCEEDED(app->GetUInt32(kPkeyHostEnvironment, &modern)) && modern) {
+        // InvokeJumpLink activates the app; a link with no target runs nothing else.
+        JumpPin run;
+        run.linkAppId = appId;
+        run.context = pin.context;
+        return run;
+    }
+    std::wstring exe = ItemString(ParseAppItem(pin.app).get(), kPkeyLinkTarget);
+    wchar_t windir[MAX_PATH] = {};
+    GetWindowsDirectoryW(windir, ARRAYSIZE(windir));
+    if (!JumpTargetInApp(pin.target, exe, windir)) return std::nullopt;
+    JumpPin run = pin;
+    run.appId = appId;
+    return run;
+}
+
+
 // JUMP TILE RUNNER
 // Opens a Jump List tile's saved entry as its Jump List would, a file in the
 // app it came from (OpenJumpFile) and a task through its link made again
 // (MakeJumpLink), or with kJumpLocate shows the file in File Explorer, then
-// closes Start; logs the app, never the path.
+// closes Start; logs the app, never the path. A task runs only as far as
+// CheckJumpTask allows, and a file of a type Windows calls dangerous never
+// opens, since a layout file (#64's import) could name anything.
 void RunJumpTile(JumpTask const& task) {
     JumpPin const& pin = *task.saved;
     bool ok = false;
+    std::wstring package;
+    if (task.action != kJumpLocate && pin.file &&
+        AssocIsDangerous(PathFindExtensionW(pin.path.c_str()))) {
+        Log(L"[jumppin] %s refused: its file runs as a program", task.id.c_str());
+        return;
+    }
     if (task.action == kJumpLocate) {
         PIDLIST_ABSOLUTE pidl = nullptr;
         if (SUCCEEDED(SHParseDisplayName(pin.path.c_str(), nullptr, &pidl, 0, nullptr)) &&
@@ -6216,21 +6378,27 @@ void RunJumpTile(JumpTask const& task) {
         winrt::com_ptr<IShellItem> item;
         if (SUCCEEDED(SHCreateItemFromParsingName(pin.path.c_str(), nullptr,
                                                   IID_PPV_ARGS(item.put())))) {
-            ok = OpenJumpFile(pin.app, pin.appId, item.get());
+            // The app's id read now, not the saved one a layout file could set.
+            ok = OpenJumpFile(pin.app, JumpAppId(pin.app, package), item.get());
         }
     } else {
-        auto link = MakeJumpLink(pin);
+        auto run = CheckJumpTask(pin);
+        if (!run) {
+            Log(L"[jumppin] %s refused: its task is not its app's", task.id.c_str());
+            return;
+        }
+        auto link = MakeJumpLink(*run);
         ok = link && InvokeJumpLink(link.get());
         // A link made again may lack what the shell's own had, so a task on
         // a file system target also runs as its target and arguments.
-        bool path = pin.target.size() > 2 &&
-                    (pin.target[1] == L':' || pin.target.starts_with(L"\\\\"));
+        bool path = run->target.size() > 2 &&
+                    (run->target[1] == L':' || run->target.starts_with(L"\\\\"));
         if (!ok && path) {
             SHELLEXECUTEINFOW info{sizeof(info)};
             info.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_FLAG_LOG_USAGE;
-            info.lpFile = pin.target.c_str();
-            info.lpParameters = pin.args.empty() ? nullptr : pin.args.c_str();
-            info.lpDirectory = pin.dir.empty() ? nullptr : pin.dir.c_str();
+            info.lpFile = run->target.c_str();
+            info.lpParameters = run->args.empty() ? nullptr : run->args.c_str();
+            info.lpDirectory = run->dir.empty() ? nullptr : run->dir.c_str();
             info.nShow = SW_SHOWNORMAL;
             ok = ShellExecuteExW(&info);
         }
@@ -11506,6 +11674,12 @@ void Commit() {
 }
 
 
+// Jump List tiles whose file is gone, defined with CheckJumpTiles.
+extern std::set<std::wstring> g_jumpGone;
+// The opacity a Jump List tile whose file is gone is dimmed to (BuildTile).
+constexpr double kJumpGoneOpacity = 0.4;
+
+
 // DRAG FINISHER
 // Finishes a drag, dropped, cancelled or timed out: clears its state and the
 // drop preview, stops the edge scroll, undims the dragged tile, closes the
@@ -11513,6 +11687,7 @@ void Commit() {
 // ForgetApp it held back for once the current event finishes.
 void FinishDrag(wchar_t const* how) {
     Log(L"[drag] finished: %s", how);
+    bool gone = g_drag.kind == DragState::TileItem && g_jumpGone.contains(g_drag.appId);
     g_drag = {};
     g_dragActive = false;
     g_dragTouch = false;
@@ -11525,7 +11700,7 @@ void FinishDrag(wchar_t const* how) {
         g_edgeScrollTimer.Stop();
     }
     if (auto el = g_dragSource) {
-        el.Opacity(1);
+        el.Opacity(gone ? kJumpGoneOpacity : 1);
     }
     g_dragSource = nullptr;
     // A pending redraw replaces the tiles anyway; sliding them back first
@@ -13005,14 +13180,17 @@ JumpData GetJumpList(std::wstring const& id) {
 
 
 // JUMP ENTRY OPENER
-// Opens a Jump List entry from a menu click on the jump thread, which holds
-// its object, passing on Start's right to the foreground first.
-void OpenJumpEntry(std::wstring const& id, int gen, size_t category, size_t entry) {
+// Opens a Jump List entry, of JumpEntry::key `key`, from a menu click on the
+// jump thread, which holds its object, passing on Start's right to the
+// foreground first.
+void OpenJumpEntry(std::wstring const& id, int gen, size_t category, size_t entry,
+                   std::wstring const& key) {
     if (g_unloading) {
         return;
     }
     AllowSetForegroundWindow(ASFW_ANY);
     JumpTask task{id, true, gen, category, entry, g_dispatcher};
+    task.key = key;
     {
         std::lock_guard lock(g_jumpMutex);
         g_jumpQueue.push_front(std::move(task));
@@ -13026,7 +13204,7 @@ void OpenJumpEntry(std::wstring const& id, int gen, size_t category, size_t entr
 std::set<std::wstring> g_jumpGone;
 
 
-// TILE ID LISTER
+// PINNED ID LISTER
 // Lists the ids of every tile in the layout, hidden missing tiles included.
 std::set<std::wstring> PinnedIds() {
     std::set<std::wstring> ids;
@@ -13041,13 +13219,15 @@ std::set<std::wstring> PinnedIds() {
 
 // JUMP PIN REQUESTER
 // Asks the jump thread to pin entry `entry` of category `category` of app
-// `id`'s Jump List read `gen` to the end of group `group` (MenuGroupTiles).
+// `id`'s Jump List read `gen`, whose JumpEntry::key is `key`, to the end of
+// group `group` (MenuGroupTiles).
 void RequestJumpPin(std::wstring const& id, int gen, size_t category, size_t entry,
-                    uint64_t group) {
+                    std::wstring const& key, uint64_t group) {
     if (g_unloading) {
         return;
     }
     JumpTask task{id, true, gen, category, entry, g_dispatcher, kJumpPin, group};
+    task.key = key;
     {
         std::lock_guard lock(g_jumpMutex);
         g_jumpQueue.push_front(std::move(task));
@@ -13152,12 +13332,13 @@ void ShowJumpPicker(std::wstring const& id, uint64_t group, bool tasks) {
     spec->placeholder = tasks ? L"Search tasks" : L"Search recent files";
     spec->action = L"Pin";
     spec->choices = JumpPickChoices(data, id, PinnedIds(), tasks);
-    spec->submit = [id, gen = data.gen, group](std::wstring const& pick) {
+    spec->submit = [id, data, group](std::wstring const& pick) {
         size_t c = 0, e = 0;
-        if (!ParseJumpPick(pick, c, e)) {
+        if (!ParseJumpPick(pick, c, e) || c >= data.categories.size() ||
+            e >= data.categories[c].entries.size()) {
             return std::wstring(L"No item matches.");
         }
-        RequestJumpPin(id, gen, c, e, group);
+        RequestJumpPin(id, data.gen, c, e, data.categories[c].entries[e].key, group);
         return std::wstring();
     };
     ShowDialog(spec);
@@ -13192,8 +13373,8 @@ xc::BitmapIcon JumpIcon(std::wstring const& uri) {
 // TODO: unverified in Start, which may not show a flyout over an open one;
 // the [jumppin] line on its opening says whether it does (#115).
 xc::MenuFlyout JumpEntryMenu(std::wstring const& id, int gen, size_t category,
-                             size_t entry, uint64_t group, std::wstring const& tile,
-                             bool pinned) {
+                             size_t entry, std::wstring const& key, uint64_t group,
+                             std::wstring const& tile, bool pinned) {
     xc::MenuFlyout menu;
     if (pinned) {
         menu.Items().Append(MenuItem(L"Unpin from Start", [tile] {
@@ -13201,8 +13382,8 @@ xc::MenuFlyout JumpEntryMenu(std::wstring const& id, int gen, size_t category,
             Commit();
         }, L"\uE77A"));
     } else {
-        menu.Items().Append(MenuItem(L"Pin to Start", [id, gen, category, entry, group] {
-            RequestJumpPin(id, gen, category, entry, group);
+        menu.Items().Append(MenuItem(L"Pin to Start", [id, gen, category, entry, key, group] {
+            RequestJumpPin(id, gen, category, entry, key, group);
         }, L"\uE718"));
     }
     menu.Opening([](auto&&, auto&&) {
@@ -13243,14 +13424,14 @@ JumpData AddJumpItems(xc::MenuFlyout const& menu, std::wstring const& id,
         for (size_t e = 0; e < counts[c]; e++) {
             int gen = data.gen;
             JumpEntry const& entry = cat.entries[e];
-            auto item = MenuItem(entry.name.c_str(), [id, gen, c, e] {
-                OpenJumpEntry(id, gen, c, e);
+            auto item = MenuItem(entry.name.c_str(), [id, gen, c, e, key = entry.key] {
+                OpenJumpEntry(id, gen, c, e, key);
             }, entry.icon.empty() && entry.file ? L"\uE8A5" : nullptr);
             if (!entry.icon.empty()) {
                 item.Icon(JumpIcon(entry.icon));
             }
             std::wstring tile = JumpEntryTileId(id, entry);
-            item.ContextFlyout(JumpEntryMenu(id, gen, c, e, group, tile,
+            item.ContextFlyout(JumpEntryMenu(id, gen, c, e, entry.key, group, tile,
                                              pinned.contains(tile)));
             menu.Items().Append(item);
         }
@@ -14760,8 +14941,9 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
 
 
 // BRANDING ADDER
-// Adds a branding row, the name then the small TileIcon at the bottom right
-// (left of any badge), to `face` on Medium and larger tiles, registered with
+// Adds a branding row, the name then the small TileIcon, or the icon of the
+// app chrome.brand names, at the bottom right (left of any badge), to `face`
+// on Medium and larger tiles, registered with
 // `chrome`; `logoSrc` overlays that icon (OverlayLogo), or replaces it in
 // glass (GlassCustomIcon). The name is left out while Show name is off.
 void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
@@ -17990,7 +18172,7 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     xc::ToolTipService::SetToolTip(
         t, winrt::box_value(gone ? name + L" (not found)" : name));
     if (gone) {
-        t.Opacity(0.4);
+        t.Opacity(kJumpGoneOpacity);
     }
 
     std::wstring id = tile.id;

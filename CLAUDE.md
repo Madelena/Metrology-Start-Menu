@@ -139,8 +139,9 @@ update breaks something.
 - **Recent items setting:** Jump Lists follow `Start_TrackDocs` in
   `Explorer\Advanced` and the `NoRecentDocsHistory` policy (`TrackDocsOn`),
   but this build's toggle is worded "Show recent items in Jump Lists and
-  File Explorer" and may write another value; the `[trackdocs]` log lines
-  name every value in those keys that changes, to find it (#99).
+  File Explorer" and may write another value, so turning it off may change
+  nothing in the mod's Jump Lists; unverified until the `[trackdocs]` log
+  lines, which name every value in those keys that changes, find it (#99).
 - **Taskbar pinning:** `TaskbarPinnableSurface`, in-process in
   `windows.internal.shell.broker.dll`, comes from its factory's `GetCurrent`
   (activating it answers E_NOTIMPL) and pins only packaged `Family!App` ids;
