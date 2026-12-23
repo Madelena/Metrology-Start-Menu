@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.23.1
+// @version         0.23.2
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -210,6 +210,11 @@ tile sizes, drag and drop, live tiles and RSS tiles.
     #! $min: 1
     #! $max: 6
   $name: Full screen mode
+- troubleshooting:
+  - logFile: false
+    $name: Write a log file
+    $description: Keeps a log of what the mod does in Windhawk's storage for this mod, readable only by you, to send with a bug report. The Advanced tab's Debug logging shows the same lines without a file. Default is off.
+  $name: Troubleshooting
 */
 // ==/WindhawkModSettings==
 
@@ -1595,7 +1600,8 @@ void RestoreTileCells(std::vector<Group>& groups, TileCells cells) {
 // =============================================================================
 // LOGGING AND PERSISTENCE
 // =============================================================================
-// A log file in %TEMP% and the layout JSON in %LOCALAPPDATA%.
+// An opt-in log file in the mod's storage and the layout JSON in
+// %LOCALAPPDATA%.
 
 
 // The size past which the log file becomes its one .old copy (RotateLog), so
@@ -1603,6 +1609,11 @@ void RestoreTileCells(std::vector<Group>& groups, TileCells cells) {
 constexpr ULONGLONG kLogMaxBytes = 4 * 1024 * 1024;
 // The lines Log writes between two checks of the file's size.
 constexpr unsigned kLogCheckLines = 1024;
+// The log file's path, set once by Wh_ModInit (LogFilePath) before any thread
+// starts, and "" until then or when it could not be made.
+std::wstring g_logPath;
+// The Write a log file setting (ReadLogSetting).
+std::atomic<bool> g_logToFile{false};
 
 
 // LOG ROTATOR
@@ -1622,33 +1633,37 @@ bool RotateLog(std::wstring const& path, ULONGLONG maxBytes) {
 
 
 // FILE LOGGER
-// Logs a printf-style line to Windhawk and appends it to
-// %TEMP%\metrology-start-menu.log, which survives when no Windhawk log
-// viewer is open and is kept under kLogMaxBytes (RotateLog).
+// Logs a printf-style line to Windhawk when its Debug logging is on, and
+// appends it to g_logPath when the Write a log file setting is on, kept under
+// kLogMaxBytes (RotateLog); formats nothing when both are off.
 void Log(const wchar_t* format, ...) {
+    // Wh_Log's own switch, read here so an unwanted line is never formatted.
+    bool toWindhawk = !g_unloaded && InternalWh_IsLogEnabled(InternalWhModPtr);
+    bool toFile = g_logToFile && !g_logPath.empty();
+    if (!toWindhawk && !toFile) {
+        return;
+    }
     wchar_t line[2048];
     va_list args;
     va_start(args, format);
     _vsnwprintf_s(line, _TRUNCATE, format, args);
     va_end(args);
-    if (!g_unloaded) {
+    if (toWindhawk) {
         Wh_Log(L"%s", line);
+    }
+    if (!toFile) {
+        return;
     }
 
     static std::mutex fileMutex;
     std::lock_guard lock(fileMutex);
-    wchar_t path[MAX_PATH];
-    if (!GetTempPathW(MAX_PATH, path)) {
-        return;
-    }
-    wcscat_s(path, L"metrology-start-menu.log");
     // On this instance's first line, so at mod start, and now and then.
     static unsigned lines = 0;
     if (lines++ % kLogCheckLines == 0) {
-        RotateLog(path, kLogMaxBytes);
+        RotateLog(g_logPath, kLogMaxBytes);
     }
-    HANDLE h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                           OPEN_ALWAYS, 0, nullptr);
+    HANDLE h = CreateFileW(g_logPath.c_str(), FILE_APPEND_DATA,
+                           FILE_SHARE_READ, nullptr, OPEN_ALWAYS, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         return;
     }
@@ -5074,6 +5089,63 @@ std::wstring ReadUserSid() {
     }
     CloseHandle(token);
     return sid;
+}
+
+
+// LOG FILE PATH BUILDER
+// Builds the log file's path, start.log or, in SearchHost, search.log in a
+// folder for this user in the mod's storage, making it; "" on failure.
+//
+// The storage is one folder for every user, readable by all, so this user's
+// folder is made open only to them, through any of their app packages too,
+// and labeled low integrity so that SearchHost, an AppContainer, can write.
+std::wstring LogFilePath(bool searchSide) {
+    wchar_t storage[MAX_PATH];
+    std::wstring sid = ReadUserSid();
+    if (!Wh_GetModStoragePath(storage, ARRAYSIZE(storage)) || sid.empty()) {
+        return L"";
+    }
+    CreateDirectoryW(storage, nullptr);
+    std::wstring dir = std::wstring(storage) + L"\\" + sid;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    std::wstring sddl =
+        L"D:P(A;OICI;FA;;;" + sid + L")(A;OICI;FA;;;SY)(A;OICI;FA;;;AC)"
+        L"S:(ML;OICI;NW;;;LW)";
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) {
+        return L"";
+    }
+    SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
+    bool made = CreateDirectoryW(dir.c_str(), &sa) ||
+                GetLastError() == ERROR_ALREADY_EXISTS;
+    LocalFree(sd);
+    if (!made) {
+        return L"";
+    }
+    return dir + (searchSide ? L"\\search.log" : L"\\start.log");
+}
+
+
+// TEMP LOG REMOVER
+// Removes the log and its .old copy that versions before 0.22.2 always wrote
+// to %TEMP%, now that the log is opt-in and kept in the mod's storage.
+//
+// TODO: remove once no install older than 0.22.2 is likely left.
+void RemoveTempLogs() {
+    wchar_t temp[MAX_PATH];
+    if (!GetTempPathW(MAX_PATH, temp)) {
+        return;
+    }
+    std::wstring path = std::wstring(temp) + L"metrology-start-menu.log";
+    DeleteFileW(path.c_str());
+    DeleteFileW((path + L".old").c_str());
+}
+
+
+// LOG SETTING READER
+// Reads the Write a log file setting into g_logToFile, off when missing.
+void ReadLogSetting() {
+    g_logToFile = Wh_GetIntSetting(L"troubleshooting.logFile") != 0;
 }
 
 
@@ -29686,6 +29758,7 @@ std::wstring PickSettingName(wchar_t const* section, wchar_t const* key,
 // Loads the Windhawk settings into g_settings, clamped to their ranges, with
 // a missing value at its default; safe on any thread.
 void LoadSettings() {
+    ReadLogSetting();
     bool sectioned = SectionedSettingsStored();
     // Reads setting `key` of `section` as text, an old flat value from
     // storage, as Windhawk may not read a name its block no longer has.
@@ -30529,13 +30602,17 @@ BOOL Wh_ModInit() {
     // A pinned DLL that Windhawk loads again keeps its globals from the unload.
     g_unloading = false;
     g_unloaded = false;
-    Log(L"init %s", WH_MOD_VERSION);
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    bool searchSide = _wcsicmp(PathFindFileNameW(exe), L"SearchHost.exe") == 0;
+    g_logPath = LogFilePath(searchSide);
+    ReadLogSetting();
+    RemoveTempLogs();
+    Log(L"init %s", WH_MOD_VERSION);
     // SearchHost runs only the search side, and its DLL is not pinned unless
     // a detach fails (RunSearchThread), as DetachSearch leaves nothing there
     // to call back into it.
-    if (_wcsicmp(PathFindFileNameW(exe), L"SearchHost.exe") == 0) {
+    if (searchSide) {
         g_searchSide = true;
         g_searchWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         g_searchThread = std::thread(RunSearchThread);
@@ -30650,7 +30727,10 @@ void Wh_ModUninit() {
 // Handles a settings change from Windhawk's settings page: reloads the
 // settings, then applies them on Start's UI thread without a restart.
 void Wh_ModSettingsChanged() {
-    if (g_searchSide) return;
+    if (g_searchSide) {
+        ReadLogSetting();
+        return;
+    }
     LoadSettings();
     if (HWND wnd = FindStartWindow()) {
         RunFromWindowThread(wnd, ApplySettings);

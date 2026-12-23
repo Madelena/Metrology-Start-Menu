@@ -18,7 +18,9 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'build-common.ps1')
 $ModId = 'metrology-start-menu'
-$LogFile = Join-Path $env:TEMP "$ModId.log"
+# Written only while the Write a log file setting is on (LogFilePath).
+$UserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+$LogFile = Join-Path $env:ProgramData "Windhawk\Engine\ModsWritable\mod-storage\$ModId\$UserSid\start.log"
 $Layout = Join-Path $env:LOCALAPPDATA 'MetrologyStartMenu\layout.json'
 $script:Failures = @()
 
@@ -118,7 +120,7 @@ function Test-Module($meta) {
 # line, in a log that must have been written after $Since.
 function Test-Log($meta) {
     if (-not (Test-Path $LogFile)) {
-        Write-Check 'mod log exists' $false $LogFile
+        Write-Check 'mod log exists' $false "$LogFile (turn on Troubleshooting > Write a log file)"
         return
     }
     $written = (Get-Item $LogFile).LastWriteTime

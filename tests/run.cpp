@@ -15,8 +15,9 @@
 // WINDHAWK STUBS
 // =============================================================================
 // The engine functions windhawk_api.h's wrappers call, in place of
-// windhawk.lib: logging is off and a setting reads as missing unless a test
-// set it in g_testStringSettings or g_testIntSettings.
+// windhawk.lib: logging is off, the mod's storage is the run's folder and a
+// setting reads as missing unless a test set it in g_testStringSettings or
+// g_testIntSettings.
 
 // String and integer settings a test has set, by name.
 std::map<std::wstring, std::wstring> g_testStringSettings;
@@ -24,6 +25,8 @@ std::map<std::wstring, int> g_testIntSettings;
 // String settings read in all, and read but not yet freed.
 int g_testStringsRead = 0;
 int g_testStringsHeld = 0;
+// The mod's storage folder, the run's own (MakeTestTemp).
+std::wstring g_testStoragePath;
 
 extern "C" {
 
@@ -62,6 +65,18 @@ PCWSTR InternalWh_GetStringSetting(void*, PCWSTR name, va_list) {
 // Counts a string setting freed; the stub above owns what it hands out.
 void InternalWh_FreeStringSetting(void*, PCWSTR) {
     g_testStringsHeld--;
+}
+
+
+// MOD STORAGE STUB
+// Gives the run's own folder, which main sets in g_testStoragePath, as the
+// mod's storage.
+size_t InternalWh_GetModStoragePath(void*, PWSTR buffer, size_t chars) {
+    if (g_testStoragePath.size() >= chars) {
+        return 0;
+    }
+    wcscpy_s(buffer, chars, g_testStoragePath.c_str());
+    return g_testStoragePath.size();
 }
 
 
@@ -133,8 +148,8 @@ static bool g_settingsMoved = [] {
 
 
 // TEMP FOLDER MAKER
-// Makes the run's own folder and points TMP, TEMP and LOCALAPPDATA at it, so
-// the mod's Log and LayoutPath never touch the real log or layout.json.
+// Makes the run's own folder and points TMP, TEMP, LOCALAPPDATA and the
+// mod's storage at it, so tests never touch the real log or layout.json.
 void MakeTestTemp() {
     wchar_t base[MAX_PATH];
     GetTempPathW(MAX_PATH, base);
@@ -144,6 +159,7 @@ void MakeTestTemp() {
     for (auto name : {L"TMP", L"TEMP", L"LOCALAPPDATA"}) {
         SetEnvironmentVariableW(name, g_test.temp.c_str());
     }
+    g_testStoragePath = g_test.temp;
 }
 
 

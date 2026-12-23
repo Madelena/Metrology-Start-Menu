@@ -199,13 +199,34 @@ TEST(RotateLog_RotatesOverCapAndYieldsToWriters) {
 
 
 // LOG PATH TEST
-// Checks that Log writes its line to the run's temp folder, so the rotation
-// above and the real log never meet.
-TEST(Log_WritesToTheRedirectedTemp) {
-    Log(L"[test] a line for %s", L"unit_memory");
-    auto log = ReadBytes(g_test.temp + L"\\metrology-start-menu.log");
-    CHECK(log && log->find("[test] a line for unit_memory\n") !=
-                     std::string::npos);
+// Checks that LogFilePath names each process's file in a folder for this user
+// in the mod's storage, here the run's own folder.
+TEST(LogFilePath_IsPerUserAndProcess) {
+    std::wstring dir = g_test.temp + L"\\" + ReadUserSid();
+    CHECK(LogFilePath(false) == dir + L"\\start.log");
+    CHECK(LogFilePath(true) == dir + L"\\search.log");
+    CHECK(std::filesystem::is_directory(dir));
+}
+
+
+// LOG SWITCH TEST
+// Checks that Log writes its line only while the Write a log file setting
+// is on.
+TEST(Log_WritesOnlyWhenTheSettingIsOn) {
+    auto path = g_logPath;
+    g_logPath = g_test.temp + L"\\switch.log";
+    g_testIntSettings[L"troubleshooting.logFile"] = 0;
+    ReadLogSetting();
+    Log(L"[test] a line while %s", L"off");
+    CHECK(!Exists(g_logPath));
+    g_testIntSettings[L"troubleshooting.logFile"] = 1;
+    ReadLogSetting();
+    Log(L"[test] a line while %s", L"on");
+    auto log = ReadBytes(g_logPath);
+    CHECK(log && *log == "[test] a line while on\n");
+    g_testIntSettings.erase(L"troubleshooting.logFile");
+    ReadLogSetting();
+    g_logPath = path;
 }
 
 

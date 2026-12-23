@@ -13,10 +13,11 @@ Before starting:
 ```
 
 Keep the log open in a second window while you go, and stop at the first
-`failed` or `threw` line you did not expect:
+`failed` or `threw` line you did not expect. It needs the Write a log file
+setting on:
 
 ```powershell
-Get-Content $env:TEMP\metrology-start-menu.log -Tail 20 -Wait
+Get-Content "$env:ProgramData\Windhawk\Engine\ModsWritable\mod-storage\metrology-start-menu\$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)\start.log" -Tail 20 -Wait
 ```
 
 `smoke.ps1` has already copied `layout.json` to a backup beside it. If a step
