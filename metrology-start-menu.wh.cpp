@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.22.1
+// @version         0.23.0
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -544,6 +544,9 @@ struct Tile {
     int recentCount = kRecentDefault;  // Recent files faces, 1 to kRecentMax
     bool recentNames = false;  // file names over them (Show file name)
     FeedLook feedLook;  // an RSS tile's own feed's
+    // An RSS tile opens its feed's site on every face (Opens), not the
+    // headline shown.
+    bool opensSite = false;
     // Unix seconds since its app went missing, 0 while installed; see
     // ReconcileMissingTiles.
     int64_t missingSince = 0;
@@ -1928,6 +1931,7 @@ wj::JsonObject TileToJson(Tile const& t) {
     }
     number(L"recentFiles", t.recentCount, plain.recentCount);
     flag(L"recentNames", t.recentNames, plain.recentNames);
+    flag(L"opensSite", t.opensSite, plain.opensSite);
     if (t.feedLook != plain.feedLook) {
         wj::JsonObject jl;
         WriteFeedLook(jl, t.feedLook);
@@ -2209,6 +2213,7 @@ Tile TileFromJson(wj::JsonObject const& jt) {
     t.recentCount = std::clamp(
         (int)jt.GetNamedNumber(L"recentFiles", t.recentCount), 1, kRecentMax);
     t.recentNames = jt.GetNamedBoolean(L"recentNames", t.recentNames);
+    t.opensSite = jt.GetNamedBoolean(L"opensSite", t.opensSite);
     t.feedLook = ReadFeedLook(jt.GetNamedObject(L"feedLook", wj::JsonObject()));
     t.feeds = ReadSources<TileFeed>(jt, L"feeds");
     t.notes = ReadSources<TileNote>(jt, L"notes");
@@ -8504,6 +8509,7 @@ struct FeedItem {
 
 struct Feed {
     std::wstring title;
+    std::wstring site;  // its home page, a web URL or "" (FeedSiteLink)
     std::vector<FeedItem> items;
     std::vector<CalEvent> events;  // a calendar's (FetchCalendar)
     // A calendar's upcoming events as of the last poll (CalendarKey), so
@@ -9394,10 +9400,40 @@ std::wstring AtomLink(wx::IXmlNode const& entry) {
 }
 
 
+// FEED SITE LINK FINDER
+// Finds a feed's home page among its channel's links: RSS's first link text
+// that is a web URL, Atom's first link with rel "alternate" or none; "" when
+// it has neither.
+std::wstring FeedSiteLink(wx::IXmlNode const& channel, bool atom) {
+    for (auto const& c : channel.ChildNodes()) {
+        if (c.NodeType() != wx::NodeType::ElementNode) continue;
+        auto name = std::wstring(c.NodeName());
+        auto colon = name.find(L':');
+        if (colon != std::wstring::npos) {
+            // An RSS feed's atom:link rel="self" names the feed, not the site.
+            if (!atom) continue;
+            name = name.substr(colon + 1);
+        }
+        if (name != L"link") continue;
+        std::wstring link;
+        if (atom) {
+            std::wstring rel = Trim(Attr(c, L"rel"));
+            if (!rel.empty() && _wcsicmp(rel.c_str(), L"alternate")) continue;
+            link = Trim(Attr(c, L"href"));
+        } else {
+            link = Trim(std::wstring(c.InnerText()));
+        }
+        if (IsWebUrl(link)) return link;
+    }
+    return {};
+}
+
+
 // FEED PARSER
-// Parses RSS 2.0, RSS 1.0 or Atom document `body` into `feed`'s title and
-// newest 5 items, each with its description (FeedDescription) and its link
-// (Atom's by AtomLink) and image only when they are web URLs (IsWebUrl);
+// Parses RSS 2.0, RSS 1.0 or Atom document `body` into `feed`'s title, site
+// (FeedSiteLink) and newest 5 items, each with its description
+// (FeedDescription) and its link (Atom's by AtomLink) and image only when
+// they are web URLs (IsWebUrl);
 // throws winrt::hresult_error, leaving what it had read, when `body` is not
 // XML or uses an entity its DOCTYPE declared.
 void ParseFeed(std::string const& body, Feed& feed) {
@@ -9419,6 +9455,7 @@ void ParseFeed(std::string const& body, Feed& feed) {
     bool beside = channel && !atom;
     if (!channel) channel = root;
     feed.title = ChildValue(channel, L"title");
+    feed.site = FeedSiteLink(channel, atom);
     std::vector<wx::IXmlNode> nodes;
     for (auto const& c : channel.ChildNodes()) nodes.push_back(c);
     if (beside) {
@@ -9694,6 +9731,7 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
             Log(L"[live] %s: refresh failed, keeping %zu old items",
                 FeedLogName(url).c_str(), it->second.items.size());
             feed.title = it->second.title;
+            feed.site = it->second.site;
             feed.items = it->second.items;
         }
         // And a calendar's events, which a successful one may rightly empty.
@@ -18858,6 +18896,21 @@ std::wstring FeedTitle(std::wstring const& url) {
 }
 
 
+// FEED SITE FINDER
+// Finds the home page of RSS feed `url`, the one it last fetched with, else
+// the feed address's origin ("https://host/"); "" for a calendar.
+std::wstring FeedSite(std::wstring const& url) {
+    if (IsCalendar(url)) {
+        return {};
+    }
+    auto it = g_live.feeds.find(url);
+    if (it != g_live.feeds.end() && !it->second.site.empty()) {
+        return it->second.site;
+    }
+    return UrlOrigin(url);
+}
+
+
 // TILE NAMER
 // Names a tile as it shows everywhere: its custom name, unless `custom` is
 // false, else the app's name, an RSS tile's FeedTitle, a gallery tile's
@@ -19484,10 +19537,11 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
 
     std::wstring id = tile.id;
     std::wstring folder = GalleryFolder(id);
-    // An RSS tile's feed or a website tile's page, opened in the browser.
-    std::wstring own = id.starts_with(L"rss:") ? id.substr(4) : SiteUrl(id);
-    bool site = !SiteUrl(id).empty();
-    t.Tapped([id, own, site, folder, flip, gi, ti](auto&&, auto&&) {
+    bool rss = id.starts_with(L"rss:");
+    // A website tile opens its page, and an RSS tile set to Opens The site its
+    // feed's, on every face.
+    bool site = !SiteUrl(id).empty() || (rss && tile.opensSite);
+    t.Tapped([id, rss, site, folder, flip, gi, ti](auto&&, auto&&) {
         if (g_unloading) {
             return;
         }
@@ -19495,9 +19549,14 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
             if (Tile const* tile = TileAt(gi, ti, id)) OpenJumpTile(*tile);
             return;
         }
-        // A website tile opens its page even on a feed face, else a feed face
-        // opens its headline, a gallery tile its folder and a feed tile its
-        // own link.
+        // Read at the click, as the site is known only once the feed loads;
+        // a calendar's ics address is kept, which the web check below refuses.
+        std::wstring own = !rss ? SiteUrl(id)
+                         : IsCalendar(id.substr(4)) ? id.substr(4)
+                                                    : FeedSite(id.substr(4));
+        // A site-opening tile opens its page even on a feed face, else a feed
+        // face opens its headline, a gallery tile its folder and an RSS tile
+        // its feed's site.
         std::wstring link;
         if (site) {
             link = own;
@@ -25943,8 +26002,44 @@ void DropRepeatGalleries(Tile& t) {
 }
 
 
+// APP LOCATION READER
+// Reads where app tile `id`'s app lives: a Store app's package family name,
+// else a desktop app's exe or target path; "" when neither can be read.
+std::wstring AppLocation(std::wstring const& id) {
+    if (size_t bang = id.find(L'!'); bang != std::wstring::npos) {
+        return id.substr(0, bang);
+    }
+    std::wstring path;
+    // AppsFolder refuses an MTA caller inside Start (TileExe).
+    RunOnSta([&] {
+        winrt::com_ptr<IShellItem2> item;
+        if (SUCCEEDED(SHCreateItemFromParsingName(
+                (L"shell:AppsFolder\\" + id).c_str(), nullptr,
+                IID_PPV_ARGS(item.put())))) {
+            path = ItemString(item.get(), kPkeyLinkTarget);
+        }
+    });
+    if (!path.empty()) {
+        return path;
+    }
+    // A desktop app with no shortcut is named by its path, often under a
+    // known folder's GUID.
+    // Example: "{6D809377-6AF0-444B-8957-A3773F02200E}\Foo\foo.exe" is
+    // "C:\Program Files\Foo\foo.exe".
+    size_t close = id.find(L"}\\");
+    GUID folder;
+    if (id.starts_with(L"{") && close != std::wstring::npos &&
+        SUCCEEDED(CLSIDFromString(id.substr(0, close + 1).c_str(), &folder))) {
+        std::wstring base = KnownFolderPath(folder);
+        if (!base.empty()) return base + id.substr(close + 1);
+    }
+    return id.find(L'\\') != std::wstring::npos ? id : L"";
+}
+
+
 // TILE ROW FILLER
-// Fills Customize Tile's rows for the tile `e` edits: Appearance, then Live
+// Fills Customize Tile's rows for the tile `e` edits: Destination, what a
+// click opens, then Appearance, then Live
 // tile content with only the sources that tile offers, each described by
 // what is detected for it now, and a group per gallery, notes source, feed
 // and calendar added, each kind with its Add row; an RSS feed's groups have
@@ -25997,9 +26092,38 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         adders.emplace_back(prefix, add);
     };
 
+    // What a click on the tile opens, as BuildTile's Tapped handler decides.
+    rows.Children().Append(SettingsHeading(L"Destination", true));
     std::wstring site = SiteUrl(tile.id);
+    bool rss = id.starts_with(L"rss:");
+    if (rss && !IsCalendar(id.substr(4))) {
+        rows.Children().Append(RowCard(
+            L"Opens",
+            L"What a click on the tile opens. Its icon face opens the site "
+            L"either way.",
+            SettingsDropdown({L"The headline shown", L"The site"},
+                             tile.opensSite ? 1 : 0, [edit](int v) {
+                edit([v](Tile& t) { t.opensSite = v == 1; });
+            })));
+    } else if (rss) {
+        rows.Children().Append(RowCard(
+            FeedTitle(id.substr(4)), L"A calendar tile opens nothing.",
+            nullptr));
+    } else if (id.starts_with(kJumpPrefix)) {
+        JumpPin const& pin = tile.jump;
+        std::wstring what = pin.file ? pin.path : pin.target;
+        if (!pin.file && !pin.args.empty()) what += L" " + pin.args;
+        rows.Children().Append(RowCard(TileName(tile, false), what, nullptr));
+    } else if (steam) {
+        rows.Children().Append(RowCard(TileName(tile, false),
+                                       L"The game, through Steam.", nullptr));
+    } else if (!folder.empty()) {
+        rows.Children().Append(RowCard(PathTitle(folder), folder, nullptr));
+    } else if (site.empty()) {
+        rows.Children().Append(
+            RowCard(TileName(tile, false), AppLocation(id), nullptr));
+    }
     if (!site.empty()) {
-        rows.Children().Append(SettingsHeading(L"Website", true));
         rows.Children().Append(RowCard(
             L"Link", L"The web page the tile opens.",
             SettingsTextBox(site, L"Web page address",
@@ -26020,7 +26144,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
             }),
             kRowBelow));
     }
-    rows.Children().Append(SettingsHeading(L"Appearance", site.empty()));
+    rows.Children().Append(SettingsHeading(L"Appearance"));
     auto resetName = DialogButton(L"Reset", false, [edit] {
         edit([](Tile& t) { t.label.clear(); }, true);
     });

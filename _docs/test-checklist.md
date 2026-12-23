@@ -282,6 +282,14 @@ below damages the layout, close Start, copy the backup over
 - [ ] Tile menu, Customize: Customize tile opens with the tile preview. Type a
       new name; the preview and the tile follow. Turn Show live tile content
       off and on. Press OK.
+- [ ] Customize tile opens on Destination for every kind of tile: an app
+      tile names its app and its package or exe, a Steam tile "The game,
+      through Steam", a gallery tile its folder, a Jump List tile its file or
+      task. A website tile's Link is there, and a new link still works.
+- [ ] On an RSS tile, Destination, Opens: The headline shown, then click a
+      headline face: its item opens. Set The site and click a headline face:
+      the feed's site opens. Either way the icon face opens the site, not the
+      feed's XML.
 - [ ] In Customize tile, open the Tile size and Size dropdowns. Each list
       opens under its row and is not cut off by Start's frame.
 - [ ] In Customize tile, Add source, RSS feed: type a feed address and press

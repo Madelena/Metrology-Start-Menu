@@ -1,4 +1,5 @@
 title: Fixture Atom Feed
+site: https://atom.example.com/
 items: 3
 ---
 title: Two links, the alternate one second
