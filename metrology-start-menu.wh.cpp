@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.21.0
+// @version         0.21.1
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -19615,8 +19615,10 @@ UIElement BuildGroup(int gi) {
     name.PlaceholderText(L"Name group");
     name.Background(Brush(0, 0, 0, 0));
     name.BorderThickness(ThicknessHelper::FromUniformLength(0));
-    // No left padding, so the name starts at the first tile's edge, not its text.
-    name.Padding(ThicknessHelper::FromLengths(0, 5, 6, 6));
+    // Inset by the tile's half gap, so the name starts at the first tile's
+    // edge, not its text; editing gives back TextBox's own padding.
+    double inset = g_grid.gap / 2;
+    name.Padding(ThicknessHelper::FromLengths(inset, 5, 6, 6));
     name.FontSize(g_settings.groupNameFont);
     // Only as tall as its text, which TextBox's 32px minimum held to the top
     // of the header, so it centers on the drag handle.
@@ -19642,14 +19644,17 @@ UIElement BuildGroup(int gi) {
         }
     });
     name.GotFocus([key = group.key](wf::IInspectable const& s, auto&&) {
-        g_nameBox = winrt::make_weak(s.as<xc::TextBox>());
+        auto box = s.as<xc::TextBox>();
+        box.Padding(ThicknessHelper::FromLengths(10, 5, 6, 6));
+        g_nameBox = winrt::make_weak(box);
         g_nameKey = key;
     });
     // By key, as the group at its index may be another by the time a box
     // that a redraw replaced loses focus.
-    name.LostFocus([key = group.key](wf::IInspectable const& s, auto&&) {
+    name.LostFocus([key = group.key, inset](wf::IInspectable const& s, auto&&) {
         auto box = s.as<xc::TextBox>();
         box.IsTabStop(false);
+        box.Padding(ThicknessHelper::FromLengths(inset, 5, 6, 6));
         if (g_nameBox.get() == box) {
             g_nameBox = nullptr;
         }
