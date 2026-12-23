@@ -73,12 +73,13 @@ Remove-Item C:\ProgramData\MetrologyStartMenu -Recurse   # run as admin
   it are shaded:** right-click it and choose **Customize...**.
 - **Rename a group:** click its name.
 - **Move a group:** drag the grip at the right of its name.
-- **Change the theme, tile style, tile blur, background, icon style, live
-  tile animation, number of columns or tiles per group:** right-click an empty
-  part of the tile area and choose **Customize...**. These are set in Start,
-  not on the mod's Windhawk Settings tab, which keeps the finer settings in
-  four sections: Live tiles, Dimensions, Start position and Full screen
-  mode.
+- **Change the theme, tile style, tile blur, tile backplate, background,
+  icon style, live tile animation, open animation, number of columns or
+  tiles per group:**
+  right-click an empty part of the tile area and choose **Customize...**.
+  These are set in Start, not on the mod's Windhawk Settings tab, which
+  keeps the finer settings in four sections: Live tiles, Dimensions, Start
+  position and Full screen mode.
 - **Turn full screen on or off, or add an RSS tile:** right-click an empty
   part of the tile area.
 

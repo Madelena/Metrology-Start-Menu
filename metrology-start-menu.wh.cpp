@@ -468,6 +468,9 @@ enum FullScreen { kWindowed, kFullScreen };
 enum IconStyle { kColorIcons, kGlassIcons };
 // How a live tile moves to its next face (Flip).
 enum TileAnimation { kAnimSlide, kAnimFlip };
+// How Start opens (PlayOpenAnimation), and its layout.json names.
+enum OpenAnimation { kOpenSlide, kOpenFadeZoom };
+constexpr wchar_t const* kOpenAnimationKeys[] = {L"slide", L"fadeZoom"};
 // Bits of Layout::unset: one per kChoices entry, by index, then these three.
 constexpr int kUnsetColumns = 1 << 6;
 constexpr int kUnsetPicture = 1 << 7;
@@ -492,6 +495,10 @@ struct Layout {
     int tileAnimation = kAnimSlide;
     // Tile blur: Fluent tiles blur what lies behind them (AddTileBlur).
     bool tileBlur = false;
+    // Tile backplate: a theme-colored layer under Fluent tiles' fill (TileFill).
+    bool tileBackplate = false;
+    // An OpenAnimation, Slide up being Windows' own.
+    int openAnimation = kOpenSlide;
     // Tiles per group, in cells across a group: 6 or 8, two per Medium tile.
     int groupCells = 6;
     // The background picture, a full path or http(s) URL (PictureSource).
@@ -903,6 +910,7 @@ void RequestButtonRead();
 double SideRoom();
 void UpdateGrips();
 void ShowFullView(bool apps);
+bool AnimationsOn();
 wf::Size FullScreenSize();
 void PlaceCompanion();
 double CompanionRoom();
@@ -1693,6 +1701,15 @@ std::string LayoutToJson(Layout const& layout, int cells) {
     if (layout.tileBlur) {
         root.SetNamedValue(L"tileBlur", wj::JsonValue::CreateBooleanValue(true));
     }
+    if (layout.tileBackplate) {
+        root.SetNamedValue(L"tileBackplate",
+                           wj::JsonValue::CreateBooleanValue(true));
+    }
+    if (layout.openAnimation != kOpenSlide) {
+        root.SetNamedValue(L"openAnimation",
+                           wj::JsonValue::CreateStringValue(
+                               kOpenAnimationKeys[layout.openAnimation]));
+    }
     // Written even when blank, so MigrateSettings never copies it again.
     root.SetNamedValue(L"backgroundPicture",
                        wj::JsonValue::CreateStringValue(layout.picture));
@@ -1969,6 +1986,9 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
         if (!root.HasKey(spec.key)) layout.unset |= 1 << i;
     }
     layout.tileBlur = root.GetNamedBoolean(L"tileBlur", false);
+    layout.tileBackplate = root.GetNamedBoolean(L"tileBackplate", false);
+    layout.openAnimation = IndexOf(
+        kOpenAnimationKeys, root.GetNamedString(L"openAnimation", L""), kOpenSlide);
     layout.picture = root.GetNamedString(L"backgroundPicture", L"");
     layout.shade = root.GetNamedBoolean(L"backgroundShade", true);
     if (!root.HasKey(L"backgroundPicture") &&
@@ -2234,6 +2254,8 @@ void SeedLayout() {
     seeded.iconStyle = g_layout.iconStyle;
     seeded.tileAnimation = g_layout.tileAnimation;
     seeded.tileBlur = g_layout.tileBlur;
+    seeded.tileBackplate = g_layout.tileBackplate;
+    seeded.openAnimation = g_layout.openAnimation;
     seeded.groupCells = g_layout.groupCells;
     seeded.columns = g_layout.columns;
     g_layout = std::move(seeded);
@@ -10278,13 +10300,50 @@ wui::Color MetroFill() {
 }
 
 
+// COLOR LAYERER
+// Layers `top` over `bottom`, both straight-alpha, and returns the one color
+// that draws the same as the two stacked.
+wui::Color LayerColors(wui::Color top, wui::Color bottom) {
+    double ta = top.A / 255.0;
+    double ba = bottom.A / 255.0 * (1 - ta);
+    double a = ta + ba;
+    if (a <= 0) {
+        return wui::ColorHelper::FromArgb(0, 0, 0, 0);
+    }
+    // Each channel weighted by how much of it shows, then unpremultiplied.
+    auto mix = [&](uint8_t t, uint8_t b) {
+        return (uint8_t)std::lround((t * ta + b * ba) / a);
+    };
+    return wui::ColorHelper::FromArgb((uint8_t)std::lround(a * 255),
+                                      mix(top.R, bottom.R), mix(top.G, bottom.G),
+                                      mix(top.B, bottom.B));
+}
+
+
+// BACKPLATE COLOR READER
+// Reads Tile backplate's color: the Acrylic tint's dark or light gray
+// (ApplyTheme), at one fixed opacity.
+wui::Color BackplateColor(bool dark) {
+    return dark ? wui::ColorHelper::FromArgb(0xB3, 0x1F, 0x1F, 0x1F)
+                : wui::ColorHelper::FromArgb(0xB3, 0xE6, 0xE6, 0xE6);
+}
+
+
 // TILE FILL MAKER
 // Makes a tile's fill for the tile style and theme: the accent in Metro, the
-// theme's surface color in Fluent; hover lights it from above (AddReveal).
+// theme's surface color in Fluent, over Tile backplate when it is on; hover
+// lights it from above (AddReveal).
 xm::Brush TileFill() {
     if (g_layout.tileStyle == kFluent) {
         // Translucent, so the backdrop shows through as it does around tiles.
-        return g_dark ? Brush(0x1F, 0xFF, 0xFF, 0xFF) : Brush(0xB3, 0xFF, 0xFF, 0xFF);
+        auto fill = g_dark ? wui::ColorHelper::FromArgb(0x1F, 0xFF, 0xFF, 0xFF)
+                           : wui::ColorHelper::FromArgb(0xB3, 0xFF, 0xFF, 0xFF);
+        // Folded into the fill, which draws as the two layers would, so every
+        // card and AddTileBlur's Border carry it without a layer of its own.
+        if (g_layout.tileBackplate) {
+            fill = LayerColors(fill, BackplateColor(g_dark));
+        }
+        return xm::SolidColorBrush(fill);
     }
     return xm::SolidColorBrush(MetroFill());
 }
@@ -11323,8 +11382,8 @@ void PressReveal(RevealRegion& rg, bool pressed) {
 
 // REVEAL REGION DIMMER
 // Dims a region's lights until the pointer next moves over it, fading them
-// unless `animate` is false.
-void DimRevealIn(RevealRegion& rg, bool animate) {
+// over `ms` unless `animate` is false.
+void DimRevealIn(RevealRegion& rg, bool animate, int ms = 300) {
     rg.pointer.reset();
     if (!rg.level) {
         return;
@@ -11341,7 +11400,7 @@ void DimRevealIn(RevealRegion& rg, bool animate) {
     }
     rg.pressed = false;
     rg.lit = false;
-    FadeScalar(rg.level, L"Level", 0, animate ? 300 : 0);
+    FadeScalar(rg.level, L"Level", 0, animate ? ms : 0);
 }
 
 
@@ -12330,38 +12389,141 @@ constexpr wchar_t kSectionFrequent = 2;
 xc::VariableSizedWrapGrid g_jumpLetters{nullptr};
 // The All apps list's opacity behind the jump grid, which has no backdrop.
 constexpr double kJumpListOpacity = 0.05;
+// The jump grid's zoom, after Windows 10's semantic zoom: its length, the
+// list's scale behind the grid, and the grid's scale while away.
+constexpr int kJumpZoomMs = 200;
+constexpr float kJumpListScale = 0.9f;
+constexpr float kJumpGridScale = 1.1f;
+// Whether the jump grid is open or opening, and the timer that collapses it
+// once its closing zoom ends.
+bool g_jumpOpen = false;
+DispatcherTimer g_jumpCollapseTimer{nullptr};
 void FillJumpGrid();
+void ParkFocus();
+
+
+// JUMP GRID ZOOMER
+// Zooms the list and the jump grid's visuals toward the grid shown or away,
+// from where they are now or, with `fromAway`, from the grid away; with
+// `animate` false rests both at once.
+void ZoomJumpGrid(bool show, bool animate, bool fromAway = false) {
+    try {
+        using Hosting::ElementCompositionPreview;
+        auto list = ElementCompositionPreview::GetElementVisual(g_appScroll);
+        auto grid = ElementCompositionPreview::GetElementVisual(g_jumpOverlay);
+        // From the list, as the grid shares its row, and a collapsed grid
+        // has no size yet.
+        wf::Numerics::float3 centre{(float)g_appScroll.ActualWidth() / 2,
+                                    (float)g_appScroll.ActualHeight() / 2, 0};
+        list.CenterPoint(centre);
+        grid.CenterPoint(centre);
+        float listTo = show ? kJumpListScale : 1;
+        float gridTo = show ? 1 : kJumpGridScale;
+        for (auto const& v : {list, grid}) {
+            v.StopAnimation(L"Scale");
+        }
+        grid.StopAnimation(L"Opacity");
+        if (!animate) {
+            list.Scale({1, 1, 1});
+            grid.Scale({1, 1, 1});
+            grid.Opacity(1);
+            return;
+        }
+        if (fromAway) {
+            grid.Scale({kJumpGridScale, kJumpGridScale, 1});
+            grid.Opacity(0);
+        }
+        auto compositor = list.Compositor();
+        auto ease = compositor.CreateCubicBezierEasingFunction({0.1f, 0.9f},
+                                                               {0.2f, 1});
+        // Each from its value now, so a reversal midway goes back smoothly.
+        auto scale = [&](wc::Visual const& v, float to) {
+            auto anim = compositor.CreateVector3KeyFrameAnimation();
+            anim.InsertExpressionKeyFrame(0, L"this.StartingValue");
+            anim.InsertKeyFrame(1, {to, to, 1}, ease);
+            anim.Duration(std::chrono::milliseconds(kJumpZoomMs));
+            v.StartAnimation(L"Scale", anim);
+        };
+        scale(list, listTo);
+        scale(grid, gridTo);
+        auto fade = compositor.CreateScalarKeyFrameAnimation();
+        fade.InsertExpressionKeyFrame(0, L"this.StartingValue");
+        fade.InsertKeyFrame(1, show ? 1.0f : 0.0f, ease);
+        fade.Duration(std::chrono::milliseconds(kJumpZoomMs));
+        grid.StartAnimation(L"Opacity", fade);
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[apps] jump grid zoom failed: %08X", e.code().value);
+    }
+}
 
 
 // JUMP OVERLAY TOGGLER
 // Shows or hides the letter grid that jumps to a section of the list, fading
 // the list it covers to kJumpListOpacity and dimming that list's Reveal, or
-// its own as it hides.
-void ShowJumpOverlay(bool show) {
+// its own as it hides; zooms between them (ZoomJumpGrid) unless `animate` is
+// false or Animation effects is off.
+void ShowJumpOverlay(bool show, bool animate = true) {
+    bool was = g_jumpOpen;
+    g_jumpOpen = show;
     if (show && g_jumpLetters) {
         FillJumpGrid();
     }
-    DimRevealIn(show ? g_listReveal : g_jumpReveal, false);
+    // Escape reaches WatchJumpEscape only with focus in Start's tree, and a
+    // letter header takes none.
+    if (show && !xi::FocusManager::GetFocusedElement()) {
+        ParkFocus();
+    }
+    bool zoom = animate && was != show && g_appScroll && g_jumpOverlay &&
+                AnimationsOn();
+    DimRevealIn(show ? g_listReveal : g_jumpReveal, zoom, kJumpZoomMs);
     if (g_appScroll) {
         g_appScroll.Opacity(show ? kJumpListOpacity : 1);
     }
-    if (g_jumpOverlay) {
+    if (g_jumpCollapseTimer) {
+        g_jumpCollapseTimer.Stop();
+    }
+    if (!g_jumpOverlay || !g_appScroll) {
+        if (g_jumpOverlay) {
+            g_jumpOverlay.Visibility(show ? Visibility::Visible
+                                          : Visibility::Collapsed);
+        }
+        return;
+    }
+    // A closing grid stays up for its zoom, but clicks go to the list.
+    g_jumpOverlay.IsHitTestVisible(show);
+    ZoomJumpGrid(show, zoom,
+                 show && g_jumpOverlay.Visibility() == Visibility::Collapsed);
+    if (show || !zoom) {
         g_jumpOverlay.Visibility(show ? Visibility::Visible
                                       : Visibility::Collapsed);
+        return;
     }
+    if (!g_jumpCollapseTimer) {
+        g_jumpCollapseTimer = DispatcherTimer();
+        g_jumpCollapseTimer.Interval(std::chrono::milliseconds(kJumpZoomMs + 32));
+        g_jumpCollapseTimer.Tick([](auto&&, auto&&) {
+            g_jumpCollapseTimer.Stop();
+            if (!g_unloading && !g_jumpOpen && g_jumpOverlay) {
+                g_jumpOverlay.Visibility(Visibility::Collapsed);
+                ZoomJumpGrid(false, false);
+            }
+        });
+    }
+    g_jumpCollapseTimer.Start();
 }
 
 
 // LETTER JUMPER
-// Scrolls the app list so the letter's header is at the top.
+// Scrolls the app list at once so the letter's header is at the top, then
+// closes the jump grid, so the list zooms back in on that section.
 void JumpToLetter(wchar_t letter) {
-    ShowJumpOverlay(false);
     auto it = g_letterHeaders.find(letter);
-    if (it == g_letterHeaders.end() || !g_appScroll) {
-        return;
+    if (it != g_letterHeaders.end() && g_appScroll) {
+        auto pt = it->second.TransformToVisual(g_appList).TransformPoint({0, 0});
+        g_appScroll.ChangeView(nullptr, wf::IReference<double>(pt.Y), nullptr,
+                               true);
     }
-    auto pt = it->second.TransformToVisual(g_appList).TransformPoint({0, 0});
-    g_appScroll.ChangeView(nullptr, wf::IReference<double>(pt.Y), nullptr);
+    ShowJumpOverlay(false);
 }
 
 
@@ -12412,6 +12574,7 @@ xc::Grid BuildJumpOverlay() {
     // Clear, as the list fades instead, but still taking the dismissing tap.
     overlay.Background(Brush(0, 0, 0, 0));
     overlay.Visibility(Visibility::Collapsed);
+    g_jumpOpen = false;
 
     g_jumpLetters = xc::VariableSizedWrapGrid();
     g_jumpLetters.Orientation(xc::Orientation::Horizontal);
@@ -12425,6 +12588,24 @@ xc::Grid BuildJumpOverlay() {
     overlay.Tapped([](auto&&, auto&&) { ShowJumpOverlay(false); });
     WatchReveal(overlay, g_jumpReveal);
     return overlay;
+}
+
+
+// JUMP ESCAPE WATCHER
+// Watches `root` for Escape while the jump grid is open and closes the grid,
+// even when a focused text box saw the key first.
+void WatchJumpEscape(UIElement const& root) {
+    root.AddHandler(
+        UIElement::KeyDownEvent(),
+        winrt::box_value(xi::KeyEventHandler(
+            [](auto&&, xi::KeyRoutedEventArgs const& e) {
+                if (e.Key() == winrt::Windows::System::VirtualKey::Escape &&
+                    g_jumpOpen) {
+                    ShowJumpOverlay(false);
+                    e.Handled(true);
+                }
+            })),
+        true);
 }
 
 
@@ -12820,10 +13001,101 @@ void SetListWidth(double width) {
 }
 
 
+// Full screen's page slide (SlidePages): set while it runs, its progress at
+// the start and its goal, 0 the tiles and 1 All apps, when it started, how
+// long it takes, and the timer that ends it.
+bool g_pagesSliding = false;
+double g_pageFrom = 0;
+double g_pageTo = 0;
+std::chrono::steady_clock::time_point g_pageStart;
+int g_pageMs = 0;
+DispatcherTimer g_pageEndTimer{nullptr};
+
+// The page slide's ease-out, the open animation's (PlayOpenAnimation), as
+// x1, y1, x2, y2, and its full length.
+constexpr float kPageEase[4] = {0.1f, 0.9f, 0.2f, 1};
+constexpr int kPageSlideMs = 250;
+
+
+// EASE CURVE SAMPLER
+// Samples a cubic bezier ease from (0,0) to (1,1) with control points
+// (x1,y1) and (x2,y2) at time fraction `x`, returning its progress as a
+// composition CubicBezierEasingFunction plays it.
+double SampleEase(double x1, double y1, double x2, double y2, double x) {
+    if (x <= 0) {
+        return 0;
+    }
+    if (x >= 1) {
+        return 1;
+    }
+    // One coordinate of the curve at parameter t.
+    auto at = [](double a, double b, double t) {
+        double u = 1 - t;
+        return 3 * u * u * t * a + 3 * u * t * t * b + t * t * t;
+    };
+    // x rises with t while x1 and x2 are within 0 to 1, so bisection finds t.
+    double lo = 0, hi = 1;
+    for (int i = 0; i < 40; i++) {
+        double mid = (lo + hi) / 2;
+        (at(x1, x2, mid) < x ? lo : hi) = mid;
+    }
+    return at(y1, y2, (lo + hi) / 2);
+}
+
+
+// PAGE PROGRESS ESTIMATOR
+// Estimates where a page slide from progress `from` to `to`, `lengthMs`
+// long, has the pages after `elapsedMs`, so a reversal starts there.
+double EstimatePageProgress(double from, double to, double elapsedMs,
+                            int lengthMs) {
+    double x = lengthMs > 0 ? elapsedMs / lengthMs : 1;
+    return from + (to - from) * SampleEase(kPageEase[0], kPageEase[1],
+                                           kPageEase[2], kPageEase[3], x);
+}
+
+
+// PAGE SLIDE RESTER
+// Rests full screen's pages where layout puts them, stopping a page slide
+// and giving both their input back; FitStart then hides the page not shown.
+void RestPages() {
+    if (g_pageEndTimer) {
+        g_pageEndTimer.Stop();
+    }
+    if (!g_pagesSliding) {
+        return;
+    }
+    g_pagesSliding = false;
+    std::vector<UIElement> pages;
+    if (g_tileColumns) pages.push_back(g_tileColumns);
+    if (g_appColumn) pages.push_back(g_appColumn);
+    for (auto const& el : pages) {
+        try {
+            auto v = Hosting::ElementCompositionPreview::GetElementVisual(el);
+            v.StopAnimation(L"Translation");
+            v.Properties().InsertVector3(L"Translation", {0, 0, 0});
+        } catch (winrt::hresult_error const& e) {
+            Log(L"[full] resting a page failed: %08X", e.code().value);
+        }
+    }
+    if (g_tileScroll) g_tileScroll.IsHitTestVisible(true);
+    if (g_appColumn) g_appColumn.IsHitTestVisible(true);
+}
+
+
+// PAGE SLIDE ENDER
+// Ends full screen's page slide at once, on the page g_fullApps names; Start
+// hiding calls it (MarkHidden), so Start never opens mid-slide.
+void EndPageSlide() {
+    RestPages();
+    FitStart();
+}
+
+
 // SLIDE ENDER
 // Ends any running slide and puts the list where ListShown says, collapsing
-// it when hidden, and the tile area away behind full screen's All apps view;
-// opening Start calls it, so Start never opens mid-slide.
+// it when hidden, and the tile area away behind full screen's All apps view,
+// leaving both laid out while full screen's pages slide (SlidePages); opening
+// Start calls it, so Start never opens mid-slide.
 void EndSlide() {
     if (g_slideToken) {
         xm::CompositionTarget::Rendering(g_slideToken);
@@ -12833,15 +13105,24 @@ void EndSlide() {
     if (!g_root || g_root.ColumnDefinitions().Size() < 3) {
         return;
     }
-    bool shown = ListShown();
+    bool full = IsFullScreen();
+    if (g_pagesSliding && !full) {
+        RestPages();
+    }
+    bool shown = ListShown() || g_pagesSliding;
     SetListWidth(shown ? ListColumnWidth() : 0);
     if (g_appColumn) {
         g_appColumn.Visibility(shown ? Visibility::Visible
                                      : Visibility::Collapsed);
     }
     if (g_tileScroll) {
-        g_tileScroll.Visibility(IsFullScreen() && g_fullApps ? Visibility::Collapsed
-                                                             : Visibility::Visible);
+        // In full screen over the list's column too, so the two pages slide
+        // over the same area; that column is 0 wide while the tiles show.
+        xc::Grid::SetColumn(g_tileScroll, full ? 1 : 2);
+        xc::Grid::SetColumnSpan(g_tileScroll, full ? 2 : 1);
+        g_tileScroll.Visibility(full && g_fullApps && !g_pagesSliding
+                                    ? Visibility::Collapsed
+                                    : Visibility::Visible);
     }
 }
 
@@ -12956,10 +13237,85 @@ void ShowAllApps(bool show, bool slide) {
 }
 
 
+// PAGE SLIDER
+// Slides full screen's pages toward the one g_fullApps names, All apps a page
+// below the tiles, from wherever a running slide has them, or switches at
+// once while Animation effects is off.
+void SlidePages() {
+    double to = g_fullApps ? 1 : 0;
+    if (!AnimationsOn() || !g_root || !g_tileScroll || !g_tileColumns ||
+        !g_appColumn) {
+        EndPageSlide();
+        return;
+    }
+    auto now = std::chrono::steady_clock::now();
+    double from = 1 - to;
+    if (g_pagesSliding) {
+        double ms = std::chrono::duration<double, std::milli>(now - g_pageStart).count();
+        from = EstimatePageProgress(g_pageFrom, g_pageTo, ms, g_pageMs);
+    }
+    // A reversal covers less ground than a full slide, so it takes less time.
+    g_pageMs = std::max(kMinSlideMs,
+                        (int)std::lround(kPageSlideMs * std::abs(to - from)));
+    g_pageFrom = from;
+    g_pageTo = to;
+    g_pageStart = now;
+    g_pagesSliding = true;
+    // Lays both pages out over the tile area (EndSlide).
+    FitStart();
+    // Hit-testing ignores composition, so the page leaving would take clicks.
+    g_tileScroll.IsHitTestVisible(to == 0);
+    g_appColumn.IsHitTestVisible(to == 1);
+    try {
+        // Each page is clipped to the tile area, the tiles by their
+        // ScrollViewer and the list by its Canvas (BuildAppColumn).
+        float h = (float)(g_root.ActualHeight() > 0 ? g_root.ActualHeight() : g_height);
+        using Hosting::ElementCompositionPreview;
+        auto compositor =
+            ElementCompositionPreview::GetElementVisual(g_root).Compositor();
+        auto ease = compositor.CreateCubicBezierEasingFunction(
+            {kPageEase[0], kPageEase[1]}, {kPageEase[2], kPageEase[3]});
+        // Moves a page from `a` to `b` below its place; Translation rather
+        // than Offset, which XAML's layout writes.
+        auto slide = [&](UIElement const& el, float a, float b) {
+            ElementCompositionPreview::SetIsTranslationEnabled(el, true);
+            auto anim = compositor.CreateVector3KeyFrameAnimation();
+            anim.InsertKeyFrame(0, {0, a, 0});
+            anim.InsertKeyFrame(1, {0, b, 0}, ease);
+            anim.Duration(std::chrono::milliseconds(g_pageMs));
+            ElementCompositionPreview::GetElementVisual(el).StartAnimation(
+                L"Translation", anim);
+        };
+        // The list sits one page below the tiles, so no gap opens between.
+        slide(g_tileColumns, (float)-from * h, (float)-to * h);
+        slide(g_appColumn, (float)(1 - from) * h, (float)(1 - to) * h);
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[full] page slide failed, switching at once: %08X", e.code().value);
+        EndPageSlide();
+        return;
+    }
+    if (!g_pageEndTimer) {
+        g_pageEndTimer = DispatcherTimer();
+        g_pageEndTimer.Tick([](auto&&, auto&&) {
+            g_pageEndTimer.Stop();
+            if (!g_unloading && g_pagesSliding) {
+                EndPageSlide();
+            }
+        });
+    }
+    g_pageEndTimer.Stop();
+    // A frame or two past the animation, so the page leaving is out of sight
+    // before it collapses.
+    g_pageEndTimer.Interval(std::chrono::milliseconds(g_pageMs + 32));
+    g_pageEndTimer.Start();
+}
+
+
 // FULL SCREEN VIEW SHOWER
 // Shows full screen's All apps view, the list in place of the tiles, when
 // `apps`, else its tiles, as Windows 10's Pinned tiles and All apps buttons
-// did; not saved, as Start opens on the tiles.
+// did, sliding between them (SlidePages); not saved, as Start opens on the
+// tiles.
 void ShowFullView(bool apps) {
     if (!IsFullScreen() || g_fullApps == apps) {
         return;
@@ -12967,8 +13323,8 @@ void ShowFullView(bool apps) {
     g_fullApps = apps;
     Log(L"[full] %s view", apps ? L"All apps" : L"tiles");
     // So the list never shows again under a jump grid left open.
-    ShowJumpOverlay(false);
-    FitStart();
+    ShowJumpOverlay(false, false);
+    SlidePages();
 }
 
 
@@ -21280,7 +21636,8 @@ void PreviewGroupCells(int cells, int opening, TileCells const& tileCells) {
 // choices, and Cancel puts them back as they were on opening.
 void ShowCustomizeStart() {
     // Each choice's value on opening, then the columns, tiles per group,
-    // the tiles' cells for those, the picture, Shade and Tile blur.
+    // the tiles' cells for those, the picture, Shade, Tile blur, Tile
+    // backplate and Open animation.
     std::vector<int> before;
     for (auto const& spec : kChoices) {
         before.push_back(g_layout.*spec.field);
@@ -21292,6 +21649,8 @@ void ShowCustomizeStart() {
     std::wstring picture = g_layout.picture;
     bool shade = g_layout.shade;
     bool blur = g_layout.tileBlur;
+    bool plate = g_layout.tileBackplate;
+    int opening = g_layout.openAnimation;
     // Set once OK or Cancel ends the dialog, as the picture box can still
     // commit after that, as it loses focus.
     auto done = std::make_shared<bool>(false);
@@ -21330,6 +21689,20 @@ void ShowCustomizeStart() {
             DisableRow(blurRow);
         }
         rows.Children().Append(blurRow);
+        auto plateRow = RowCard(
+            L"Tile backplate",
+            L"A dark or light layer behind Fluent tiles, by the theme, so they "
+            L"stand apart from a busy background.",
+            SettingsSwitch(g_layout.tileBackplate, [](bool on) {
+                g_layout.tileBackplate = on;
+                Log(L"[theme] tile backplate %s", on ? L"on" : L"off");
+                RedrawTiles();
+            }));
+        // Usable only while Tile style is Fluent, as Metro tiles are opaque.
+        if (g_layout.tileStyle != kFluent) {
+            DisableRow(plateRow);
+        }
+        rows.Children().Append(plateRow);
         SettingsGroup(rows, L"background", L"Background",
                       L"The material behind Start. Mica needs Windows 11, and "
                       L"both it and Acrylic show as flat color while "
@@ -21388,6 +21761,16 @@ void ShowCustomizeStart() {
             L"face up into place, as Windows 10 did. 3D flip turns the tile "
             L"over like a card, as Windows Phone did.",
             choice(kAnimationChoice)));
+        rows.Children().Append(RowCard(
+            L"Open animation",
+            L"How Start opens. Slide up is Windows' own. Fade and zoom fades "
+            L"the background in as the tiles zoom in. "
+            L"Neither plays while Windows' Animation effects is off.",
+            SettingsDropdown({L"Slide up", L"Fade and zoom"},
+                             g_layout.openAnimation, [](int v) {
+                g_layout.openAnimation = v;
+                Log(L"[openanim] %s chosen", kOpenAnimationKeys[v]);
+            })));
         rows.Children().Append(SettingsHeading(L"Layout"));
         rows.Children().Append(RowCard(
             L"Group columns",
@@ -21443,11 +21826,16 @@ void ShowCustomizeStart() {
         if (g_layoutLoaded) SaveLayout();
     };
     page->cancel = [done, before, columns, cells, tileCells, picture, shade,
-                    blur] {
+                    blur, plate, opening] {
         *done = true;
-        bool appearance = g_layout.shade != shade || g_layout.tileBlur != blur;
+        bool anim = g_layout.openAnimation != opening;
+        // Seen only at the next opening, so it needs nothing redrawn.
+        g_layout.openAnimation = opening;
+        bool appearance = g_layout.shade != shade || g_layout.tileBlur != blur ||
+                          g_layout.tileBackplate != plate;
         g_layout.shade = shade;
         g_layout.tileBlur = blur;
+        g_layout.tileBackplate = plate;
         if (g_layout.picture != picture) {
             g_layout.picture = picture;
             g_pictureFailed.clear();
@@ -21472,7 +21860,7 @@ void ShowCustomizeStart() {
             RedrawTiles();
         }
         // Saved too, in case anything saved the previewed values meanwhile.
-        if ((appearance || regroup) && g_layoutLoaded) SaveLayout();
+        if ((appearance || regroup || anim) && g_layoutLoaded) SaveLayout();
     };
     ShowSettings(L"Customize Start", page);
 }
@@ -22371,16 +22759,271 @@ HWINEVENTHOOK g_cloakHook = nullptr;
 winrt::event_token g_visibilityToken{};
 
 
+// Set while Start's visuals wait at the open animation's start values for
+// the opening, and the timer that rests them if no opening comes.
+bool g_openPrimed = false;
+DispatcherTimer g_openRestTimer{nullptr};
+// Openings LogOpenMotion has traced since injecting, and its frame handler.
+int g_motionTraces = 0;
+winrt::event_token g_motionToken{};
+
+
+// ANIMATION EFFECTS CHECKER
+// Checks Windows' Animation effects, which the open animation, full screen's
+// page slide and the jump grid's zoom obey.
+bool AnimationsOn() {
+    try {
+        auto settings =
+            g_uiSettings ? g_uiSettings : wui::ViewManagement::UISettings();
+        return settings.AnimationsEnabled();
+    } catch (winrt::hresult_error const&) {
+        return false;
+    }
+}
+
+
+// OPEN ANIMATION DECIDER
+// Decides whether Start opens with Fade and zoom: chosen in Customize Start
+// and Windows' Animation effects on.
+bool DecideOpenAnimation() {
+    if (g_layout.openAnimation != kOpenFadeZoom || !g_root) {
+        return false;
+    }
+    return AnimationsOn();
+}
+
+
+// ZOOMING PARTS LISTER
+// Lists the parts Fade and zoom scales: the tile area, and the All apps
+// list while it is shown.
+std::vector<FrameworkElement> ZoomingParts() {
+    std::vector<FrameworkElement> parts;
+    if (g_tileScroll) parts.push_back(g_tileScroll);
+    if (g_appColumn && ListShown()) parts.push_back(g_appColumn);
+    return parts;
+}
+
+
+// OPENING CENTERER
+// Centers the zooming parts' zoom on their current layout sizes.
+void CenterOpening() {
+    try {
+        for (auto const& el : ZoomingParts()) {
+            auto v = Hosting::ElementCompositionPreview::GetElementVisual(el);
+            // From the element, as XAML leaves a handout visual's Size at 0.
+            v.CenterPoint({(float)el.ActualWidth() / 2,
+                           (float)el.ActualHeight() / 2, 0});
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[openanim] centering failed: %08X", e.code().value);
+    }
+}
+
+
+// OPENING POSER
+// Poses Start's root and its zooming parts at the open animation's start
+// values, or with `start` false at rest, stopping any animation running;
+// returns the visuals of the parts it zooms (ZoomingParts), centered.
+std::vector<wc::Visual> PoseOpening(bool start) {
+    std::vector<wc::Visual> zooms;
+    try {
+        if (!g_root) {
+            return zooms;
+        }
+        using Hosting::ElementCompositionPreview;
+        auto root = ElementCompositionPreview::GetElementVisual(g_root);
+        root.StopAnimation(L"Opacity");
+        root.Opacity(start ? 0.0f : 1.0f);
+        auto parts = ZoomingParts();
+        // A hidden list is rested too, in case an earlier pose scaled it.
+        std::initializer_list<FrameworkElement> all{g_tileScroll, g_appColumn};
+        for (auto const& el : all) {
+            if (!el) continue;
+            bool zoom =
+                start && std::find(parts.begin(), parts.end(), el) != parts.end();
+            auto v = ElementCompositionPreview::GetElementVisual(el);
+            v.StopAnimation(L"Scale");
+            float scale = zoom ? 0.9f : 1.0f;
+            v.Scale({scale, scale, 1});
+            if (zoom) zooms.push_back(v);
+        }
+        CenterOpening();
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[openanim] posing failed: %08X", e.code().value);
+    }
+    g_openPrimed = start;
+    return zooms;
+}
+
+
+// OPEN ANIMATION PRIMER
+// Primes Fade and zoom as Start hides, posing it at its start values so the
+// next opening never shows a frame at rest first.
+void PrimeOpenAnimation() {
+    if (DecideOpenAnimation()) {
+        PoseOpening(true);
+    } else if (g_openPrimed) {
+        PoseOpening(false);
+    }
+}
+
+
+// OPEN REST ARMER
+// Arms a 1s check, as Start shows, that rests a primed Start no opening
+// animated, so a missed opening never leaves it invisible.
+void ArmOpenRest() {
+    if (!g_openPrimed) {
+        return;
+    }
+    if (!g_openRestTimer) {
+        g_openRestTimer = DispatcherTimer();
+        g_openRestTimer.Interval(std::chrono::seconds(1));
+        g_openRestTimer.Tick([](auto&&, auto&&) {
+            g_openRestTimer.Stop();
+            if (g_openPrimed && !g_unloading) {
+                Log(L"[openanim] shown without an opening, resting");
+                PoseOpening(false);
+            }
+        });
+    }
+    g_openRestTimer.Stop();
+    g_openRestTimer.Start();
+}
+
+
+// OPEN ANIMATION PLAYER
+// Plays Fade and zoom on an opening DetectOpening found: Start's root fades
+// in while the tile area and All apps list zoom from 0.9 to full size, in
+// 250ms, easing out; rests Start instead when Fade and zoom is off.
+void PlayOpenAnimation() {
+    if (!DecideOpenAnimation()) {
+        if (g_openPrimed) PoseOpening(false);
+        return;
+    }
+    try {
+        auto zooms = PoseOpening(true);
+        g_openPrimed = false;
+        auto root =
+            Hosting::ElementCompositionPreview::GetElementVisual(g_root);
+        auto compositor = root.Compositor();
+        auto ease = compositor.CreateCubicBezierEasingFunction({0.1f, 0.9f},
+                                                               {0.2f, 1});
+        auto fade = compositor.CreateScalarKeyFrameAnimation();
+        fade.InsertKeyFrame(0, 0);
+        fade.InsertKeyFrame(1, 1, ease);
+        fade.Duration(std::chrono::milliseconds(250));
+        root.StartAnimation(L"Opacity", fade);
+        auto zoom = compositor.CreateVector3KeyFrameAnimation();
+        zoom.InsertKeyFrame(0, {0.9f, 0.9f, 1});
+        zoom.InsertKeyFrame(1, {1, 1, 1}, ease);
+        zoom.Duration(std::chrono::milliseconds(250));
+        for (auto const& v : zooms) {
+            v.StartAnimation(L"Scale", zoom);
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[openanim] playing failed: %08X", e.code().value);
+        PoseOpening(false);
+    }
+}
+
+
+// OPEN MOTION LOGGER
+// Logs, for the first two openings after injecting, the transforms of
+// FrameRoot and its ancestors, then on each frame for 400ms where FrameRoot
+// sits in the window and where the window sits, to tell which layer plays
+// Windows' slide up (#112).
+//
+// TODO: remove this, its call in Inject, g_motionTraces and g_motionToken
+// once the [openanim] traces show which layer plays the slide (#112).
+void LogOpenMotion() {
+    if (!g_frameRoot || g_motionTraces >= 2 || g_motionToken) {
+        return;
+    }
+    g_motionTraces++;
+    try {
+        DependencyObject el = g_frameRoot;
+        for (int up = 0; el && up < 16; up++) {
+            auto ue = el.try_as<UIElement>();
+            auto fe = el.try_as<FrameworkElement>();
+            std::wstring transform = L"none";
+            if (auto rt = ue ? ue.RenderTransform() : nullptr) {
+                wchar_t s[96];
+                if (auto t = rt.try_as<xm::TranslateTransform>()) {
+                    _snwprintf_s(s, _TRUNCATE, L"translate %.1f,%.1f", t.X(),
+                                 t.Y());
+                } else if (auto c = rt.try_as<xm::CompositeTransform>()) {
+                    _snwprintf_s(s, _TRUNCATE,
+                                 L"composite %.1f,%.1f scale %.2f,%.2f",
+                                 c.TranslateX(), c.TranslateY(), c.ScaleX(),
+                                 c.ScaleY());
+                } else {
+                    _snwprintf_s(s, _TRUNCATE, L"%s",
+                                 winrt::get_class_name(rt).c_str());
+                }
+                transform = s;
+            }
+            auto move = ue ? ue.Translation() : wf::Numerics::float3{};
+            auto transitions = ue ? ue.Transitions() : nullptr;
+            Log(L"[openanim] up %d: %s#%s opacity %.2f, transform %s, "
+                L"translation %.1f,%.1f,%.1f, transitions %u",
+                up, winrt::get_class_name(el).c_str(),
+                fe ? fe.Name().c_str() : L"", ue ? ue.Opacity() : 1.0,
+                transform.c_str(), move.x, move.y, move.z,
+                transitions ? transitions.Size() : 0u);
+            el = xm::VisualTreeHelper::GetParent(el);
+        }
+    } catch (winrt::hresult_error const& e) {
+        Log(L"[openanim] ancestors failed: %08X", e.code().value);
+    }
+    ULONGLONG start = GetTickCount64();
+    HWND wnd = FindStartWindow();
+    auto last = std::make_shared<std::wstring>();
+    g_motionToken = xm::CompositionTarget::Rendering([start, wnd, last](
+                                                         auto&&, auto&&) {
+        ULONGLONG ms = GetTickCount64() - start;
+        if (ms > 400 || !g_frameRoot || g_unloading) {
+            xm::CompositionTarget::Rendering(g_motionToken);
+            g_motionToken = {};
+            Log(L"[openanim] traced %llums", ms);
+            return;
+        }
+        try {
+            auto at = g_frameRoot.TransformToVisual(nullptr).TransformPoint({0, 0});
+            RECT r{};
+            if (wnd) GetWindowRect(wnd, &r);
+            wchar_t line[160];
+            _snwprintf_s(line, _TRUNCATE,
+                         L"FrameRoot at %.1f,%.1f, window at %ld,%ld, cloak %s",
+                         at.X, at.Y, r.left, r.top, ReadCloak());
+            // Logged only when it moves, so a still frame logs once.
+            if (*last != line) {
+                *last = line;
+                Log(L"[openanim] +%llums: %s", ms, line);
+            }
+        } catch (winrt::hresult_error const&) {
+        }
+    });
+}
+
+
 // HIDDEN MARKER
 // Marks Start as hidden by `signal`, so its next activation is an opening,
-// dims the Reveal lights so it opens dark, and asks for the Start buttons and
-// a new Recently added and Most used pick.
+// dims the Reveal lights so it opens dark, puts full screen back on its
+// tiles, primes Fade and zoom, and asks for the Start buttons and a new
+// Recently added and Most used pick.
 void MarkHidden(wchar_t const* signal) {
     g_hiddenBy = signal;
     g_hiddenAt = GetTickCount64();
     g_sawHide = true;
     Log(L"[visibility] hidden, by %s", signal);
     DimReveal(false);
+    // Only when needed, as FitStart can move the window while Start hides;
+    // before priming, so the zoom centers on the tiles laid out at rest.
+    if (g_pagesSliding || g_fullApps) {
+        g_fullApps = false;
+        EndPageSlide();
+    }
+    PrimeOpenAnimation();
     // Taskbar buttons come and go while Start is hidden, moving a centered
     // taskbar's Start button.
     RequestButtonRead();
@@ -22427,6 +23070,7 @@ void WatchOpenings() {
                 // The shell has moved the window to the opening monitor by now.
                 ApplyPlacement();
                 RequestButtonRead();
+                ArmOpenRest();
             });
     }
     // Not a hide signal, so it leaves the focus timing fallback on.
@@ -24713,6 +25357,7 @@ void Inject() {
         g_focusSink.HorizontalAlignment(HorizontalAlignment::Left);
         g_focusSink.VerticalAlignment(VerticalAlignment::Top);
         g_root.Children().Append(g_focusSink);
+        WatchJumpEscape(g_root);
         g_root.Children().Append(BuildRail());
         auto apps = BuildAppColumn();
         xc::Grid::SetColumn(apps.as<FrameworkElement>(), 1);
@@ -24789,6 +25434,9 @@ void Inject() {
                     g_hiddenAt ? (long long)(now - g_hiddenAt) : -1LL);
                 deactivatedAt = 0;
                 if (opened) {
+                    // First, so the fade starts before the refits below.
+                    PlayOpenAnimation();
+                    LogOpenMotion();
                     // The fallback for app changes no watcher reported.
                     RequestAppsRefresh(kAskOpen);
                     PrefetchJumpLists();
@@ -24803,10 +25451,19 @@ void Inject() {
                     // Closes an All apps view left open in full screen mode.
                     FitStart();
                     RefitColumns();
+                    // The refits can resize the zooming parts mid-zoom.
+                    if (DecideOpenAnimation() && g_root) {
+                        g_root.UpdateLayout();
+                        CenterOpening();
+                    }
                     // The wallpaper may have changed, as a slideshow does.
                     if (g_layout.background == kWallpaper && g_backdropSprite) {
                         RequestWallpaper();
                     }
+                } else if (g_openPrimed && Window::Current().Visible() &&
+                           wcscmp(ReadCloak(), L"clear") == 0) {
+                    // Showing without an opening, so it must not stay faded.
+                    PoseOpening(false);
                 }
             });
 
@@ -24963,6 +25620,27 @@ void DropInjection(bool keepDialog) {
     } catch (...) {
     }
     g_slideToken = {};
+    try {
+        if (g_motionToken) xm::CompositionTarget::Rendering(g_motionToken);
+    } catch (...) {
+    }
+    g_motionToken = {};
+    g_motionTraces = 0;
+    if (g_pageEndTimer) {
+        g_pageEndTimer.Stop();
+        g_pageEndTimer = nullptr;
+    }
+    g_pagesSliding = false;
+    if (g_jumpCollapseTimer) {
+        g_jumpCollapseTimer.Stop();
+        g_jumpCollapseTimer = nullptr;
+    }
+    g_jumpOpen = false;
+    if (g_openRestTimer) {
+        g_openRestTimer.Stop();
+        g_openRestTimer = nullptr;
+    }
+    g_openPrimed = false;
     g_uiSettings = nullptr;
     g_activatedToken = {};
     g_windowSizeToken = {};

@@ -170,6 +170,17 @@ asks for fresh apps, Jump Lists, taskbar states and files, settles the
 flips (`SettleFlips`) and refits Start. Actions close Start with
 `CloseStart`, which presses the Windows key for the user.
 
+**Open animation.** With Fade and zoom, `MarkHidden` puts full screen back
+on its tiles and poses Start at the animation's start values as it hides
+(`PrimeOpenAnimation`), and an opening plays it (`PlayOpenAnimation`):
+composition `Opacity` on `g_root`'s visual and `Scale` on the tile area's
+and, while it is shown, the All apps list's (`ZoomingParts`), centered
+again after the opening's refits (`CenterOpening`). Any other
+activation of a shown Start, or `ArmOpenRest` 1s after it shows, rests the
+visuals, so a missed opening never leaves Start invisible.
+`LogOpenMotion` traces the first two openings under `[openanim]`, to find
+which layer plays Windows' slide up.
+
 
 
 ## UI tree
@@ -180,7 +191,7 @@ Grid Win10StartTilesRoot                                    Inject
 ├─ column 0, 48px: left rail                                BuildRail
 ├─ column 1, 0 to 280px: clipped Canvas                     BuildAppColumn
 │  └─ search box, ScrollViewer > g_appList, jump grid       RenderAppList
-├─ column 2: tile area ScrollViewer                         BuildTileArea
+├─ column 2, or 1 and 2 in full screen: tile area           BuildTileArea
 │  └─ horizontal StackPanel g_tileColumns                   RenderTiles
 │     └─ group column, one per column shown
 │        ├─ group: insert bar, header, Canvas, gap strip    BuildGroup
@@ -203,6 +214,25 @@ Grid Win10StartTilesRoot                                    Inject
 - **All apps slide.** The list sits in a Canvas, so narrowing its column
   moves it rather than squashing it. `SlideAllApps` steps `SetListWidth`
   on `CompositionTarget::Rendering` (`StepSlide`).
+- **Page slide.** In full screen mode the tile area spans columns 1 and 2
+  (`EndSlide`), so it covers the same area as the All apps view. While
+  `SlidePages` runs, `EndSlide` keeps both laid out, and composition
+  `Translation` animations on `g_tileColumns` and `g_appColumn` move them,
+  clipped by the tile area's ScrollViewer and the list's Canvas; the page
+  leaving is not hit-testable. A timer then rests both (`EndPageSlide`),
+  as does `MarkHidden` when a slide or the All apps view is left over.
+  `EstimatePageProgress` finds where a reversed
+  slide starts.
+- **Jump grid zoom.** `ShowJumpOverlay` animates composition `Scale` on
+  `g_appScroll` and `Scale` and `Opacity` on `g_jumpOverlay`
+  (`ZoomJumpGrid`), each from its value now, so a reversal is smooth; the
+  list's 5% fade stays its XAML `OpacityTransition`. A closing grid stops
+  taking clicks at once and collapses on a timer. Escape closes it from
+  anywhere in `g_root` (`WatchJumpEscape`, handled events too), and
+  opening it parks focus on `g_focusSink` when nothing has focus, since a
+  letter header takes none.
+- **Animation effects.** `AnimationsOn` reads Windows' setting for the open
+  animation, the page slide and the jump grid's zoom.
 - **Folded columns.** `CountShownColumns` cuts `g_layout.columns` to what
   fits (`FitColumns`), and `StackColumns` stacks the rest at the end of the
   last column shown.
@@ -687,7 +717,9 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   flip card's, onto a rounded Border over a sprite whose brush is a backdrop
   brush through acrylic's effects (`BackdropEffectFactory`, compiled once
   into `g_tileBlurFactory`), one brush per tile so the blur tilts, drags
-  and turns with it.
+  and turns with it. Tile backplate is folded into `TileFill` itself
+  (`LayerColors` over `BackplateColor`), which draws as a layer under the
+  fill would, so it sits over the blur with no element of its own.
 - **Glass icons.** While `GlassIcons` is on, icons are drawn white with
   their brightness as opacity (`GlazePixels`), glazed off the UI thread:
   app icons by `MakeGlassIcons`, custom icons by `DecodeGlassUris`.

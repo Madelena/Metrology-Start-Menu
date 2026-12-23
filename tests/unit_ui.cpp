@@ -173,3 +173,54 @@ TEST(ShadeBlurSigma_ScalesWithTheFace) {
     CHECK_EQ(ShadeBlurSigma(100, 100, 2), 10.0f);
     CHECK_EQ(ShadeBlurSigma(100, 100, 0.5), 2.5f);
 }
+
+
+// COLOR LAYERER TEST
+// Checks that LayerColors draws as the two colors stacked, as Tile backplate
+// folds itself into the Fluent fill (TileFill).
+TEST(LayerColors_DrawsAsTheTwoStacked) {
+    auto argb = [](wui::Color c) {
+        return (uint32_t)c.A << 24 | (uint32_t)c.R << 16 | (uint32_t)c.G << 8 |
+               c.B;
+    };
+    auto color = wui::ColorHelper::FromArgb;
+    auto red = color(0x80, 0xFF, 0, 0);
+    auto blue = color(0xFF, 0, 0, 0xFF);
+    auto clear = color(0, 0, 0, 0);
+    // Half red over opaque blue: opaque, half of each.
+    CHECK_EQ(argb(LayerColors(red, blue)), 0xFF80007Fu);
+    // Opaque on top hides the bottom; clear on top shows it as it is.
+    CHECK_EQ(argb(LayerColors(blue, red)), argb(blue));
+    CHECK_EQ(argb(LayerColors(clear, red)), argb(red));
+    CHECK_EQ(argb(LayerColors(clear, clear)), 0u);
+    // The Fluent fills over each theme's backplate.
+    CHECK_EQ(argb(LayerColors(color(0x1F, 0xFF, 0xFF, 0xFF), BackplateColor(true))),
+             0xBC444444u);
+    CHECK_EQ(argb(LayerColors(color(0xB3, 0xFF, 0xFF, 0xFF), BackplateColor(false))),
+             0xE8F9F9F9u);
+}
+
+
+// EASE SAMPLE TEST
+// Checks that SampleEase pins its ends, follows a straight curve exactly and
+// plays the page slide's ease-out well ahead of time midway.
+TEST(SampleEase_FollowsTheCurve) {
+    CHECK_EQ(SampleEase(0.1, 0.9, 0.2, 1, -1), 0.0);
+    CHECK_EQ(SampleEase(0.1, 0.9, 0.2, 1, 2), 1.0);
+    CHECK(std::abs(SampleEase(0, 0, 1, 1, 0.3) - 0.3) < 1e-6);
+    CHECK(std::abs(SampleEase(0.1, 0.9, 0.2, 1, 0.5) - 0.96624) < 1e-4);
+    CHECK(std::abs(SampleEase(0.1, 0.9, 0.2, 1, 0.1) - 0.58527) < 1e-4);
+}
+
+
+// PAGE PROGRESS TEST
+// Checks that EstimatePageProgress runs from `from` to `to` either way, and
+// that a zero-length slide reads as done.
+TEST(EstimatePageProgress_FollowsTheSlide) {
+    CHECK_EQ(EstimatePageProgress(0, 1, 0, 250), 0.0);
+    CHECK_EQ(EstimatePageProgress(0, 1, 300, 250), 1.0);
+    CHECK(std::abs(EstimatePageProgress(0, 1, 125, 250) - 0.96624) < 1e-4);
+    // Example: a reversal from 0.6 back to the tiles, halfway through.
+    CHECK(std::abs(EstimatePageProgress(0.6, 0, 50, 100) - 0.6 * 0.03376) < 1e-4);
+    CHECK_EQ(EstimatePageProgress(0.4, 1, 0, 0), 1.0);
+}

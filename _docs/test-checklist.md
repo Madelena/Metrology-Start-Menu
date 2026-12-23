@@ -95,9 +95,10 @@ below damages the layout, close Start, copy the backup over
       Metro it fills the rail's width.
       Press Cancel: everything goes back.
 - [ ] Customize Start shows Appearance (Theme, Tile style, Tile blur,
-      Background, Icon style, Live tile animation), Layout (Group columns,
-      Tiles per group) and More settings (the two Windows settings rows)
-      headings.
+      Tile backplate, Background, Icon style, Live tile animation, Open
+      animation), Layout
+      (Group columns, Tiles per group) and More settings (the two Windows
+      settings rows) headings.
 - [ ] Customize Start, Background: pick Wallpaper. Start shows the desktop
       wallpaper sharp, under the tint, lined up with the desktop around it
       with no seam at its edges. Resize Start and move it with the Start
@@ -128,8 +129,34 @@ below damages the layout, close Start, copy the backup over
       Picture: they blur again. Repeat the opening and flip checks with a
       full layout in both Slide and 3D flip: no black or fill-only tiles,
       and no slower to the eye than with Tile blur off.
+- [ ] Customize Start, Tile backplate: dimmed and untouchable in Metro.
+      In Fluent, with Background Picture or Wallpaper, turn it on: every
+      tile darkens behind its icon in the dark theme and lightens in the
+      light theme, at once, and the picture shows through less. Turn Tile
+      blur on too: the blur shows under the backplate. Live faces with a
+      picture, such as feed and gallery faces, look as before; faces
+      without one show the backplate. Press, drag and 3D flip a tile: the
+      backplate moves and turns with it. Press Cancel: the tiles are as
+      before. Turn it on and press OK: it stays after Start is closed and
+      opened. Switch to Metro: tiles look as before.
 - [ ] Customize Start, Live tile animation: pick the other one; live tiles
       flip the new way at once. Press Cancel: they flip the old way again.
+- [ ] Customize Start, Open animation: Slide up opens exactly as before.
+      Pick Fade and zoom, press OK and reopen Start: the background fades
+      in while the tiles and the All apps list zoom in, once, no slower than
+      before. Click empty tile area, a drag handle, the jump grid and a
+      group name: it never replays. Launch an app from a tile and reopen:
+      it plays again. Close Start with Escape, the Windows key and a click
+      outside, reopen each time: never a frame of Start at full size before
+      the zoom, and never a Start left transparent. With full screen mode
+      it plays too, zooming from the middle of the tiles even when Start was
+      closed on the All apps view. With the All apps list hidden by the
+      hamburger button, it is not zoomed. Turn Windows' Animation effects off (Settings >
+      Accessibility > Visual effects) and reopen: nothing fades or zooms.
+      Pick Fade and zoom and press Cancel: Slide up again, also after
+      restarting Start. Send the
+      `[openanim]` lines of the mod log from the first two openings after
+      a deploy (#112).
 - [ ] Customize Start, Tiles per group: pick 4 Medium tiles; the groups
       widen and their tiles reflow at once. Pick 3 again: every tile is back
       exactly where it was. Pick 4 and press Cancel: same. Pick 4 and press
@@ -196,8 +223,17 @@ below damages the layout, close Start, copy the backup over
 
 ## 7. All apps and search (1 min)
 
-- [ ] Scroll the All apps list. Click a letter header: the jump grid opens;
-      pick a letter and the list jumps to it.
+- [ ] Scroll the All apps list. Click a letter header: the jump grid opens,
+      the list shrinking slightly as it fades and the grid growing into
+      place as it fades in; pick a letter and the grid zooms away as the
+      list zooms back in, already at that letter, with no jump or flicker.
+- [ ] Open the jump grid and click its background: it zooms back the same
+      way. Open it from a letter header and press Escape: it closes and
+      Start stays open. Open it, click inside the search box, and press
+      Escape: it closes. Open and close it fast: a click during the zoom lands on the
+      view opening.
+- [ ] With Windows' Animation effects off (Settings > Accessibility >
+      Visual effects), the jump grid only fades, with no zoom.
 - [ ] Click the hamburger button. The list slides away and Start narrows;
       click it again and the list slides back.
 - [ ] Type in the "Type here to search" box. The list filters as you type,
@@ -220,6 +256,12 @@ below damages the layout, close Start, copy the backup over
       screen above the taskbar; the rail starts with its Pinned tiles and All
       apps buttons, with no hamburger button, and they switch views; there
       are no resize grips.
+- [ ] In full screen, click All apps: the tiles slide up and out of the top
+      as All apps slides up from below, with no gap between them, nothing
+      over the rail and no flash. Click Pinned tiles: the reverse. Click
+      the other button mid-slide: it reverses from where it is. After each
+      slide, scroll, click and drag on the page shown: all work. With
+      Animation effects off, the switch is instant.
 - [ ] Close and open Start: it is still full screen. Right-click an empty
       part of the tile area: Full screen is checked. Choose it again. Start
       returns to its window and size, and the hamburger button is back and
