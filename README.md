@@ -84,8 +84,9 @@ Remove-Item C:\ProgramData\MetrologyStartMenu -Recurse   # run as admin
   icon style, live tile animation, number of columns or tiles per group:**
   right-click an empty part of the tile area and choose **Customize...**.
   These are set in Start, not on the mod's Windhawk Settings tab, which
-  keeps the finer settings in four sections: Live tiles, Dimensions (font
-  sizes and weights included), Start position and Full screen mode.
+  keeps the finer settings in five sections: Live tiles, Dimensions (font
+  sizes and weights included), Start position, Full screen mode and
+  Troubleshooting.
 - **Turn full screen on or off, or add an RSS tile:** right-click an empty
   part of the tile area.
 

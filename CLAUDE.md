@@ -39,6 +39,16 @@ Run tests, Tail mod log.
   `_docs/test-checklist.md` is the manual pass.
 - Builds go to `%TEMP%\windhawk-mod-build\<hash of the mod file's path>`, a
   folder per checkout, so worktrees can build at once.
+- The test exe runs in seconds, but piping `test.ps1` through `Select-Object`
+  in Claude Code's PowerShell tool once took over 10 minutes. From Bash, run
+  `powershell -NoProfile -File scripts/test.ps1`. To run the exe yourself,
+  pass `--fixtures tests\fixtures`: without it, every golden test fails.
+- Edit the mod file with Python exact replacements (`encoding='utf-8',
+  newline=''`, assert one match). PowerShell's `Get-Content`/`Set-Content`
+  mangled its glyph literals, and the file's line endings are LF. A write
+  while a build has the file open fails; wait for the build.
+- Merging two branches nearly always conflicts on the `@version` line only:
+  take the higher version, then bump it.
 
 - Deploy needs the `MetrologyStartMenu-Deploy` scheduled task, created once by
   `scripts\setup-dev-deploy.ps1` (one admin prompt). It runs a copy of
@@ -74,7 +84,7 @@ Run tests, Tail mod log.
   could not tell missing from off. Windhawk here is
   1.7.3, so 2.0-only annotations such as `$min` go behind `#! ` markers.
 - The settings are in sections, Windhawk's nested settings: `liveTiles`,
-  `dimensions`, `position` and `fullScreenMode`, each value stored as
+  `dimensions`, `position`, `fullScreenMode` and `troubleshooting`, each value stored as
   `section.key`, such as `liveTiles.flipSeconds`. Values set before the
   sections existed are stored under the bare key. `LoadSettings` reads the
   bare keys straight from the registry (`StoredSetting`) until any nested
@@ -109,6 +119,25 @@ sight only when there is no layout yet.
 
 - **Tile arrangement:** follows Windows 10. The rules live in `ArrangeTiles`'
   header; change them there, not in its callers.
+- **UI text** follows the Microsoft Writing Style Guide: setting names and
+  descriptions, dialogs, menus, errors and the readme. In practice:
+  - Sentence case for titles, labels and buttons; "..." on a command that
+    opens a dialog.
+  - No possessive product names: "the Windows notification database", not
+    "Windows' notification database".
+  - Contractions: "Couldn't read the file.", "don't".
+  - "Select", not "click", where touch also works; "Enter" for text boxes.
+  - Descriptions start with a verb ("Shows the game's art across the
+    tile.") and speak to "you", never "my".
+  - Errors say what to do: "Enter a web page URL that starts with http://
+    or https://."
+  - "URL", not "address" or "http(s)"; US spelling; "notification", not
+    "toast".
+  - Text copied from Windows on purpose stays as Windows words it: "Type
+    here to search", the power and account menus, Uninstall's warning.
+
+  When a string changes, change the glossary, test checklist and comments
+  that quote it.
 
 ## Facts about Start that the code depends on
 
@@ -146,6 +175,11 @@ update breaks something.
   File Explorer" and may write another value, so turning it off may change
   nothing in the mod's Jump Lists; unverified until the `[trackdocs]` log
   lines, which name every value in those keys that changes, find it (#99).
+- **Jump List logos:** packaged apps such as Phone Link give a Jump List
+  entry no icon but an `ms-appx://` logo in
+  `PKEY_AppUserModel_DestListLogoUri` (`{9F4C2855-...}`, 29), resolved in
+  the package's folder (`ReadJumpLogo`, `PackageDirs`) and decoded with WIC
+  at twice the slot's pixels (`DecodeImageFile`), or it shows blurred.
 - **Taskbar pinning:** `TaskbarPinnableSurface`, in-process in
   `windows.internal.shell.broker.dll`, comes from its factory's `GetCurrent`
   (activating it answers E_NOTIMPL) and pins only packaged `Family!App` ids;
@@ -283,6 +317,11 @@ update breaks something.
   that made them. Unmapping the DLL first crashed Start on every deploy, so
   `Wh_ModInit` pins it, and code that can still run after `Wh_ModUninit` must
   check `g_unloading`.
+- **Weak references:** XAML drops the WinRT wrapper of an element with no
+  event handlers of its own, so a `winrt::make_weak` of it, such as a
+  label or a TextBlock, resolves to null and the update silently does
+  nothing. Hold such elements strongly, or reach them through the event's
+  sender (a dropdown finds its label through the clicked button).
 - **Compile errors that were missing headers or libraries:**
 
   | Error | Fix |
