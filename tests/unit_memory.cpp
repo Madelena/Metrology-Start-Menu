@@ -270,6 +270,26 @@ TEST(DecodeIconBytes_BoundsIcoFrames) {
 }
 
 
+// ICON COVER DECODE TEST
+// Checks that DecodeIconBytes with `cover` scales a picture's shorter side,
+// not its longer, to the side asked, within kCoverMaxAspect, never larger.
+TEST(DecodeIconBytes_CoversByShorterSide) {
+    AppEntry fit, cover, wide, small;
+    CHECK(DecodeIconBytes(MakeRleBmp(400, 200), 100, fit));
+    CHECK_EQ(fit.w, 100);
+    CHECK_EQ(fit.h, 50);
+    CHECK(DecodeIconBytes(MakeRleBmp(400, 200), 100, cover, true));
+    CHECK_EQ(cover.w, 200);
+    CHECK_EQ(cover.h, 100);
+    // Example: 1000x100 at 50 would be 500x50, but caps at 4 x 50 = 200 long.
+    CHECK(DecodeIconBytes(MakeRleBmp(1000, 100), 50, wide, true));
+    CHECK_EQ(wide.w, 200);
+    CHECK_EQ(wide.h, 20);
+    CHECK(DecodeIconBytes(MakeRleBmp(40, 20), 100, small, true));
+    CHECK_EQ(small.w, 40);
+}
+
+
 // SITE NAME CAP TEST
 // Checks that CapSiteName keeps an ordinary name, drops control characters
 // and bidi marks, joins lines and spaces, and cuts at kSiteNameMax without

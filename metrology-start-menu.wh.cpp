@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.17.5
+// @version         0.17.8
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -320,6 +320,9 @@ constexpr int kIconPx = 96;
 constexpr int kBigIconPx[] = {128, 192, 256};
 // Sides a custom icon is decoded at in glass (GlassCustomIcon), likewise.
 constexpr int kGlassUriPx[] = {32, 64, 128, 256, 512};
+// The longest a custom icon decoded to cover (DecodeIconBytes) may be, in
+// multiples of its side, so that a panorama's short side need not reach it.
+constexpr int kCoverMaxAspect = 4;
 // How long a custom icon that may load later waits to be tried again in glass.
 constexpr ULONGLONG kGlassRetryMs = 60000;
 // The glass custom icons kept without a prune (PruneGlassUris): a toast
@@ -664,13 +667,13 @@ std::set<std::wstring> g_glassAsked;
 std::vector<std::pair<std::wstring, xm::Imaging::WriteableBitmap>> g_glassQueue;
 std::vector<std::pair<std::wstring, xc::Image>> g_glassWaiting;
 int g_glassGeneration = 0;
-// Custom icons decoded in glass, keyed "uri@side" (BigIconKey), null for one
-// that failed; the keys asked; and the queue of URIs and sides.
+// Custom icons decoded in glass, keyed "uri@side" (GlassUriKey), null for
+// one that failed; the keys asked; and the queue of URIs, sides and covers.
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_glassUris;
 std::set<std::wstring> g_glassUrisAsked;
 // The keys asked for or decoded since the last prune (PruneGlassUris).
 std::set<std::wstring> g_glassUrisUsed;
-std::vector<std::pair<std::wstring, int>> g_glassUriQueue;
+std::vector<std::tuple<std::wstring, int, bool>> g_glassUriQueue;
 // Keys that failed in a way that may pass, by the tick they are tried again.
 std::map<std::wstring, ULONGLONG> g_glassUriRetry;
 // GlassIcons as the app list last rendered (ApplyAppearance).
@@ -748,8 +751,8 @@ xc::Button g_hamburger{nullptr};
 // The rail, which RebuildRail swaps for a new one when the Start settings
 // change.
 UIElement g_rail{nullptr};
-// The Pinned tiles and All apps rail buttons under the hamburger button,
-// shown only in full screen mode.
+// The Pinned tiles and All apps rail buttons, shown in place of the hamburger
+// button in full screen mode only.
 xc::StackPanel g_railViews{nullptr};
 // The tile area's ScrollViewer, hidden behind full screen's All apps view.
 xc::ScrollViewer g_tileScroll{nullptr};
@@ -858,6 +861,7 @@ void WriteAllAppsSetting(bool show);
 void UpdateBadges();
 HWND FindStartWindow();
 void RunFromWindowThread(HWND hwnd, void (*proc)());
+void FinishUnload();
 std::wstring DescribeForeground();
 void ForgetApp(std::wstring const& id);
 bool SyncGrid();
@@ -9551,10 +9555,12 @@ bool IconSizeOk(uint32_t w, uint32_t h) {
 
 // ICON BYTES DECODER
 // Decodes image `bytes` into `icon` as premultiplied BGRA within `px`
-// square, from an .ico the largest of its first kIcoMaxFrames frames, or
-// returns false when it cannot or the image is too large (IconSizeOk);
-// blocks, so never call it on the UI thread.
-bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
+// square, or with `cover` its shorter side at `px` (up to kCoverMaxAspect),
+// from an .ico the largest of its first kIcoMaxFrames frames, or returns
+// false when it cannot or the image is too large (IconSizeOk); blocks, so
+// never call it on the UI thread.
+bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon,
+                     bool cover = false) {
     if (bytes.empty()) {
         return false;
     }
@@ -9582,7 +9588,11 @@ bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
     if (!IconSizeOk(w, h)) {
         return false;
     }
-    double scale = std::min(1.0, (double)px / std::max(w, h));
+    double scale =
+        cover ? std::min((double)px / std::min(w, h),
+                         (double)px * kCoverMaxAspect / std::max(w, h))
+              : (double)px / std::max(w, h);
+    scale = std::min(1.0, scale);
     wgi::BitmapTransform transform;
     transform.ScaledWidth(std::max(1u, (uint32_t)std::lround(w * scale)));
     transform.ScaledHeight(std::max(1u, (uint32_t)std::lround(h * scale)));
@@ -9605,10 +9615,12 @@ bool DecodeIconBytes(std::string const& bytes, int px, AppEntry& icon) {
 
 
 // ICON DECODER
-// Decodes the image at web or file URI `uri` into `icon` (DecodeIconBytes);
-// false when it cannot, with `retry` set when that may pass, as with no
-// network or a file not there. Blocks, so never call it on the UI thread.
-bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
+// Decodes the image at web or file URI `uri` into `icon` (DecodeIconBytes,
+// which `px` and `cover` go to); false when it cannot, with `retry` set when
+// that may pass, as with no network or a file not there. Blocks, so never
+// call it on the UI thread.
+bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry,
+                bool cover = false) {
     retry = false;
     std::string bytes;
     if (IsWebUrl(uri)) {
@@ -9639,7 +9651,15 @@ bool DecodeIcon(std::wstring const& uri, int px, AppEntry& icon, bool& retry) {
         }
         CloseHandle(h);
     }
-    return DecodeIconBytes(bytes, px, icon);
+    return DecodeIconBytes(bytes, px, icon, cover);
+}
+
+
+// GLASS URI KEY BUILDER
+// Builds the g_glassUris key of custom icon `uri` decoded at `px`, marked
+// apart when decoded to `cover`, since that bitmap is larger.
+std::wstring GlassUriKey(std::wstring const& uri, int px, bool cover) {
+    return BigIconKey(uri, px) + (cover ? L"c" : L"");
 }
 
 
@@ -9657,13 +9677,13 @@ void DecodeGlassUris() {
     auto retry = std::make_shared<std::set<std::wstring>>();
     RunInBackground(
         [queue, icons, retry] {
-            for (auto const& [uri, px] : queue) {
+            for (auto const& [uri, px, cover] : queue) {
                 if (g_unloading) break;
                 AppEntry icon;
-                icon.id = BigIconKey(uri, px);
+                icon.id = GlassUriKey(uri, px, cover);
                 bool again = false;
                 try {
-                    if (DecodeIcon(uri, px, icon, again)) {
+                    if (DecodeIcon(uri, px, icon, again, cover)) {
                         GlazePixels(icon.bgra.data(), icon.bgra.size());
                     }
                 } catch (...) {
@@ -9726,16 +9746,17 @@ void PruneGlassUris() {
 
 // GLASS BITMAP GETTER
 // Gets custom icon `uri` decoded in glass for `side` XAML pixels square, or
-// null while it decodes (DecodeGlassUris) and when it cannot, then with
-// `failed` set.
+// with `cover` for its shorter side to cover `side`, or null while it
+// decodes (DecodeGlassUris) and when it cannot, then with `failed` set.
 xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
                                             double side,
-                                            bool* failed = nullptr) {
+                                            bool* failed = nullptr,
+                                            bool cover = false) {
     if (failed) {
         *failed = false;
     }
     int px = PickSide((int)std::ceil(side * g_iconScale), kGlassUriPx);
-    std::wstring key = BigIconKey(uri, px);
+    std::wstring key = GlassUriKey(uri, px, cover);
     g_glassUrisUsed.insert(key);
     if (auto it = g_glassUris.find(key); it != g_glassUris.end()) {
         if (failed) *failed = !it->second;
@@ -9753,7 +9774,7 @@ xm::Imaging::WriteableBitmap GlassUriBitmap(std::wstring const& uri,
             g_dispatcher.RunAsync(wui::Core::CoreDispatcherPriority::Low,
                                   [] { DecodeGlassUris(); });
         }
-        g_glassUriQueue.emplace_back(uri, px);
+        g_glassUriQueue.emplace_back(uri, px, cover);
     }
     return nullptr;
 }
@@ -9771,7 +9792,7 @@ FrameworkElement GlassCustomIcon(FrameworkElement const& appIcon,
     if (!IsLoadableImageUri(uri, network)) {
         return appIcon;
     }
-    auto bitmap = GlassUriBitmap(uri, std::max(w, h));
+    auto bitmap = GlassUriBitmap(uri, std::max(w, h), nullptr, fill);
     if (!bitmap) {
         return appIcon;
     }
@@ -11368,16 +11389,44 @@ void RestyleReveal() {
 // account, folder and power buttons docked to the bottom.
 
 
+// A Fluent rail button's inset from the rail's sides, and above and below,
+// half the gap between two buttons.
+constexpr double kRailInsetX = 4;
+constexpr double kRailInsetY = 2;
+
+
+// RAIL BUTTON INSETTER
+// Insets a rail button to a rounded 40px square inside the 48px rail in the
+// Fluent tile style, or makes it the rail's 48px square in Metro.
+void InsetRailButton(xc::Button const& b) {
+    if (g_layout.tileStyle.value == kFluent) {
+        b.Width(kRailWidth - 2 * kRailInsetX);
+        b.Height(kRailWidth - 2 * kRailInsetX);
+        b.Margin(ThicknessHelper::FromLengths(kRailInsetX, kRailInsetY,
+                                              kRailInsetX, kRailInsetY));
+        b.CornerRadius(CornerRadiusHelper::FromUniformRadius(kTileRadius));
+    } else {
+        b.Width(kRailWidth);
+        b.Height(kRailWidth);
+        b.ClearValue(FrameworkElement::MarginProperty());
+        // Back to the template's own, which Metro always had.
+        b.ClearValue(xc::Control::CornerRadiusProperty());
+    }
+}
+
+
 // RAIL BUTTON BUILDER
-// Builds a 48px square rail button, lit by the rail's Reveal, that runs
-// `onClick`, or opens `menu` when one is given.
+// Builds a rail button, sized by InsetRailButton and lit by the rail's
+// Reveal, that runs `onClick`, or opens `menu` when one is given.
 xc::Button RailButton(wchar_t const* glyph, wchar_t const* tip,
                       std::function<void()> onClick,
                       xc::MenuFlyout const& menu = nullptr) {
     xc::Button b;
     b.Content(Glyph(glyph));
-    b.Width(kRailWidth);
-    b.Height(kRailWidth);
+    InsetRailButton(b);
+    // The template's padding (11px a side on Windows 11) would crop the 24px
+    // account picture in a 40px Fluent button.
+    b.Padding(ThicknessHelper::FromUniformLength(0));
     b.Background(Brush(0, 0, 0, 0));
     b.BorderThickness(ThicknessHelper::FromUniformLength(0));
     // Lightweight styling clears the template's pointer-over and pressed
@@ -11617,9 +11666,36 @@ void ShowPowerMenu(xc::Button const& button, xc::MenuFlyout const& fallback) {
 }
 
 
+// RAIL INSETTER
+// Insets every button in g_rail for the current tile style (InsetRailButton),
+// and in Fluent pads the rail so its end buttons sit 4px in from its top and
+// bottom; ApplyTheme calls it beside RoundFrame, as the rail is not rebuilt.
+void InsetRail() {
+    // Walks the rail's panels, nested ones such as g_railViews included.
+    auto walk = [](xc::Panel const& panel, auto&& self) -> void {
+        for (auto const& child : panel.Children()) {
+            if (auto b = child.try_as<xc::Button>()) {
+                InsetRailButton(b);
+            } else if (auto inner = child.try_as<xc::Panel>()) {
+                self(inner, self);
+            }
+        }
+    };
+    if (auto frame = g_rail.try_as<xc::Grid>()) {
+        walk(frame, walk);
+        if (g_layout.tileStyle.value == kFluent) {
+            frame.Padding(ThicknessHelper::FromLengths(0, kRailInsetY, 0,
+                                                       kRailInsetY));
+        } else {
+            frame.ClearValue(xc::Grid::PaddingProperty());
+        }
+    }
+}
+
+
 // THE RAIL BUILDER
-// Builds the rail and keeps it in g_rail: the hamburger button on top, with
-// full screen's Pinned tiles and All apps buttons under it, and docked to the
+// Builds the rail and keeps it in g_rail: the hamburger button on top, or in
+// full screen mode the Pinned tiles and All apps buttons, and docked to the
 // bottom as in Windows 10 the account button, the folders Windows' Start
 // settings choose, in their order, and the power button, watched as one
 // Reveal region.
@@ -11632,13 +11708,11 @@ UIElement BuildRail() {
     frame.Children().Append(top);
     // FitStart sets the tooltip, which names what a click will do.
     g_hamburger = RailButton(L"\uE700", L"", [] {
-        if (IsFullScreen()) {
-            ShowFullView(!g_fullApps);
-        } else {
-            ShowAllApps(!g_layout.allApps);
-            WriteAllAppsSetting(g_layout.allApps);
-        }
+        ShowAllApps(!g_layout.allApps);
+        WriteAllAppsSetting(g_layout.allApps);
     });
+    // ApplyScreenMode swaps it for g_railViews as full screen mode changes.
+    g_hamburger.Visibility(IsFullScreen() ? Visibility::Collapsed : Visibility::Visible);
     top.Children().Append(g_hamburger);
     g_railViews = xc::StackPanel();
     g_railViews.Visibility(IsFullScreen() ? Visibility::Visible : Visibility::Collapsed);
@@ -11687,6 +11761,7 @@ UIElement BuildRail() {
     });
     add(powerButton);
     g_rail = frame;
+    InsetRail();
     return frame;
 }
 
@@ -11924,7 +11999,7 @@ void OpenJumpEntry(std::wstring const& id, int gen, size_t category, size_t entr
 
 // JUMP ROW BUDGETER
 // Budgets the Jump List rows a menu shows, headers included: what Start's
-// height holds less the tile menu's own 5 items, the separator and the
+// height holds less the tile menu's own 4 items, its 2 separators and the
 // flyout's padding, as menus are clipped at Start's frame.
 size_t JumpRows() {
     return (size_t)std::max(3.0, std::floor(g_height / kMenuRowPx) - 7);
@@ -11990,9 +12065,9 @@ void AddTaskbarItem(xc::MenuFlyoutSubItem const& more, std::wstring const& id,
 
 
 // APP ITEM ADDER
-// Adds More, holding whatever the caller put in `more` plus the app actions
-// that apply, then Uninstall; a tile with no app (IsAppless) gets only the
-// caller's items.
+// Adds More, holding whatever the caller put in `more`, the app actions that
+// apply and Uninstall last, below a separator, or nothing when that is empty;
+// a tile with no app (IsAppless) gets only the caller's items.
 void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
                  std::wstring const& id) {
     more.Text(L"More");
@@ -12014,34 +12089,33 @@ void AddAppItems(xc::MenuFlyout const& menu, xc::MenuFlyoutSubItem const& more,
             InvokeAppVerb(id, "OpenFileLocation");
         }, L"\uE838"));
     }
-    if (more.Items().Size() > 0) {
-        menu.Items().Append(more);
+    if (a.uninstall && more.Items().Size() > 0) {
+        more.Items().Append(xc::MenuFlyoutSeparator());
     }
-    if (!a.uninstall) {
-        return;
-    }
-
-    if (!a.packaged) {
+    if (a.uninstall && !a.packaged) {
         // Windows 11 sends desktop apps to Settings, which runs their uninstaller.
-        menu.Items().Append(MenuItem(L"Uninstall", [] {
+        more.Items().Append(MenuItem(L"Uninstall", [] {
             AllowSetForegroundWindow(ASFW_ANY);
             Launch(L"ms-settings:appsfeatures");
         }, L"\uE74D"));
-        return;
+    } else if (a.uninstall) {
+        // A submenu holds the confirmation, since popups and dialogs are
+        // clipped at Start's frame edge.
+        xc::MenuFlyoutSubItem confirm;
+        confirm.Text(L"Uninstall");
+        confirm.Icon(Glyph(L"\uE74D"));
+        xc::MenuFlyoutItem note;
+        note.Text(L"This app and its related info will be uninstalled.");
+        note.IsEnabled(false);
+        confirm.Items().Append(note);
+        confirm.Items().Append(MenuItem(L"Uninstall", [id] {
+            UninstallPackage(id);
+        }));
+        more.Items().Append(confirm);
     }
-    // A submenu holds the confirmation, since popups and dialogs are clipped
-    // at Start's frame edge.
-    xc::MenuFlyoutSubItem confirm;
-    confirm.Text(L"Uninstall");
-    confirm.Icon(Glyph(L"\uE74D"));
-    xc::MenuFlyoutItem note;
-    note.Text(L"This app and its related info will be uninstalled.");
-    note.IsEnabled(false);
-    confirm.Items().Append(note);
-    confirm.Items().Append(MenuItem(L"Uninstall", [id] {
-        UninstallPackage(id);
-    }));
-    menu.Items().Append(confirm);
+    if (more.Items().Size() > 0) {
+        menu.Items().Append(more);
+    }
 }
 
 
@@ -12656,9 +12730,7 @@ void FitStart() {
     }
     if (g_hamburger) {
         xc::ToolTipService::SetToolTip(
-            g_hamburger, winrt::box_value(IsFullScreen() && shown ? L"Show pinned tiles"
-                                          : shown                ? L"Hide all apps"
-                                                                 : L"Show all apps"));
+            g_hamburger, winrt::box_value(shown ? L"Hide all apps" : L"Show all apps"));
     }
 }
 
@@ -13301,31 +13373,37 @@ void ReserveBadgeRoom(TileChrome& chrome, double badgeWidth) {
 // LOGO OVERLAYER
 // Overlays `appLogo` with a notification's logo or a custom icon from web or
 // file URI `src` once it loads, `size` wide and `height` (0 for `size`) tall,
-// cropped to fill (to a circle when `circle`) or fitted whole when `fit`;
-// else, or when `src` may not be loaded (IsLoadableImageUri, a file on a
-// network path only with `network`), returns `appLogo` alone.
+// cropped to fill (to a circle when `circle`), or with `custom` decoded at
+// that size and fitted whole unless `cover`, then decoded for its shorter
+// side to fill; else, or when `src` may not be loaded (IsLoadableImageUri,
+// a file on a network path only with `network`), returns `appLogo` alone.
 FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
                              std::wstring const& src, bool circle,
-                             double size = kBrandLogo, bool fit = false,
-                             double height = 0, bool network = false) {
+                             double size = kBrandLogo, bool custom = false,
+                             double height = 0, bool network = false,
+                             bool cover = false) {
     if (!IsLoadableImageUri(src, network)) {
         return appLogo;
     }
+    double boxH = height > 0 ? height : size;
+    bool refit = custom && cover;
     try {
         xm::Imaging::BitmapImage bitmap;
-        if (fit) {
-            // A custom icon may be a full-size photo; decode it at icon size.
+        if (custom) {
+            // A custom icon may be a full-size photo; decode it at icon size,
+            // to cover by the box's width first, and by its height below.
             bitmap.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
-            bitmap.DecodePixelWidth((int)size);
+            bitmap.DecodePixelWidth((int)(refit ? size : std::max(size, boxH)));
         }
         bitmap.UriSource(wf::Uri(src));
         xm::ImageBrush brush;
         brush.ImageSource(bitmap);
-        brush.Stretch(fit ? xm::Stretch::Uniform : xm::Stretch::UniformToFill);
+        brush.Stretch(custom && !cover ? xm::Stretch::Uniform
+                                       : xm::Stretch::UniformToFill);
         // A Border, since its CornerRadius crops the brush and Clip cannot.
         xc::Border image;
         image.Width(size);
-        image.Height(height > 0 ? height : size);
+        image.Height(boxH);
         image.CornerRadius(
             CornerRadiusHelper::FromUniformRadius(circle ? size / 2 : 0));
         image.Background(brush);
@@ -13333,10 +13411,29 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
         image.Opacity(0);
         g_held.push_back(image);
         g_held.push_back(appLogo);
-        WatchImageOpened(brush, [weakImage = winrt::make_weak(image),
-                                 weakLogo = winrt::make_weak(appLogo)] {
+        auto reveal = [weakImage = winrt::make_weak(image),
+                       weakLogo = winrt::make_weak(appLogo)] {
             if (auto i = weakImage.get()) i.Opacity(1);
             if (auto l = weakLogo.get()) l.Opacity(0);
+        };
+        WatchImageOpened(bitmap, [reveal, refit, src, size, boxH,
+                                  weakBitmap = winrt::make_weak(bitmap),
+                                  weakBrush = winrt::make_weak(brush)] {
+            auto opened = weakBitmap.get();
+            auto b = weakBrush.get();
+            // Only one side was set, so the decoded size has the picture's
+            // shape whether it reports the decoded or the natural size.
+            if (refit && opened && b &&
+                opened.PixelWidth() * boxH > opened.PixelHeight() * size) {
+                xm::Imaging::BitmapImage tall;
+                tall.DecodePixelType(xm::Imaging::DecodePixelType::Logical);
+                tall.DecodePixelHeight((int)boxH);
+                WatchImageOpened(tall, reveal);
+                tall.UriSource(wf::Uri(src));
+                b.ImageSource(tall);
+                return;
+            }
+            reveal();
         });
         xc::Grid box;
         box.Children().Append(appLogo);
@@ -13349,18 +13446,23 @@ FrameworkElement OverlayLogo(FrameworkElement const& appLogo,
 
 
 // TILE ICON MAKER
-// Makes a tile's icon `size` square, the app's icon or, at `glyphSize`, a
-// gallery tile's folder glyph or an RSS or website tile's globe, overlaid by
-// the tile's custom icon or website's own icon once that loads,
-// fitted to `boxW` by `boxH` when given (Fit tile), else to `size` square;
-// both in glass while the glassIcons setting is on (GlassCustomIcon).
+// Makes a tile's icon, the app's icon or, at `glyphSize`, a gallery tile's
+// folder glyph or an RSS or website tile's globe, overlaid by the tile's
+// custom icon or website's own icon once that loads: fitted whole in `size`
+// square, or with `coverW` by `coverH` given (Fit tile) cropped to cover that
+// box instead; in glass while the glassIcons setting is on (GlassCustomIcon).
 FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSize,
-                          double boxW = 0, double boxH = 0) {
+                          double coverW = 0, double coverH = 0) {
+    bool cover = coverW > 0 && coverH > 0;
+    double w = cover ? coverW : size;
+    double h = cover ? coverH : size;
     FrameworkElement icon{nullptr};
     if (IsAppless(chrome.id)) {
         xc::Grid box;
-        box.Width(size);
-        box.Height(size);
+        box.Width(w);
+        box.Height(h);
+        // A glyph larger than the box overflows it, for the clipped face
+        // host (AttachLiveFaces) to crop.
         auto g = Glyph(
             chrome.id.starts_with(kGalleryPrefix) ? L"\uE8B7" : L"\uE774",
             glyphSize);
@@ -13369,20 +13471,19 @@ FrameworkElement TileIcon(TileChrome const& chrome, double size, double glyphSiz
         box.Children().Append(g);
         icon = box;
     } else {
-        icon = AppImage(chrome.id, size, true, true);
+        auto img = AppImage(chrome.id, std::max(w, h), true, true);
+        if (cover) {
+            img.Width(w);
+            img.Height(h);
+            img.Stretch(xm::Stretch::UniformToFill);
+        }
+        icon = img;
     }
     // The user chose a custom icon, so it may be on a network path.
     if (GlassIcons()) {
-        return boxW > 0 ? GlassCustomIcon(icon, chrome.image, boxW,
-                                          boxH > 0 ? boxH : boxW, false,
-                                          false, true)
-                        : GlassCustomIcon(icon, chrome.image, size, size,
-                                          false, false, true);
+        return GlassCustomIcon(icon, chrome.image, w, h, cover, false, true);
     }
-    return boxW > 0 ? OverlayLogo(icon, chrome.image, false, boxW, true, boxH,
-                                  true)
-                    : OverlayLogo(icon, chrome.image, false, size, true, 0,
-                                  true);
+    return OverlayLogo(icon, chrome.image, false, w, true, h, true, cover);
 }
 
 
@@ -14430,8 +14531,15 @@ ULONGLONG FlipDelay() {
 
 
 // FLIP TICKER
-// Ticks once a second and flips every live tile whose turn has come.
+// Ticks once a second and flips every live tile whose turn has come, or
+// finishes an unload that Wh_ModUninit could not (FinishUnload).
 void OnFlipTick() {
+    // Wh_ModUninit runs Remove itself once its joins end, so act only after it
+    // has returned and its Remove still never reached here.
+    if (g_unloading) {
+        if (g_unloaded) FinishUnload();
+        return;
+    }
     ULONGLONG now = GetTickCount64();
     // A mouse held still raises no drag events, and may be off the tile area,
     // which alone reports them (TrackDragHover), so its held button counts.
@@ -16408,20 +16516,19 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
     // The strip AddBranding keeps for the name, which a Small tile never shows.
     double nameRoom = tile.showName && tile.size != 0 ? kBrandRoom : 0;
     FrameworkElement icon{nullptr};
-    // Fit tile's area: the face inside a margin, above the name while it shows.
-    double m = (tile.size == 0 ? 4 : 8) * scale;
-    double boxW = w - 2 * m;
-    double boxH = h - m - std::max(m, nameRoom);
-    double fitSide = std::min(boxW, boxH);
     if (tile.iconSize == kIconFit) {
-        icon = TileIcon(*chrome, fitSide, fitSide * 0.8, boxW, boxH);
-        icon.Margin(ThicknessHelper::FromLengths(m, m, m, std::max(m, nameRoom)));
+        // Edge to edge, under a name and badge that get no shade.
+        double side = std::max(w, h);
+        icon = TileIcon(*chrome, side, side, w, h);
     } else {
         // Sized for a 48px Small tile, scaled with the tileSize setting, and
         // shrunk where a small tileSize leaves less room above the name.
         double side = (tile.size == 0 ? 24 : tile.size == 3 ? 72 : 40) * scale;
-        // Large is halfway to Fit tile, so it grows with Wide and Large tiles.
-        if (tile.iconSize == kIconLarge) side = (side + std::max(side, fitSide)) / 2;
+        if (tile.iconSize == kIconLarge) {
+            // Halfway to Fit tile's edge to edge square, so it grows with
+            // Wide and Large tiles.
+            side = (side + std::max(side, std::min(w, h))) / 2;
+        }
         side = std::min(side, h - nameRoom);
         icon = TileIcon(*chrome, side, side * 0.8);
         // Centered on the tile, but lifted clear of the name strip if needed,
@@ -16506,13 +16613,6 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         if (withApp) {
             AddJumpItems(menu, id);
         }
-        menu.Items().Append(MenuItem(L"Unpin from Start", [gi, ti, id] {
-            if (TileAt(gi, ti, id)) {
-                auto& tiles = g_layout.groups[gi].tiles;
-                tiles.erase(tiles.begin() + ti);
-                Commit();
-            }
-        }, L"\uE77A"));
         xc::MenuFlyoutSubItem resize;
         resize.Text(L"Resize");
         resize.Icon(Glyph(L"\uE740"));
@@ -16534,12 +16634,20 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
         menu.Items().Append(MenuItem(L"Customize...", [gi, ti, id] {
             ShowCustomizeTile(gi, ti, id);
         }, L"\uE771"));
+        menu.Items().Append(xc::MenuFlyoutSeparator());
+        menu.Items().Append(MenuItem(L"Unpin from Start", [gi, ti, id] {
+            if (TileAt(gi, ti, id)) {
+                auto& tiles = g_layout.groups[gi].tiles;
+                tiles.erase(tiles.begin() + ti);
+                Commit();
+            }
+        }, L"\uE77A"));
+        xc::MenuFlyoutSubItem more;
         if (std::wstring url = SiteUrl(id); !url.empty()) {
-            menu.Items().Append(MenuItem(L"Copy link", [url] {
+            more.Items().Append(MenuItem(L"Copy link", [url] {
                 CopyText(url);
             }, L"\uE71B"));
         }
-        xc::MenuFlyoutSubItem more;
         if (uint32_t appid = SteamAppId(id)) {
             more.Items().Append(MenuItem(L"Open in Steam", [appid] {
                 Launch(L"steam://nav/games/details/" + std::to_wstring(appid));
@@ -19828,10 +19936,10 @@ bool ShowFallbackPicture() {
 
 
 // THEME APPLIER
-// Applies the theme, background and frame corners to the root: XAML theme,
-// backdrop and its tint, or XAML acrylic or a picture when the composition
-// backdrop failed; redraws an open dialog, unless `dialog` is false, and
-// remakes Reveal's lights to match.
+// Applies the theme, background, frame corners and rail button insets: XAML
+// theme, backdrop and its tint, or XAML acrylic or a picture when the
+// composition backdrop failed; redraws an open dialog, unless `dialog` is
+// false, and remakes Reveal's lights to match.
 void ApplyTheme(bool dialog) {
     g_dark = IsDarkMode();
     if (!g_root) {
@@ -19881,6 +19989,7 @@ void ApplyTheme(bool dialog) {
         g_plateBrush.Color(MetroFill());
     }
     RoundFrame();
+    InsetRail();
     RestyleReveal();
     if (dialog) {
         RedrawDialog();
@@ -19902,7 +20011,8 @@ void RedrawTiles() {
 
 // SCREEN MODE APPLIER
 // Applies full screen mode turning on or off, opening on the tiles: shows
-// the rail's view buttons, then places, sizes and fits Start again.
+// the rail's view buttons in place of the hamburger button, then places,
+// sizes and fits Start again.
 void ApplyScreenMode() {
     bool full = IsFullScreen();
     if (full == g_fullShown) {
@@ -19911,6 +20021,9 @@ void ApplyScreenMode() {
     g_fullShown = full;
     g_fullApps = false;
     Log(L"[full] full screen %s", full ? L"on" : L"off");
+    if (g_hamburger) {
+        g_hamburger.Visibility(full ? Visibility::Collapsed : Visibility::Visible);
+    }
     if (g_railViews) {
         g_railViews.Visibility(full ? Visibility::Visible : Visibility::Collapsed);
     }
@@ -20521,8 +20634,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
             iconBox, kRowChild | kRowBelow));
         kids.Children().Append(RowCard(
             L"Size",
-            L"Large is halfway to Fit tile, which fills the face above the "
-            L"name.",
+            L"Fit tile covers the whole tile, cropped, with the name over "
+            L"it.",
             SettingsDropdown(NameList(kIconSizeNames), tile.iconSize,
                              [edit](int v) {
                 edit([v](Tile& t) { t.iconSize = v; });
@@ -22788,6 +22901,8 @@ void AbandonInjection(xc::Panel const& frame) {
 // (DropInjection), or removes what it built if building throws
 // (AbandonInjection); safe to call repeatedly.
 void Inject() {
+    // A worker pass begun before Wh_ModUninit must not rebuild what it removes.
+    if (g_unloading) return;
     xc::Panel frame{nullptr};
     // Set from before Windows' children are hidden until the UI is complete.
     bool building = false;
@@ -22991,7 +23106,7 @@ void Inject() {
                     // Full screen opens on its tiles, as in Windows 10.
                     g_fullApps = false;
                     EndSlide();
-                    // Retitles the hamburger button for the view.
+                    // Closes an All apps view left open in full screen mode.
                     FitStart();
                     RefitColumns();
                 }
@@ -23035,6 +23150,37 @@ void Inject() {
 // (AbandonInjection).
 void Remove() {
     DropInjection(false);
+}
+
+
+// UNLOAD FINISHER
+// Finishes an unload whose Remove never ran, from OnFlipTick once Wh_ModUninit
+// has returned, leaving Start's children to a newer copy that has injected.
+void FinishUnload() {
+    bool newer = false;
+    try {
+        if (g_frameRoot) {
+            for (auto const& child : g_frameRoot.Children()) {
+                auto fe = child.try_as<FrameworkElement>();
+                if (fe && fe != g_root && fe.Name() == kRootName) newer = true;
+            }
+        }
+    } catch (...) {
+    }
+    Log(L"[uninit] removing from the flip timer, %s",
+        newer ? L"a newer copy injected" : L"no newer copy");
+    // The newer copy hid and placed Start's children over this copy's work.
+    if (newer) {
+        g_hidden.clear();
+        for (auto& o : g_overrides) {
+            try {
+                o.el.UnregisterPropertyChangedCallback(o.prop, o.token);
+            } catch (...) {
+            }
+        }
+        g_overrides.clear();
+    }
+    Remove();
 }
 
 
@@ -23307,6 +23453,8 @@ void RunFromWindowThread(HWND hwnd, void (*proc)()) {
         // The proc stays here in g_runProc: lParam is sent as 0 and ignored.
         SendMessageW(hwnd, msg, (WPARAM)g_runCookie.load(), 0);
         UnhookWindowsHookEx(hook);
+    } else {
+        Log(L"[hook] hooking thread %u failed: %u", tid, GetLastError());
     }
     // Cleared whether or not it ran, so no later message can run a stale proc.
     g_runProc = nullptr;
