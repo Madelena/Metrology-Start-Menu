@@ -30,7 +30,7 @@ The source runs in this order, each part under its own banner:
 | Sections | Hold |
 | --- | --- |
 | Constants and state, Tile placement | Structs, globals, `ArrangeTiles` |
-| Logging and persistence | The log, `layout.json`, settings reconciliation |
+| Logging and persistence | The log, `layout.json`, migrating old settings |
 | Apps and actions, Taskbar pins, Package images | Enumerating, launching, shell verbs, taskbar pins |
 | Steam games, App list refresh, Start settings | Worker-side app data |
 | Jump lists, Recently added and most used | Jump Lists, the list's two sections |
@@ -104,7 +104,7 @@ FrameRoot and build the UI if the mod's root is not there. So:
 | Thread | Runs | Does | Reaches the UI by |
 | --- | --- | --- | --- |
 | Files (STA) | `RunFilesThread` | Galleries and notes | `RunFromWindowThread(ApplyPendingFiles)` |
-| Jump (STA) | `RunJumpThread` | Jump Lists, Recent files thumbnails, opening entries | `g_jumpCache` |
+| Jump (STA) | `RunJumpThread` | Jump Lists and their icons, Recent files thumbnails, opening and pinning entries, opening Jump List tiles | `g_jumpCache`, the dispatcher |
 | Media (MTA) | `WatchMedia` | Media sessions, every second | `g_pendingMedia` |
 | Taskbar (MTA) | `RunTaskbarThread` | Taskbar pin states, pinning | `g_taskbarStates` |
 | Button (MTA) | `RunButtonThread` | Start buttons, through UI Automation | `RunFromWindowThread(ApplyPlacement)` |
@@ -122,7 +122,7 @@ FrameRoot and build the UI if the mod's root is not there. So:
 | `g_fileSources`, `g_pendingFiles` | UI to files, back | `g_filesMutex` | Sources to read, what was read |
 | `g_jumpQueue`, `g_jumpCache`, `g_thumbIds` | both ways | `g_jumpMutex` | Read requests and Jump Lists |
 | `g_taskbarQueue`, `g_taskbarStates` | both ways | `g_taskbarMutex` | Pin tasks and states |
-| `g_settings` | any | atomics | Windhawk settings (`LoadSettings`) |
+| `g_settings` | any | atomics | Windhawk settings (`LoadSettings`, nested names with a flat-name fallback) |
 
 The pending slots hold a `shared_ptr` that the UI thread swaps out, so no
 thread waits on the UI. Pixels cross as bytes in an `AppEntry` or
@@ -180,7 +180,7 @@ Grid Win10StartTilesRoot                                    Inject
 ├─ column 0, 48px: left rail                                BuildRail
 ├─ column 1, 0 to 280px: clipped Canvas                     BuildAppColumn
 │  └─ search box, ScrollViewer > g_appList, jump grid       RenderAppList
-├─ column 2: tile area ScrollViewer                         BuildTileArea
+├─ column 2, or 1 and 2 in full screen: tile area           BuildTileArea
 │  └─ horizontal StackPanel g_tileColumns                   RenderTiles
 │     └─ group column, one per column shown
 │        ├─ group: insert bar, header, Canvas, gap strip    BuildGroup
@@ -203,6 +203,25 @@ Grid Win10StartTilesRoot                                    Inject
 - **All apps slide.** The list sits in a Canvas, so narrowing its column
   moves it rather than squashing it. `SlideAllApps` steps `SetListWidth`
   on `CompositionTarget::Rendering` (`StepSlide`).
+- **Page slide.** In full screen mode the tile area spans columns 1 and 2
+  (`EndSlide`), so it covers the same area as the All apps view. While
+  `SlidePages` runs, `EndSlide` keeps both laid out, and composition
+  `Translation` animations on `g_tileColumns` and `g_appColumn` move them,
+  clipped by the tile area's ScrollViewer and the list's Canvas; the page
+  leaving is not hit-testable. A timer then rests both (`EndPageSlide`),
+  as does `MarkHidden` when a slide or the All apps view is left over.
+  `EstimatePageProgress` finds where a reversed
+  slide starts.
+- **Jump grid zoom.** `ShowJumpOverlay` animates composition `Scale` on
+  `g_appScroll` and `Scale` and `Opacity` on `g_jumpOverlay`
+  (`ZoomJumpGrid`), each from its value now, so a reversal is smooth; the
+  list's 5% fade stays its XAML `OpacityTransition`. A closing grid stops
+  taking clicks at once and collapses on a timer. Escape closes it from
+  anywhere in `g_root` (`WatchJumpEscape`, handled events too), and
+  opening it parks focus on `g_focusSink` when nothing has focus, since a
+  letter header takes none.
+- **Animation effects.** `AnimationsOn` reads Windows' setting for the open
+  animation, the page slide and the jump grid's zoom.
 - **Folded columns.** `CountShownColumns` cuts `g_layout.columns` to what
   fits (`FitColumns`), and `StackColumns` stacks the rest at the end of the
   last column shown.
@@ -217,7 +236,8 @@ picture (`ShowFallbackPicture`).
 
 Two functions draw everything that changes:
 
-- `RenderTiles` syncs the grid to the settings (`SyncGrid`), then rebuilds
+- `RenderTiles` syncs the grid to the settings and Tiles per group
+  (`SyncGrid`), then rebuilds
   every group column, group and tile from `g_layout` and the live data. It
   also tells the other threads what to read: `g_feedUrls` and `g_tileApps`,
   `g_thumbIds`, `PublishFileSources` and `RequestWebsites`. Last, it
@@ -255,7 +275,7 @@ that made the change finishes before its element is destroyed.
 
 ```cpp
 Layout { columns; allApps; height; theme, tileStyle, background,
-         fullScreen, iconStyle; picture; groups; }   // choices: Choice
+         fullScreen, iconStyle; picture; shade; unset; groups; }
 Group  { name; column; tiles; missing; key; }
 Tile   { id; size; live; row; col; label; image; siteName; siteIcon;
          sources; feeds; notes; galleries; feedLook; ... }
@@ -291,9 +311,9 @@ differ from their default:
 
 ```json
 {
-  "version": 1, "columns": 2, "columnsSetting": 2, "cells": 6,
+  "version": 1, "columns": 2, "cells": 6,
   "allApps": true, "allAppsWindows": true,
-  "theme": "automatic", "themeSetting": "automatic",
+  "theme": "automatic", "backgroundPicture": "",
   "groups": [
     { "name": "Life at a glance", "column": 0, "tiles": [
       { "id": "MSEdge", "size": 2, "live": true, "row": 0, "col": 0 },
@@ -310,30 +330,78 @@ differ from their default:
   It writes `layout.json.part` and renames it over the file
   (`WriteFileAtomic`), so an interrupted or failed save leaves the old
   file whole.
-- `LoadLayout` syncs the grid first, clamps values, reflows groups saved at
-  another `cells`, and answers one of three ways. Loaded sets
+- `LoadLayout` clamps values, migrates old settings, syncs the grid to the
+  layout's Tiles per group, reflows groups saved at another `cells`, and
+  answers one of three ways. Loaded sets
   `g_layoutLoaded`. Absent means there is no file, or one that did not
   parse (an empty one, or a value of the wrong type), which it has moved
-  aside to `layout.json.bad`. Unreadable means the file could not be
-  opened, read (`ReadWholeFile`) or moved aside now: it is left alone and
-  tried again on every pass. `version` is written but not read.
+  aside to `layout.bad.json` (`BadLayoutPath`). Unreadable means the file
+  could not be opened, read (`ReadWholeFile`) or moved aside now: it is left
+  alone and tried again on every pass. `version` is written but not read.
 - `SaveLayout` writes nothing while `g_layoutLoaded` is false, so no caller
   can replace a layout that was never read.
 - `LayoutToJson` and `LayoutFromJson` hold the JSON itself, each tile's
   in `TileToJson` and `TileFromJson`, with no file access or globals, so
   `tests/` can round-trip them.
 - `SeedLayout` runs from `ApplyPendingApps`, through `EnsureLayout`, only
-  when `LoadLayout` answered Absent and apps are known: a fixed list of
-  well-known ids, topped up to 6 tiles.
+  when `LoadLayout` answered Absent and apps are known. It keeps the
+  choices made before (`FirstLayout`) but saves nothing, and sets
+  `g_welcomeDue`, which stops `EnsureLayout` from loading again;
+  `ShowWelcomeIfDue`, from `ApplyPendingApps` and `Inject`, shows the
+  welcome screen, whose choice becomes the layout through `ApplyImport`
+  and is the first save.
+- **Welcome screen.** `ShowWelcome` opens a settings page with no OK or
+  Cancel (`SettingsPage::buttons`), whose rows (`FillWelcomeRows`) are four
+  large buttons (`WelcomeChoice`). It reads Windows 10's tile grid at once
+  through `ReadImportAsync`, refilling the rows when it answers
+  (`WelcomeState`), but Windows 11's pins only once chosen, as their COM
+  class is undocumented. A choice goes through `ApplyWelcome`, a layout
+  file by `kImportReplace` and the rest by `kImportGroups`, and is refused
+  when it holds no installed app (`CountInstalledTiles`). An import from
+  elsewhere first (`ApplyImport`) clears `g_welcomeDue` and closes a first
+  run's screen (`ForgetFirstWelcome`).
+  Dismissing it on first run applies the template (`TemplateOffer`:
+  `SeedGroup` and `PlayGroup`); from Reset (`ShowReset`) it keeps
+  the layout.
+- **Layout files.** `ExportLayout` writes g_layout with `LayoutToJson`, and
+  `ReadLayoutFile` reads one with `ParseLayoutText`, which `LoadLayout`
+  shares, refusing JSON with no `groups` array. `ImportLayout` merges a
+  read layout by `ImportMode` (Add, Replace, or groups only for Windows
+  11's pins), leaving out apps not installed, except that Replace keeps a
+  tile the file hid as missing, and, with Add, apps already pinned, and
+  repacking groups that lost a tile or were arranged for other cells; it
+  is pure, so `tests/` round-trips it. Group keys come from an atomic
+  counter, as the import threads make groups too.
+- **Reading imports.** `ReadImportAsync` runs a reader on a thread of its
+  own, COM initialized, with a copy of the apps' names, and hands its
+  `ImportRead`, an `ImportOffer` or an error, back on the UI thread.
+  `ResolveStartPins` matches pins to apps for every reader: by id, a
+  shortcut's app id or target, or its name (`MatchStartPin`).
+- **Windows 11's pins.** `ReadWindowsPins` exports Windows' Pinned list
+  (`ExportStartPins`, see CLAUDE.md, "Pinned list") and parses it
+  (`ParseStartPins`); the welcome screen applies the apps as one group
+  with `kImportGroups`.
+- **Windows 10's layouts.** `ReadWindows10Start` reads either Start's own
+  tile grid from the CloudStore (`ReadTileGridBlob`, `ParseTileGrid` with
+  its `BondReader`, see CLAUDE.md, "Windows 10 tile grid") or a
+  `LayoutModification.xml` (`ParseStartLayoutXml`, with Windows'
+  `XmlDocument`), both into a `Win10Layout`, whose tiles keep their sizes
+  and cells; `BuildWin10Groups` makes the groups, spreading an XML file's
+  across the group columns, which has none of its own, and the tile grid's
+  offer carries its column count (`ImportOffer::columns`), taken unless
+  adding. Both pure parsers are tested on synthetic input.
 
-**Settings that also have a menu.** Each appearance choice is a `Choice`,
-its value in effect and the Windhawk setting last seen, described in
-`kChoices`. The reconcilers apply the rule in CLAUDE.md, "Settings that
-also have a menu": `ReconcileColumns`, `ReconcileAppearance` (theme, tile
-style, background, full screen, icon style, background picture) and
-`ReconcileAllApps` (Windows' `ShowAllAppsSection`). `LoadLayout` runs all
-three, `ApplySettings` the first two, `ApplyPendingStart` the third. A
-Customize Start choice sets `Choice::value` and leaves `seen` alone.
+**Settings that Start sets.** The appearance choices are plain values in
+`Layout`, described in `kChoices`, and with the column count, tiles per
+group (`groupCells`, saved as `cells`) and background picture they live in
+layout.json alone (CLAUDE.md, "Settings
+that Start also changes"). `LayoutFromJson` marks each one the file lacks
+in `unset`, ignoring the `*Setting` last-seen keys older versions wrote,
+and `MigrateSettings` fills those once from the old Windhawk values
+(`ReadOldSettings`, `CopyOldSettings`); `LoadLayout`, `EnsureLayout` and
+`Inject` call it. `ReconcileAllApps` keeps the All apps choice in step with
+Windows' `ShowAllAppsSection`, run by `LoadLayout` and
+`ApplyPendingStart`.
 
 
 
@@ -355,14 +423,40 @@ Customize Start choice sets `Choice::value` and leaves `seen` alone.
   on opening (`AttachMenu`). `AddJumpItems` heads them with the Jump List from
   `GetJumpList`, which waits up to `kJumpWait` for a fresh read;
   `OpenJumpEntry` launches on the jump thread, which holds the entries'
-  COM objects. `AddAppItems` adds More from the shell's verbs
-  (`ReadAppActions`), with Uninstall last inside it. `AddTaskbarItem` reads
-  `GetTaskbarState`, and `RequestTaskbarPin` queues a change (see
-  CLAUDE.md, "Taskbar pinning").
+  COM objects. The jump thread also reads each entry's icon
+  (`FillJumpIcons`) and saves it as a PNG in
+  `%LOCALAPPDATA%\MetrologyStartMenu\jumpicons` under a hash of its pixels
+  (`SaveJumpIcon`), since `BitmapIcon`, the only menu icon system XAML draws
+  in color, loads only from a URI; `PruneJumpIcons` deletes those unused for
+  30 days. A menu re-reads a Jump List when Windows' recent items setting
+  (`TrackDocsOn`) has changed since its last read. Each entry has its own
+  `ContextFlyout` (`JumpEntryMenu`), and Pin a recent file... and Pin a
+  task... under More (`AddJumpPickItems`, `ShowJumpPicker`) list them all;
+  either queues `RequestJumpPin`, whose `PinJumpEntry` finds the entry in
+  the kept reads (`FindKeptEntry`, by its key once its own read is gone),
+  copies what a later launch needs out of its COM object into a `JumpPin`
+  (`DescribeJumpPin`), saves the entry's icon at tile size in the sites
+  folder, and hands both to `AddJumpTile` on the UI thread. A Jump List
+  tile, `jump:` and a hash of its app and entry (`JumpTileId`), keeps its
+  `JumpPin` under `jump` in layout.json; `RunJumpTile` opens a file with
+  `OpenJumpFile` and a task through a link made again (`MakeJumpLink`), and
+  `CheckJumpTiles` marks the files gone on each opening (`g_jumpGone`).
+  Since layout.json can come from anyone, `RunJumpTile` never opens a file
+  of a dangerous type, and `CheckJumpTask` runs a task only as its app's:
+  a packaged app's by activation context alone, a desktop app's only on a
+  target inside its exe's folder (`JumpTargetInApp`).
+  `AddAppItems` adds More from the shell's verbs (`ReadAppActions`), with
+  Uninstall last inside it. `AddTaskbarItem` reads `GetTaskbarState`, and
+  `RequestTaskbarPin` queues a change (see CLAUDE.md, "Taskbar pinning").
 - **Start settings.** `WatchStartSettings` arms notifications on the
   registry keys; the worker reads them (`ReadStartSettings`), and
   `ApplyPendingStart` rebuilds the rail (`RebuildRail`) and reconciles the
   All apps list. A hamburger click writes back (`WriteAllAppsSetting`).
+- **Power menu.** `ShowPowerMenu` looks for Windows' own in Start's hidden
+  tree (`FindStartFlyout`, `SearchStartTree`), logging a survey of the tree
+  when it is not there (`SurveyStartTree`), and otherwise fills the mod's
+  own with the same choices (`ReadPowerState`, `PowerChoices`,
+  `FillPowerMenu`).
 - **Recently added and Most used.** `PickAppSections` uses
   `ReadInstallTimes` and `ReadLaunchCounts`. `ApplyPendingSections`
   applies a pick only while Start is hidden.
@@ -535,6 +629,18 @@ icon files in `sites` that no tile uses any more.
 10. The static face, after content that is not the tile's own, or as
     Show icon between content (`Tile::iconFace`) says.
 
+Every face with a picture, and a Fit tile static face showing one (not the
+globe or folder glyph; `TileIcon` reports it as an `IconPicture`), shades
+it through `ShadePicture`, handing it the source's own look for Auto;
+`ResolveShade` turns that and the tile's `TileShade` (`TileChrome::shade`),
+Auto or Custom's checked effects at their strengths, into a `ShadeLook`, the
+layers drawn in one grid over the picture: Blur, Accent color, Darken,
+Gradient. Blur (`BlurLayer`) lays a sprite over the picture that captures
+it as drawn (`CompositionVisualSurface`) through `BlurBrush`, so its
+strength follows the face's size (`ShadeBlurSigma`, scaled by the strength
+over 50) whatever the picture's source or decoded size. A Steam tile's art
+face keeps its own look.
+
 No faces leaves the tile static. A tap opens the link at the current
 face's index in `FlipState::links`. `SetBadge` puts the badge in the
 corner, clear of the branding rows, and `UpdateBadges` updates every
@@ -545,8 +651,8 @@ tile's in place.
 `AttachLiveFaces` stacks the faces in a clipped host and registers a
 `FlipState` in `g_flips`. `OnFlipTick` runs every second and flips each
 tile whose time has come, next after `FlipDelay`. The Live tile animation
-setting is read when tiles render (`g_animationRendered`), since each
-animation builds the faces differently:
+(`Layout::tileAnimation`) is read when tiles render, since each animation
+builds the faces differently, so a change redraws them (`ApplyAppearance`):
 
 - **Slide.** `Flip` runs a Storyboard moving the old face's
   `TranslateTransform` up and out and the new one into place, in 700ms.
@@ -604,10 +710,27 @@ The settings controls:
 Every control edits `g_layout` directly, so changes show at once. OK keeps
 them (`SubmitSettings`); Cancel runs the page's `cancel`.
 
-- **Customize Start** (`ShowCustomizeStart`): a choice calls
-  `PreviewAppearance`, which sets its value and runs `ApplyAppearance`; a
-  picture goes through `ChooseBackgroundPicture`. Cancel restores each
-  value whose setting has not changed meanwhile.
+- **Customize Start** (`ShowCustomizeStart`): Appearance, Layout and More
+  settings sections. A choice calls `PreviewAppearance`, which sets its
+  value and runs `ApplyAppearance`; a picture goes through
+  `ChooseBackgroundPicture`. Tiles per group goes through
+  `PreviewGroupCells`, which syncs the grid and reflows the tiles itself, so
+  that `RenderTiles` saves nothing, and on a return to the opening value
+  puts back the cells each tile had on opening (`RestoreTileCells`), so a
+  tile pinned, unpinned or gone missing meanwhile stays so. Cancel restores
+  every value as it was on opening, the cells included. More settings'
+  two rows only `Launch` `ms-settings:personalization-start` and
+  `ms-settings:colors`. The Layout file section (`FillLayoutFileRows`)
+  browses with the `kPickLayoutSave` and `kPickLayout` pick kinds, a
+  picked `.xml` going to `ImportWindows10Start`, then
+  closes Customize Start as OK would before opening the Import layout
+  dialog (`ShowImportDialog`, applied by `ApplyImport`) or Reset
+  (`ShowReset`), each a settings page whose OK button is relabelled
+  through `ShowSettings`' `action`. Neither opens while a text box refuses
+  its text and keeps Customize Start open, and `OfferImport` drops a slow
+  read's offer while another dialog shows, as replacing it would skip its
+  cancel. Export and Import join `g_dialogBrowse`, so an open picker greys
+  them out.
 - **Customize tile** (`ShowCustomizeTile`) keeps a `TileEdit`, with a copy
   of the tile's group from before. `FillTileRows` builds the rows for that
   tile: Website (Link) on a website tile, Appearance, the sources it
@@ -632,14 +755,40 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   layer, and `SwitchBackdrop` gives it the Background choice's brush:
   acrylic (`BackdropEffectBrush`, blurred and saturated), Mica (the
   blurred wallpaper brush, else acrylic), flat (none, also while
-  Transparency effects is off), or the picture (`PictureBrush`). The
-  picture file is read off the UI thread (`ReadPictureStream`) and decoded
-  no larger than the monitor needs (`PictureCap`); one that fails
-  (`FailPicture`) shows acrylic.
+  Transparency effects is off), the picture (`PictureBrush`) or the
+  wallpaper (`ShowWallpaper`). The picture file is read off the UI thread
+  (`ReadPictureStream`) and decoded no larger than the monitor needs
+  (`PictureCap`); one that fails (`FailPicture`) shows acrylic.
+- **Wallpaper.** `RequestWallpaper` asks `IDesktopWallpaper`, off the UI
+  thread and on an STA (`ReadWallpaper`), for the wallpaper of Start's
+  monitor, its position and the background color, and `PaintWallpaper`
+  paints the whole monitor as Windows shows it into a BMP canvas, placed
+  by `CropWallpaper`, the pure crop math the tests pin. `TakeWallpaper`
+  loads it, and once it has loaded `AdoptWallpaper` puts it in
+  `g_wallpaperVisual`, a child sprite of the backdrop sprite over the
+  desktop's color, so the old wallpaper stays up until then.
+  `AlignWallpaper`, from every `PublishStartRect`, offsets it by the
+  monitor's place relative to Start, clips it to Start, and reads again
+  when Start is on another monitor than the one last asked for. A key of
+  the file's path, time, size, position, color and monitor
+  (`g_wallpaperKey`) skips painting when an opening finds nothing changed.
+  Until a first read succeeds, and after one fails (`FailWallpaper`),
+  `SwitchBackdrop` shows acrylic, under acrylic's tint.
+- **Shade.** `PictureTint` gives the tint's opacity over a picture or the
+  wallpaper, 0 while `Layout::shade` is off, saved as `backgroundShade`
+  only when off; `ApplyTheme` uses it for the composition tint and for
+  `ShowFallbackPicture`'s.
 - **Tile style.** `TileFill` is `MetroFill`, the darker accent, in Metro,
   where tiles request the dark theme for white text, and the theme's
   surface colour in Fluent. Fluent tiles get rounded corners and elevation
   (`AddElevation`): a nine-grid shadow (`ShadowBitmap`) and a 1px stroke.
+  With Tile blur on, `AddTileBlur` moves a Fluent tile's fill, or each 3D
+  flip card's, onto a rounded Border over a sprite whose brush is a backdrop
+  brush through acrylic's effects (`BackdropEffectFactory`, compiled once
+  into `g_tileBlurFactory`), one brush per tile so the blur tilts, drags
+  and turns with it. Tile backplate is folded into `TileFill` itself
+  (`LayerColors` over `BackplateColor`), which draws as a layer under the
+  fill would, so it sits over the blur with no element of its own.
 - **Glass icons.** While `GlassIcons` is on, icons are drawn white with
   their brightness as opacity (`GlazePixels`), glazed off the UI thread:
   app icons by `MakeGlassIcons`, custom icons by `DecodeGlassUris`.
@@ -661,6 +810,18 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
   Start button (`StartButtonRect`). `ApplyPlacement` writes it into
   FrameRoot's properties with `OverrideProperty`, which saves Windows'
   value and writes the mod's back when Windows changes it.
+- **Overrides that do not hold.** A local value loses to an animation or a
+  visual state setter, so `ApplyPlacement` ends with `CheckOverrides`,
+  which compares each property's effective value with the mod's. On the
+  first check, and on any loss, `ScanStates` walks up from every overridden
+  element, watches each visual state group (`WatchStateGroup`) and takes
+  the setters and storyboard animations of a held property out of every
+  state (`NeutralizeState`); a lost property is also pinned by an animation
+  of the mod's own (`PinOverrides`), which, begun last, outranks Windows'.
+  `RestoreOverrides` stops the pins and puts the states back
+  (`ReleaseStates`). As a safety net `FitHeight` keeps Start within
+  FrameRoot's effective height (`FrameHeightLimit`), so Start is smaller
+  rather than cropped.
 - **Resize grips.** `BuildGrips` adds eight strips; `UpdateGrips` shows
   those on free edges. `ResizeTo` takes the height freely and the width in
   whole group columns.
@@ -682,7 +843,7 @@ them (`SubmitSettings`); Cancel runs the page's `cancel`.
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
-| `TileGrid` | 48px tiles, 4px gaps, 6 cells | Grid sizes, all Windhawk settings |
+| `TileGrid` | 48px tiles, 4px gaps, 6 cells | Grid sizes, Windhawk settings but the cells, which are Tiles per group (`Layout::groupCells`) |
 | `kSpanCols`, `kSpanRows` | 1x1, 2x2, 4x2, 4x4 | Small, Medium, Wide, Large |
 | `kRailWidth`, `kListWidth` | 48px, 280px | Left rail, All apps list |
 | `kStartHeight`, `kMinStartHeight` | 680px, 400px | Default and least height |
@@ -728,7 +889,7 @@ commands and how to verify a deploy.
 | What a website tile reads | `ReadWebsite` |
 | Customize Start or Customize tile rows | `ShowCustomizeStart`, `FillTileRows` |
 | Fields saved in `layout.json` | `Tile`/`Group`/`Layout`, `LayoutToJson`/`LayoutFromJson`, `TileToJson`/`TileFromJson` |
-| A setting that also has a menu | `kChoices`, `ReconcileAppearance` |
+| An appearance choice, or its migration | `kChoices`, `MigrateSettings` |
 | Colours, backdrop and frame | `ApplyTheme`, `SwitchBackdrop`, `RoundFrame` |
 | Where Start sits | `ChoosePlacement`, `ApplyPlacement` |
 | Where the mod attaches to Start | `FindFrameRoot`, `Inject` |

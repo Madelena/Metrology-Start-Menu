@@ -237,42 +237,187 @@ TEST(GalleryAndNotesStatus_CountPicturesAndNotes) {
 
 
 // STRING SETTINGS LOAD TEST
-// Checks that LoadSettings reads string settings into g_settings, a missing
-// or unknown value as its default, and frees every one it read.
+// Checks that LoadSettings reads string settings into g_settings under their
+// nested names, a missing or unknown value as its default, and frees every
+// one it read.
 TEST(LoadSettings_ReadsAndFreesStringSettings) {
     g_testStringSettings = {
-        {L"theme", L"dark"},
-        {L"background", L"nonsense"},
-        {L"mediumTilesAcross", L"4"},
-        {L"horizontalPosition", L"right"},
-        {L"liveTileAnimation", L"flip"},
-        {L"backgroundPicture", L" https://helpers.test/a.jpg "},
+        {L"position.verticalPosition", L"nonsense"},
+        {L"position.horizontalPosition", L"right"},
+        {L"horizontalPosition", L"center"},
     };
     g_testStringsRead = 0;
     LoadSettings();
     CHECK(g_testStringsRead > 0);
     CHECK_EQ(g_testStringsHeld, 0);
-    CHECK_EQ(g_settings.theme.load(), 2);
-    CHECK_EQ(g_settings.background.load(), 0);
-    CHECK_EQ(g_settings.tileStyle.load(), 0);
-    CHECK_EQ(g_settings.groupCells.load(), 8);
+    CHECK_EQ(g_settings.upDown.load(), 0);
     CHECK_EQ(g_settings.across.load(), 2);
     CHECK_EQ(g_settings.position.load(), 0);
-    CHECK_EQ(g_settings.tileAnimation.load(), 1);
-    {
-        std::lock_guard lock(g_settings.pictureMutex);
-        CHECK_EQ(g_settings.picture, L"https://helpers.test/a.jpg");
-    }
 
     g_testStringSettings.clear();
     LoadSettings();
     CHECK_EQ(g_testStringsHeld, 0);
-    CHECK_EQ(g_settings.theme.load(), 0);
-    CHECK_EQ(g_settings.groupCells.load(), 6);
     CHECK_EQ(g_settings.across.load(), 0);
-    CHECK_EQ(g_settings.tileAnimation.load(), 0);
-    std::lock_guard lock(g_settings.pictureMutex);
-    CHECK_EQ(g_settings.picture, L"");
+}
+
+
+// SETTING NAME PICK TEST
+// Checks that PickSettingName takes the old flat name only while it is
+// stored and no nested name is, and the nested name otherwise.
+TEST(PickSettingName_PrefersNestedThenFlat) {
+    std::set<std::wstring> names;
+    auto stored = [&](std::wstring const& name) { return names.count(name) > 0; };
+    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", false, stored),
+             L"liveTiles.flipSeconds");
+    names = {L"flipSeconds"};
+    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", false, stored),
+             L"flipSeconds");
+    CHECK_EQ(PickSettingName(L"liveTiles", L"flipSeconds", true, stored),
+             L"liveTiles.flipSeconds");
+}
+
+
+// FLAT SETTINGS FALLBACK TEST
+// Checks that LoadSettings reads values stored under their old flat names
+// until any nested name is stored, after which every value is read nested,
+// at its default where the page stored none.
+TEST(LoadSettings_FallsBackToFlatNames) {
+    ClearTestSettings();
+    StoreTestSetting(L"flipSeconds", DWORD(15));
+    StoreTestSetting(L"startPosition", L"fixed");
+    StoreTestSetting(L"horizontalPosition", L"center");
+    StoreTestSetting(L"edgePadding", DWORD(500));
+    LoadSettings();
+    CHECK_EQ(g_settings.flipSec.load(), 15);
+    CHECK_EQ(g_settings.position.load(), (int)kPosFixed);
+    CHECK_EQ(g_settings.across.load(), (int)kAcrossCenter);
+    CHECK_EQ(g_settings.upDown.load(), (int)kUpDownBottom);
+    CHECK_EQ(g_settings.edgePadding.load(), 200);
+    CHECK_EQ(g_settings.pollSec.load(), 10);
+
+    // Saving the settings page stores the nested names, read through Windhawk.
+    StoreTestSetting(L"liveTiles.flipSeconds", DWORD(7));
+    StoreTestSetting(L"position.startPosition", L"windows");
+    g_testIntSettings = {{L"liveTiles.flipSeconds", 7}};
+    g_testStringSettings = {{L"position.startPosition", L"windows"}};
+    LoadSettings();
+    CHECK_EQ(g_settings.flipSec.load(), 7);
+    CHECK_EQ(g_settings.position.load(), (int)kPosWindows);
+    CHECK_EQ(g_settings.across.load(), (int)kAcrossLeft);
+    CHECK_EQ(g_settings.edgePadding.load(), 0);
+    CHECK_EQ(g_testStringsHeld, 0);
+
+    // One nested name is enough: the flat values no longer count.
+    ClearTestSettings();
+    StoreTestSetting(L"flipSeconds", DWORD(15));
+    StoreTestSetting(L"dimensions.tileSize", DWORD(60));
+    g_testIntSettings = {{L"dimensions.tileSize", 60}};
+    g_testStringSettings.clear();
+    LoadSettings();
+    CHECK_EQ(g_settings.flipSec.load(), 6);
+    CHECK_EQ(g_settings.tileSize.load(), 60);
+
+    ClearTestSettings();
+    g_testIntSettings.clear();
+    g_testStringSettings.clear();
+    LoadSettings();
+    CHECK_EQ(g_settings.flipSec.load(), 6);
+    CHECK_EQ(g_settings.position.load(), (int)kPosStartButton);
+    CHECK_EQ(g_settings.edgePadding.load(), 0);
+}
+
+
+// FONT SIZE SETTINGS TEST
+// Checks that the font size settings read today's sizes when missing, clamp
+// to 8 to 32, and leave text sizes and row heights as before at defaults.
+TEST(LoadSettings_FontSizes) {
+    ClearTestSettings();
+    g_testIntSettings = {{L"dimensions.tileSize", 48}};
+    g_testStringSettings.clear();
+    LoadSettings();
+    CHECK_EQ(g_settings.tileNameFont.load(), 12);
+    CHECK_EQ(g_settings.liveHeadingFont.load(), 15);
+    CHECK_EQ(g_settings.liveTextFont.load(), 12);
+    CHECK_EQ(g_settings.groupNameFont.load(), 14);
+    CHECK_EQ(g_settings.appNameFont.load(), 14);
+    CHECK_EQ(ScaleLiveText(12), 12.0);
+    CHECK_EQ(ScaleLiveText(15), 15.0);
+    CHECK_EQ(ScaleLiveHeading(18), 18.0);
+    CHECK_EQ(ScaleAppListText(16), 16.0);
+    CHECK_EQ(BrandRow(), 24.0);
+    CHECK_EQ(GridFromSettings().header, 32.0);
+    CHECK_EQ(FitTextRow(14, 16, 40), 40.0);
+    CHECK_EQ(FitTextRow(ScaleAppListText(16), 16, 40), 40.0);
+
+    g_testIntSettings = {{L"dimensions.tileNameFontSize", 40},
+                         {L"dimensions.liveHeadingFontSize", 30},
+                         {L"dimensions.liveTextFontSize", 18},
+                         {L"dimensions.groupNameFontSize", 3},
+                         {L"dimensions.allAppsFontSize", 28}};
+    LoadSettings();
+    CHECK_EQ(g_settings.tileNameFont.load(), 32);
+    CHECK_EQ(g_settings.liveHeadingFont.load(), 30);
+    CHECK_EQ(g_settings.liveTextFont.load(), 18);
+    CHECK_EQ(ScaleLiveHeading(18), 36.0);
+    CHECK_EQ(g_settings.groupNameFont.load(), 8);
+    CHECK_EQ(g_settings.appNameFont.load(), 28);
+    CHECK_EQ(ScaleLiveText(12), 18.0);
+    CHECK_EQ(ScaleAppListText(16), 32.0);
+    CHECK_EQ(BrandRow(), 51.0);
+    CHECK_EQ(FitTextRow(32, 16, 40), 59.0);
+
+    g_testIntSettings.clear();
+    LoadSettings();
+}
+
+
+// FONT WEIGHT SETTINGS TEST
+// Checks that the font weight settings read today's weights when missing or
+// unknown, parse every option, and weigh live face text by their rule.
+TEST(LoadSettings_FontWeights) {
+    ClearTestSettings();
+    g_testStringSettings.clear();
+    LoadSettings();
+    CHECK_EQ(g_settings.tileNameWeight.load(), 400);
+    CHECK_EQ(g_settings.liveHeadingWeight.load(), 600);
+    CHECK_EQ(g_settings.liveTextWeight.load(), 400);
+    CHECK_EQ(g_settings.groupNameWeight.load(), 400);
+    CHECK_EQ(g_settings.appNameWeight.load(), 400);
+    // At the default, headlines stay Semibold and the rest Regular, as before.
+    CHECK_EQ(LiveTextWeight(kHeadlineText, 600), 600);
+    CHECK_EQ(LiveTextWeight(kLargeHeadingText, 600), 400);
+    CHECK_EQ(LiveTextWeight(400, 600), 400);
+
+    CHECK_EQ(ParseFontWeight(L"light", 1), 300);
+    CHECK_EQ(ParseFontWeight(L"semilight", 1), 350);
+    CHECK_EQ(ParseFontWeight(L"normal", 1), 400);
+    CHECK_EQ(ParseFontWeight(L"semibold", 1), 600);
+    CHECK_EQ(ParseFontWeight(L"bold", 1), 700);
+    CHECK_EQ(ParseFontWeight(L"", 1), 1);
+    CHECK_EQ(ParseFontWeight(L"Bold", 1), 1);
+    CHECK_EQ(ParseFontWeight(L"heavy", 1), 1);
+
+    CHECK_EQ(LiveTextWeight(kHeadlineText, 700), 700);
+    CHECK_EQ(LiveTextWeight(kLargeHeadingText, 700), 600);
+    CHECK_EQ(LiveTextWeight(kLargeHeadingText, 400), 350);
+    CHECK_EQ(LiveTextWeight(kLargeHeadingText, 300), 300);
+    CHECK_EQ(LiveTextWeight(400, 700), 400);
+    CHECK_EQ(LiveTextWeight(400, 350), 350);
+
+    g_testStringSettings = {{L"dimensions.tileNameFontWeight", L"bold"},
+                            {L"dimensions.liveHeadingFontWeight", L"light"},
+                            {L"dimensions.liveTextFontWeight", L"semibold"},
+                            {L"dimensions.groupNameFontWeight", L"semibold"},
+                            {L"dimensions.allAppsFontWeight", L"nonsense"}};
+    LoadSettings();
+    CHECK_EQ(g_settings.tileNameWeight.load(), 700);
+    CHECK_EQ(g_settings.liveHeadingWeight.load(), 300);
+    CHECK_EQ(g_settings.liveTextWeight.load(), 600);
+    CHECK_EQ(g_settings.groupNameWeight.load(), 600);
+    CHECK_EQ(g_settings.appNameWeight.load(), 400);
+
+    g_testStringSettings.clear();
+    LoadSettings();
 }
 
 

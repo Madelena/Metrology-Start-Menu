@@ -20,9 +20,15 @@ layout:
   - Other apps show their latest notification and their badge count.
 - **RSS and Atom tiles:** the tile cycles through a feed's headlines, and
   clicking it opens the current headline.
+- **Jump Lists** in the tile and app menus, and any entry, a file or a task
+  such as New private window, pinned as a tile of its own.
 - **An All apps list** with search and a letter jump grid.
 - **A left rail** with Lock, Sign out, Documents, Pictures, Settings and Power.
 - **Light and dark themes** that follow Windows, using your accent colour.
+- **Layout files:** export your groups, tiles and appearance to a file, and
+  import one on this PC or another, from Customize Start. Windows 11's
+  Pinned list and Windows 10's tile groups, from its Start on this PC
+  (ExplorerPatcher) or a `LayoutModification.xml`, import there too.
 - **Windows 10 motion:** tiles tilt when pressed and animate in when Start
   opens.
 
@@ -39,8 +45,9 @@ layout:
 2. In Windhawk, choose **Create a new mod**.
 3. Replace all the text with the contents of `metrology-start-menu.wh.cpp`.
 4. Click **Compile Mod**, then **Exit Editing Mode**.
-5. Open Start. The first time, it seeds a "Life at a glance" group with a few
-   common apps.
+5. Open Start. The first time, it asks where your tiles come from: Windows
+   11's pinned apps, Windows 10's tile groups, a Metrology layout file, or a
+   "Life at a glance" template of a few common apps.
 
 ### From a clone, with the deploy script
 
@@ -69,9 +76,17 @@ Remove-Item C:\ProgramData\MetrologyStartMenu -Recurse   # run as admin
 - **Pin:** right-click an app in the list and choose **Pin to Start**, or drag
   it onto the tiles.
 - **Resize, unpin, or turn a live tile off:** right-click the tile.
+- **Rename a tile, or change its icon, live content or how the pictures on
+  it are shaded:** right-click it and choose **Customize...**.
 - **Rename a group:** click its name.
 - **Move a group:** drag the grip at the right of its name.
-- **Change the number of columns, or add an RSS tile:** right-click an empty
+- **Change the theme, tile style, tile blur, tile backplate, background,
+  icon style, live tile animation, number of columns or tiles per group:**
+  right-click an empty part of the tile area and choose **Customize...**.
+  These are set in Start, not on the mod's Windhawk Settings tab, which
+  keeps the finer settings in four sections: Live tiles, Dimensions (font
+  sizes and weights included), Start position and Full screen mode.
+- **Turn full screen on or off, or add an RSS tile:** right-click an empty
   part of the tile area.
 
 Your layout is saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.

@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <variant>
 
 
 
@@ -15,10 +16,11 @@
 // =============================================================================
 // The engine functions windhawk_api.h's wrappers call, in place of
 // windhawk.lib: logging is off and a setting reads as missing unless a test
-// set it in g_testStringSettings.
+// set it in g_testStringSettings or g_testIntSettings.
 
-// String settings a test has set, by name.
+// String and integer settings a test has set, by name.
 std::map<std::wstring, std::wstring> g_testStringSettings;
+std::map<std::wstring, int> g_testIntSettings;
 // String settings read in all, and read but not yet freed.
 int g_testStringsRead = 0;
 int g_testStringsHeld = 0;
@@ -39,9 +41,10 @@ void InternalWh_Log(void*, PCWSTR, va_list) {}
 
 
 // INT SETTING STUB
-// Reads every integer setting as missing, 0.
-int InternalWh_GetIntSetting(void*, PCWSTR, va_list) {
-    return 0;
+// Reads an integer setting from g_testIntSettings, 0 when a test set none.
+int InternalWh_GetIntSetting(void*, PCWSTR name, va_list) {
+    auto it = g_testIntSettings.find(name);
+    return it == g_testIntSettings.end() ? 0 : it->second;
 }
 
 
@@ -95,6 +98,15 @@ DWORD TestTimeZone(DYNAMIC_TIME_ZONE_INFORMATION* tz) {
 #include "../metrology-start-menu.wh.cpp"
 #undef GetDynamicTimeZoneInformation
 
+// Points StoredSetting at a key of the tests' own, so that no machine's real
+// Windhawk settings leak into a test; kTestSettingsKey's tests fill it.
+constexpr wchar_t kTestSettingsKey[] = L"Software\\MetrologyStartMenuTests";
+static bool g_settingsMoved = [] {
+    g_settingsRoot = HKEY_CURRENT_USER;
+    g_settingsKey = std::wstring(kTestSettingsKey) + L"\\Settings";
+    return true;
+}();
+
 #include "harness.h"
 #include "unit_tiles.cpp"
 #include "unit_text.cpp"
@@ -107,6 +119,10 @@ DWORD TestTimeZone(DYNAMIC_TIME_ZONE_INFORMATION* tz) {
 #include "unit_ui.cpp"
 #include "unit_memory.cpp"
 #include "unit_helpers.cpp"
+#include "unit_wallpaper.cpp"
+#include "unit_jumplist.cpp"
+#include "unit_power.cpp"
+#include "unit_import.cpp"
 
 
 

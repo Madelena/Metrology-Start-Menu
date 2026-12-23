@@ -116,6 +116,8 @@ TEST(LayoutFromJson_WrongTypesThrow) {
              "{\"columns\":\"two\"}",
              "{\"allApps\":1}",
              "{\"theme\":3}",
+             "{\"tileBlur\":1}",
+             "{\"tileBackplate\":1}",
              "{\"groups\":{}}",
              "{\"groups\":[7]}",
              "{\"groups\":[{\"name\":5}]}",
@@ -191,7 +193,10 @@ TEST(LayoutFromJson_EveryTileKeyTypeChecked) {
              "\"image\":1", "\"siteName\":1", "\"siteIcon\":1",
              "\"sources\":\"8\"", "\"nowPlaying\":0", "\"showName\":0",
              "\"steamArt\":0", "\"steamLogo\":0", "\"iconSize\":1",
-             "\"iconFace\":1", "\"recentFiles\":\"5\"", "\"recentShade\":0",
+             "\"iconFace\":1", "\"shade\":1", "\"shade\":[]",
+             "\"shade\":{\"on\":\"darken\"}", "\"shade\":{\"on\":[1]}",
+             "\"shade\":{\"blur\":\"50\"}", "\"recentFiles\":\"5\"",
+             "\"recentShade\":0",
              "\"recentNames\":0", "\"feedLook\":1",
              "\"feedLook\":{\"showPicture\":0}",
              "\"feedLook\":{\"showDescription\":0}",
@@ -207,6 +212,8 @@ TEST(LayoutFromJson_EveryTileKeyTypeChecked) {
              "\"galleries\":[{\"subfolders\":1}]",
              "\"galleries\":[{\"order\":1}]", "\"gallerySubfolders\":1",
              "\"galleryOrder\":1", "\"missingSince\":\"1\"",
+             "\"jump\":1", "\"jump\":{\"app\":1}", "\"jump\":{\"file\":1}",
+             "\"jump\":{\"iconIndex\":\"2\"}", "\"jump\":{\"context\":false}",
          }) {
         bool threw = false;
         try {
@@ -240,11 +247,13 @@ TEST(LayoutFromJson_EveryTileKeyTypeChecked) {
 // Makes the text LayoutToJson writes for a default layout whose one group,
 // G in column 1, holds tiles written as `tiles`.
 static std::string OneGroupJson(std::string const& tiles) {
-    return "{\"version\":1,\"columns\":2,\"columnsSetting\":0,\"allApps\":true,"
+    return "{\"version\":1,\"columns\":2,\"allApps\":true,"
            "\"theme\":\"automatic\",\"tileStyle\":\"metro\","
            "\"background\":\"acrylic\",\"fullScreen\":\"off\","
-           "\"iconStyle\":\"color\",\"cells\":6,\"groups\":[{\"name\":\"G\","
-           "\"column\":1,\"tiles\":[" + tiles + "]}]}";
+           "\"iconStyle\":\"color\",\"liveTileAnimation\":\"slide\","
+           "\"backgroundPicture\":\"\",\"cells\":6,"
+           "\"groups\":[{\"name\":\"G\",\"column\":1,\"tiles\":[" + tiles +
+           "]}]}";
 }
 
 
@@ -281,7 +290,7 @@ TEST(LayoutJson_EveryTileKeyAbsent) {
     CHECK_EQ(t.steamArt, true);
     CHECK_EQ(t.steamLogo, true);
     CHECK_EQ(t.recentCount, kRecentDefault);
-    CHECK_EQ(t.recentShade, true);
+    CHECK(t.shade == TileShade{});
     CHECK_EQ(t.recentNames, false);
     CHECK(t.feedLook == FeedLook{});
     CHECK_EQ(t.missingSince, (int64_t)0);
@@ -323,6 +332,7 @@ TEST(LayoutJson_EveryTileKeyPresent) {
          "steamLogo":true,"showName":true,"gallerySubfolders":false,
          "feedLook":{},"feeds":[],"notes":[],"galleries":[]},
         {"id":"App.Unknown!App","iconSize":"huge","iconFace":"sometimes",
+         "shade":"murky",
          "galleryOrder":"random","recentFiles":99,
          "feedLook":{"headlineLines":99},
          "feeds":[{"url":"https://a/g.xml","headlineLines":-3}]},
@@ -361,7 +371,8 @@ TEST(LayoutJson_EveryTileKeyPresent) {
     CHECK_EQ(t.iconSize, (int)kIconFit);
     CHECK_EQ(t.iconFace, (int)kIconFaceNever);
     CHECK_EQ(t.recentCount, 10);
-    CHECK_EQ(t.recentShade, false);
+    // Show overlay saved off reads as Custom with nothing checked.
+    CHECK(t.shade == (TileShade{.custom = true}));
     CHECK_EQ(t.recentNames, true);
     CHECK(t.feedLook == (FeedLook{false, true, 4}));
     CHECK_EQ(t.feeds.size(), 3u);
@@ -400,6 +411,8 @@ TEST(LayoutJson_EveryTileKeyPresent) {
     CHECK_EQ(g.tiles[1].sources, kSourceMedia);
     CHECK_EQ(g.tiles[2].iconSize, (int)kIconDefault);
     CHECK_EQ(g.tiles[2].iconFace, (int)kIconFaceAuto);
+    CHECK(g.tiles[2].shade == TileShade{});
+    CHECK(g.tiles[1].shade == TileShade{});
     CHECK_EQ(g.tiles[2].galleryOrder, (int)kOrderName);
     CHECK_EQ(g.tiles[2].recentCount, kRecentMax);
     CHECK_EQ(g.tiles[2].feedLook.headlineLines, kHeadlineLinesMax);
@@ -418,8 +431,9 @@ TEST(LayoutJson_EveryTileKeyPresent) {
         R"("label":"L","image":"file:///C:/i.png","siteName":"S",)"
         R"("siteIcon":"file:///C:/s.png","sources":111,"nowPlaying":false,)"
         R"("showName":false,"steamArt":false,"steamLogo":false,)"
-        R"("iconSize":"fit","iconFace":"never","recentFiles":10,)"
-        R"("recentShade":false,"recentNames":true,)"
+        R"("iconSize":"fit","iconFace":"never",)"
+        R"("shade":{"on":[],"darken":45,"gradient":50,"accent":45,"blur":50},)"
+        R"("recentFiles":10,"recentNames":true,)"
         R"("feedLook":{"showPicture":false,"showDescription":true,)"
         R"("headlineLines":4},)"
         R"("feeds":[{"url":"https://a/f.xml","on":false,"showPicture":false,)"
@@ -458,6 +472,144 @@ TEST(LayoutJson_EveryTileKeyPresent) {
 }
 
 
+// JUMP LIST TILE TEST
+// Checks that a Jump List tile's file or task saves under "jump" and reads
+// back whole, empty keys left out, and that no other tile writes one.
+TEST(LayoutJson_JumpListTileRoundTrip) {
+    Layout layout;
+    Group g{L"G", 1, {}};
+    Tile file = NewTile(JumpTileId(L"Co.Editor!App", L"c:\\docs\\a.txt"));
+    file.siteName = L"a.txt";
+    file.siteIcon = L"file:///C:/sites/96-0123456789abcdef.png";
+    file.jump.app = L"Co.Editor!App";
+    file.jump.appId = L"Co.Editor!App";
+    file.jump.file = true;
+    file.jump.path = L"C:\\Docs\\a.txt";
+    Tile task = NewTile(JumpTileId(L"Mozilla.Firefox", L"New private window"));
+    task.siteName = L"New private window";
+    task.jump.app = L"{6D809377-6AF0-444B-8957-A3773F02200E}\\Firefox\\firefox.exe";
+    task.jump.appId = L"308046B0AF4A39CB";
+    task.jump.target = L"C:\\Program Files\\Firefox\\firefox.exe";
+    task.jump.args = L"-private-window";
+    task.jump.dir = L"C:\\Program Files\\Firefox";
+    task.jump.icon = L"C:\\Program Files\\Firefox\\firefox.exe";
+    task.jump.iconIndex = -4;
+    task.jump.linkAppId = L"308046B0AF4A39CB";
+    task.jump.context = L"private";
+    Tile app = NewTile(L"Co.Editor!App");
+    app.jump.path = L"ignored";
+    g.tiles = {file, task, app};
+    layout.groups.push_back(g);
+    std::string json = LayoutToJson(layout, 6);
+    CHECK(json.find("\"jump\":{\"app\":\"Co.Editor!App\",\"appId\":\"Co.Editor!App\","
+                    "\"path\":\"C:\\\\Docs\\\\a.txt\",\"file\":true}") !=
+          std::string::npos);
+    CHECK(json.find("\"iconIndex\":-4") != std::string::npos);
+    CHECK(json.find("ignored") == std::string::npos);
+    int cells = 0;
+    std::optional<Layout> back = LayoutFromJson(json, cells);
+    CHECK(back && back->groups.size() == 1 && back->groups[0].tiles.size() == 3);
+    if (!back || back->groups.empty() || back->groups[0].tiles.size() != 3) {
+        return;
+    }
+    auto const& tiles = back->groups[0].tiles;
+    CHECK(tiles[0].id == file.id && tiles[0].jump == file.jump);
+    CHECK_EQ(tiles[0].siteName, file.siteName);
+    CHECK_EQ(tiles[0].siteIcon, file.siteIcon);
+    CHECK(tiles[1].id == task.id && tiles[1].jump == task.jump);
+    CHECK(tiles[2].jump == JumpPin{});
+    CHECK_EQ(LayoutToJson(*back, cells), json);
+}
+
+
+// TILE SHADE KEY TEST
+// Checks that a Custom Tile shade round-trips whole, every strength saved
+// checked or not, Auto left out; that each name saved before effects
+// combined reads as that effect alone at its default, "none" as nothing
+// checked and any other as Auto; and that Show overlay saved off reads as
+// nothing checked only when no shade key is saved.
+TEST(LayoutJson_TileShadeKeyAndMigrations) {
+    // Reads a layout of one tile whose keys after its id are `keys`.
+    auto read = [](std::string const& keys) {
+        int cells = 0;
+        auto layout = LayoutFromJson(
+            "{\"groups\":[{\"tiles\":[{\"id\":\"a\"" + keys + "}]}]}", cells);
+        CHECK(layout && layout->groups.size() == 1 &&
+              layout->groups[0].tiles.size() == 1);
+        return layout ? layout->groups[0].tiles[0] : Tile();
+    };
+    // Writes a tile with `shade` and reads it back.
+    auto trip = [](TileShade const& shade, std::string* json = nullptr) {
+        Tile t;
+        t.id = L"a";
+        t.shade = shade;
+        std::string text = winrt::to_string(TileToJson(t).Stringify());
+        if (json) *json = text;
+        return TileFromJson(wj::JsonObject::Parse(winrt::to_hstring(text)))
+            .shade;
+    };
+    // Makes a Custom shade with `on` checked at the default strengths.
+    auto custom = [](int on) {
+        return TileShade{.custom = true, .on = on};
+    };
+
+    std::string json;
+    CHECK(trip(TileShade{}, &json) == TileShade{});
+    CHECK(json.find("\"shade\"") == std::string::npos);
+    // Auto drops strengths, which are never saved while it holds.
+    TileShade tuned{.strength = {1, 2, 3, 4}};
+    CHECK(trip(tuned, &json) == TileShade{});
+    for (int on = 0; on < 1 << kShadeEffects; on++) {
+        TileShade shade = custom(on);
+        shade.strength = {on, 100 - on, 7, 99};
+        CHECK(trip(shade) == shade);
+    }
+    TileShade two = custom(1 << kShadeDarken | 1 << kShadeBlur);
+    two.strength = {30, 0, 100, 75};
+    CHECK(trip(two, &json) == two);
+    CHECK(json.find(R"("shade":{"on":["darken","blur"],"darken":30,)"
+                    R"("gradient":0,"accent":100,"blur":75})") !=
+          std::string::npos);
+
+    // Names saved before effects combined.
+    CHECK(read(",\"shade\":\"darken\"").shade == custom(1 << kShadeDarken));
+    CHECK(read(",\"shade\":\"accent\"").shade == custom(1 << kShadeAccent));
+    CHECK(read(",\"shade\":\"gradient\"").shade ==
+          custom(1 << kShadeGradient));
+    CHECK(read(",\"shade\":\"blur\"").shade == custom(1 << kShadeBlur));
+    CHECK(read(",\"shade\":\"none\"").shade == custom(0));
+    CHECK(read(",\"shade\":\"auto\"").shade == TileShade{});
+    CHECK(read(",\"shade\":\"Blur\"").shade == TileShade{});
+    CHECK(read("").shade == TileShade{});
+    // A migrated name saves in the new shape.
+    trip(read(",\"shade\":\"gradient\"").shade, &json);
+    CHECK(json.find(R"("shade":{"on":["gradient"],"darken":45,)"
+                    R"("gradient":50,"accent":45,"blur":50})") !=
+          std::string::npos);
+
+    // An object's missing strengths take their defaults, others are clamped,
+    // and unknown effects are ignored.
+    TileShade partial = custom(1 << kShadeAccent);
+    partial.strength = {0, 50, 100, 50};
+    CHECK(read(R"(,"shade":{"on":["accent","sparkle"],"darken":-5,)"
+               R"("accent":250})").shade == partial);
+    CHECK(read(",\"shade\":{}").shade == custom(0));
+
+    // Recent files' old Show overlay.
+    CHECK(read(",\"recentShade\":true").shade == TileShade{});
+    CHECK(read(",\"recentShade\":false").shade == custom(0));
+    // A shade saved since wins over the old checkbox, Auto included.
+    CHECK(read(",\"recentShade\":false,\"shade\":\"darken\"").shade ==
+          custom(1 << kShadeDarken));
+    CHECK(read(",\"recentShade\":false,\"shade\":\"auto\"").shade ==
+          TileShade{});
+    // The migrated nothing is saved as a shade, and the old key is not.
+    trip(read(",\"recentShade\":false").shade, &json);
+    CHECK(json.find("\"shade\":{\"on\":[]") != std::string::npos);
+    CHECK(json.find("recentShade") == std::string::npos);
+}
+
+
 // ALL APPS KEY TEST
 // Checks that Windows' All apps option is read as last seen, and that a
 // hamburger choice saved before it counts as chosen only without it.
@@ -478,6 +630,215 @@ TEST(LayoutFromJson_AllAppsKeys) {
 }
 
 
+// WALLPAPER BACKGROUND TEST
+// Checks that the Wallpaper background reads and writes back as
+// "wallpaper", the fifth Background choice.
+TEST(LayoutJson_WallpaperBackground) {
+    int cells = 0;
+    std::optional<Layout> layout =
+        LayoutFromJson("{\"background\":\"wallpaper\"}", cells);
+    CHECK(layout && layout->background == kWallpaper);
+    if (layout) {
+        CHECK(LayoutToJson(*layout, cells).find(
+                  "\"background\":\"wallpaper\",") != std::string::npos);
+    }
+}
+
+
+// SHADE KEY TEST
+// Checks that Shade reads as on when absent and writes nothing then, and
+// that off writes and reads back.
+TEST(LayoutJson_ShadeKey) {
+    int cells = 0;
+    std::optional<Layout> on = LayoutFromJson("{}", cells);
+    CHECK(on && on->shade);
+    if (on) {
+        CHECK(LayoutToJson(*on, cells).find("backgroundShade") ==
+              std::string::npos);
+    }
+    std::optional<Layout> off =
+        LayoutFromJson("{\"backgroundShade\":false}", cells);
+    CHECK(off && !off->shade);
+    if (off) {
+        std::string json = LayoutToJson(*off, cells);
+        CHECK(json.find("\"backgroundShade\":false") != std::string::npos);
+        std::optional<Layout> again = LayoutFromJson(json, cells);
+        CHECK(again && !again->shade);
+    }
+}
+
+
+// TILE BLUR KEY TEST
+// Checks that Tile blur reads off when absent and round-trips when on, and
+// that LayoutToJson writes it only when on.
+TEST(LayoutJson_TileBlurKey) {
+    int cells = 0;
+    std::optional<Layout> off = LayoutFromJson(OneGroupJson(""), cells);
+    CHECK(off && !off->tileBlur);
+    if (off) {
+        CHECK(LayoutToJson(*off, cells).find("tileBlur") == std::string::npos);
+        off->tileBlur = true;
+        std::string out = LayoutToJson(*off, cells);
+        CHECK(out.find("\"tileBlur\":true") != std::string::npos);
+        std::optional<Layout> on = LayoutFromJson(out, cells);
+        CHECK(on && on->tileBlur && LayoutToJson(*on, cells) == out);
+    }
+    std::optional<Layout> explicitOff =
+        LayoutFromJson("{\"tileBlur\":false}", cells);
+    CHECK(explicitOff && !explicitOff->tileBlur);
+}
+
+
+// TILE BACKPLATE KEY TEST
+// Checks that Tile backplate reads off when absent and round-trips when on,
+// and that LayoutToJson writes it only when on.
+TEST(LayoutJson_TileBackplateKey) {
+    int cells = 0;
+    std::optional<Layout> off = LayoutFromJson(OneGroupJson(""), cells);
+    CHECK(off && !off->tileBackplate);
+    if (off) {
+        CHECK(LayoutToJson(*off, cells).find("tileBackplate") ==
+              std::string::npos);
+        off->tileBackplate = true;
+        std::string out = LayoutToJson(*off, cells);
+        CHECK(out.find("\"tileBackplate\":true") != std::string::npos);
+        std::optional<Layout> on = LayoutFromJson(out, cells);
+        CHECK(on && on->tileBackplate && !on->tileBlur &&
+              LayoutToJson(*on, cells) == out);
+    }
+}
+
+
+// OLD SETTINGS MIGRATION TEST
+// Checks that LayoutFromJson marks each choice layout.json lacks, older
+// layouts' last-seen *Setting keys ignored, and that CopyOldSettings copies
+// old Windhawk values into those alone, once.
+TEST(CopyOldSettings_FillsOnlyMissingChoices) {
+    OldSettings old;
+    old.columns = 4;
+    old.cells = 8;
+    old.choices = {kDark, kFluent, kMica, kFullScreen, kGlassIcons, kAnimFlip};
+    old.picture = L"C:\\Old\\bg.jpg";
+
+    int cells = 0;
+    std::optional<Layout> sparse = LayoutFromJson(
+        "{\"theme\":\"light\",\"themeSetting\":\"dark\","
+        "\"columnsSetting\":3,\"backgroundPictureSetting\":\"\"}", cells);
+    CHECK(sparse.has_value());
+    if (!sparse) return;
+    CHECK_EQ(sparse->unset, kUnsetAll & ~1 & ~kUnsetPicture);
+    CHECK(CopyOldSettings(*sparse, old));
+    CHECK_EQ(sparse->columns, 4);
+    CHECK_EQ(sparse->theme, (int)kLight);
+    CHECK_EQ(sparse->tileStyle, (int)kFluent);
+    CHECK_EQ(sparse->background, (int)kMica);
+    CHECK_EQ(sparse->fullScreen, (int)kFullScreen);
+    CHECK_EQ(sparse->iconStyle, (int)kGlassIcons);
+    CHECK_EQ(sparse->tileAnimation, (int)kAnimFlip);
+    CHECK_EQ(sparse->groupCells, 8);
+    CHECK_EQ(sparse->picture, L"");
+    CHECK_EQ(sparse->unset, 0);
+    // Once copied, nothing is marked, so a second copy changes nothing.
+    sparse->columns = 1;
+    CHECK(!CopyOldSettings(*sparse, old));
+    CHECK_EQ(sparse->columns, 1);
+
+    // A layout with every choice, as the mod saves it, keeps them all.
+    std::optional<Layout> full =
+        LayoutFromJson(OneGroupJson(""), cells);
+    CHECK(full && full->unset == 0);
+    if (full) {
+        CHECK(!CopyOldSettings(*full, old));
+        CHECK_EQ(full->columns, 2);
+        CHECK_EQ(full->theme, (int)kAutomatic);
+        CHECK_EQ(full->tileAnimation, (int)kAnimSlide);
+        CHECK_EQ(full->groupCells, 6);
+    }
+
+    // A layout saved before Live tile animation moved into it, as the mod
+    // saved it then: cells already held the old Tiles per group.
+    std::string older = OneGroupJson("");
+    older.replace(older.find("\"liveTileAnimation\":\"slide\","), 28, "");
+    older.replace(older.find("\"cells\":6"), 9, "\"cells\":8");
+    std::optional<Layout> before = LayoutFromJson(older, cells);
+    CHECK(before && before->unset == 1 << kAnimationChoice);
+    CHECK_EQ(cells, 8);
+    if (before) {
+        CHECK_EQ(before->groupCells, 8);
+        CHECK(CopyOldSettings(*before, old));
+        CHECK_EQ(before->tileAnimation, (int)kAnimFlip);
+        CHECK_EQ(before->groupCells, 8);
+    }
+
+    // No layout keys and no old values: defaults stay, and nothing to save.
+    std::optional<Layout> empty = LayoutFromJson("{}", cells);
+    CHECK(empty && empty->unset == kUnsetAll);
+    if (empty) {
+        CHECK(!CopyOldSettings(*empty, OldSettings()));
+        CHECK_EQ(empty->columns, 2);
+        CHECK_EQ(empty->unset, 0);
+        empty->unset = kUnsetAll;
+        CHECK(CopyOldSettings(*empty, old));
+        CHECK_EQ(empty->picture, L"C:\\Old\\bg.jpg");
+        CHECK_EQ(empty->theme, (int)kDark);
+        CHECK_EQ(empty->groupCells, 8);
+    }
+}
+
+
+// TEST SETTING STORER
+// Stores `value` as setting `name` in the tests' own Windhawk settings key
+// (kTestSettingsKey), a number as a DWORD and text as a string.
+static void StoreTestSetting(wchar_t const* name, std::variant<DWORD, std::wstring> value) {
+    if (auto const* n = std::get_if<DWORD>(&value)) {
+        RegSetKeyValueW(g_settingsRoot, g_settingsKey.c_str(), name, REG_DWORD,
+                        n, sizeof(*n));
+    } else {
+        auto const& text = std::get<std::wstring>(value);
+        RegSetKeyValueW(g_settingsRoot, g_settingsKey.c_str(), name, REG_SZ,
+                        text.c_str(), (DWORD)((text.size() + 1) * sizeof(wchar_t)));
+    }
+}
+
+
+// TEST SETTINGS CLEARER
+// Clears every setting StoreTestSetting stored, with the key.
+static void ClearTestSettings() {
+    RegDeleteTreeW(HKEY_CURRENT_USER, kTestSettingsKey);
+}
+
+
+// STORED SETTING READ TEST
+// Checks that StoredSetting reads text and numbers as stored and tells a
+// missing value from an empty or 0 one, and that ReadOldSettings reads the
+// two settings Live tile animation and Tiles per group replaced.
+TEST(StoredSetting_ReadsOnlyWhatIsStored) {
+    ClearTestSettings();
+    CHECK(!StoredSetting(L"flipSeconds"));
+    OldSettings none = ReadOldSettings();
+    CHECK_EQ(none.cells, 0);
+    CHECK_EQ(none.choices[kAnimationChoice], -1);
+
+    StoreTestSetting(L"flipSeconds", DWORD(15));
+    StoreTestSetting(L"edgePadding", DWORD(0));
+    StoreTestSetting(L"startPosition", L"fixed");
+    StoreTestSetting(L"blank", L"");
+    StoreTestSetting(L"liveTileAnimation", L"flip");
+    StoreTestSetting(L"mediumTilesAcross", L"4");
+    CHECK_EQ(StoredSetting(L"flipSeconds").value_or(L"?"), L"15");
+    CHECK_EQ(StoredSetting(L"edgePadding").value_or(L"?"), L"0");
+    CHECK_EQ(StoredSetting(L"startPosition").value_or(L"?"), L"fixed");
+    CHECK_EQ(StoredSetting(L"blank").value_or(L"?"), L"");
+    CHECK(!StoredSetting(L"liveTiles.flipSeconds"));
+    OldSettings old = ReadOldSettings();
+    CHECK_EQ(old.cells, 8);
+    CHECK_EQ(old.choices[kAnimationChoice], (int)kAnimFlip);
+    StoreTestSetting(L"mediumTilesAcross", L"3");
+    CHECK_EQ(ReadOldSettings().cells, 6);
+    ClearTestSettings();
+}
+
+
 // The mod's layout state, set up for LoadLayout and SaveLayout to run in the
 // test exe and put back after: the grid settings read as 0 here, which no
 // group can be arranged for.
@@ -486,13 +847,12 @@ struct LayoutSandbox {
     bool loaded = g_layoutLoaded;
     TileGrid grid = g_grid;
     std::wstring path = LayoutPath();
-    std::wstring bad = path + L".bad";
+    std::wstring bad = BadLayoutPath(path);
 
     LayoutSandbox() {
         g_layout = Layout();
         g_layoutLoaded = false;
-        g_settings.columns = 2;
-        g_settings.groupCells = 6;
+        g_welcomeDue = false;
         g_settings.tileSize = 48;
         g_settings.tileGap = 4;
         g_settings.columnGap = 32;
@@ -505,11 +865,12 @@ struct LayoutSandbox {
     ~LayoutSandbox() {
         DeleteFileW(path.c_str());
         DeleteFileW(bad.c_str());
-        g_settings.columns = g_settings.groupCells = g_settings.tileSize = 0;
+        g_settings.tileSize = 0;
         g_settings.tileGap = g_settings.columnGap = g_settings.groupGap = 0;
         g_settings.fullScreenScale = 0;
         g_layout = std::move(layout);
         g_layoutLoaded = loaded;
+        g_welcomeDue = false;
         g_grid = grid;
     }
 };
@@ -543,9 +904,73 @@ TEST(LoadLayout_AbsentAndLoaded) {
 }
 
 
+// MOVED SETTINGS LOAD TEST
+// Checks that LoadLayout copies the old Live tile animation and Tiles per
+// group into a layout saved without them and saves them, reflowing its tiles
+// into a copied width, while a layout's own cells are kept.
+TEST(LoadLayout_MigratesMovedSettings) {
+    LayoutSandbox box;
+    ClearTestSettings();
+    StoreTestSetting(L"liveTileAnimation", L"flip");
+    StoreTestSetting(L"mediumTilesAcross", L"4");
+    // As saved before Live tile animation moved into layout.json.
+    std::string text = ReadFixture(L"layout-minimal.json");
+    text.replace(text.find("\"liveTileAnimation\":\"slide\","), 28, "");
+    CHECK(WriteBytes(box.path, text));
+    CHECK(LoadLayout() == LayoutLoad::Loaded);
+    CHECK_EQ(g_layout.tileAnimation, (int)kAnimFlip);
+    CHECK_EQ(g_layout.groupCells, 6);
+    CHECK_EQ(g_grid.cells, 6);
+    std::string saved = ReadBytes(box.path).value_or("");
+    CHECK(saved.find("\"liveTileAnimation\":\"flip\"") != std::string::npos);
+    CHECK(saved.find("\"cells\":6") != std::string::npos);
+
+    // Saved before cells were: 6 across, then reflowed into the old 8.
+    g_layout = Layout();
+    g_layoutLoaded = false;
+    std::string older = text;
+    older.replace(older.find("\"cells\":6,"), 10, "");
+    CHECK(WriteBytes(box.path, older));
+    CHECK(LoadLayout() == LayoutLoad::Loaded);
+    CHECK_EQ(g_layout.groupCells, 8);
+    CHECK_EQ(g_grid.cells, 8);
+    // The Small tile below the Medium one moves up beside it.
+    CHECK(g_layout.groups.size() == 1 && g_layout.groups[0].tiles.size() == 3);
+    if (g_layout.groups.size() == 1 && g_layout.groups[0].tiles.size() == 3) {
+        CHECK_EQ(g_layout.groups[0].tiles[2].row, 0);
+    }
+    CHECK(ReadBytes(box.path).value_or("").find("\"cells\":8") !=
+          std::string::npos);
+    ClearTestSettings();
+}
+
+
+// TILES PER GROUP PREVIEW TEST
+// Checks that previewing 4 Medium tiles reflows the tiles without saving,
+// and that going back puts back their placement on opening exactly, which a
+// reflow back would not.
+TEST(PreviewGroupCells_RestoresOpeningPlacement) {
+    LayoutSandbox box;
+    g_layoutLoaded = true;
+    g_layout.groups.push_back(Group{L"G", 0, {Tile{L"a", 1, true, 0, 2}}});
+    g_grid = GridFromSettings();
+    TileCells opening = RecordTileCells(g_layout.groups);
+    PreviewGroupCells(8, 6, opening);
+    CHECK_EQ(g_layout.groupCells, 8);
+    CHECK_EQ(g_grid.cells, 8);
+    CHECK_EQ(g_layout.groups[0].tiles[0].col, 0);
+    PreviewGroupCells(6, 6, opening);
+    CHECK_EQ(g_layout.groupCells, 6);
+    CHECK_EQ(g_grid.cells, 6);
+    CHECK_EQ(g_layout.groups[0].tiles[0].row, 0);
+    CHECK_EQ(g_layout.groups[0].tiles[0].col, 2);
+    CHECK(!FileExists(box.path));
+}
+
+
 // BAD LAYOUT TEST
 // Checks that LoadLayout moves a layout.json that does not parse, is empty
-// or holds a wrong-typed value aside to layout.json.bad, over an older one,
+// or holds a wrong-typed value aside to layout.bad.json, over an older one,
 // and answers Absent.
 TEST(LoadLayout_MovesBadFileAside) {
     LayoutSandbox box;
@@ -601,4 +1026,28 @@ TEST(LoadLayout_LeavesLockedFileAlone) {
     CloseHandle(held);
     CHECK_EQ(ReadBytes(box.path).value_or("?"), "not json");
     CHECK(!FileExists(box.bad));
+}
+
+
+// RETIRED OPEN ANIMATION KEY TEST
+// Checks that a layout saved with the retired openAnimation key, of any
+// type, still loads as it would without it, and is saved without it.
+TEST(LayoutJson_RetiredOpenAnimationKey) {
+    int cells = 0;
+    std::string plain = OneGroupJson("");
+    std::optional<Layout> base = LayoutFromJson(plain, cells);
+    CHECK(base.has_value());
+    if (!base) return;
+    std::string want = LayoutToJson(*base, cells);
+    for (std::string old : {"\"openAnimation\":\"fadeZoom\",",
+                            "\"openAnimation\":1,"}) {
+        std::string json = plain;
+        json.insert(1, old);
+        std::optional<Layout> read = LayoutFromJson(json, cells);
+        CHECK(read.has_value());
+        if (!read) continue;
+        std::string out = LayoutToJson(*read, cells);
+        CHECK_EQ(out, want);
+        CHECK(out.find("openAnimation") == std::string::npos);
+    }
 }

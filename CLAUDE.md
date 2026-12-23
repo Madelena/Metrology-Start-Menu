@@ -69,20 +69,35 @@ Run tests, Tail mod log.
   an on-by-default switch is a string with `$options`, not a boolean, which
   could not tell missing from off. Windhawk here is
   1.7.3, so 2.0-only annotations such as `$min` go behind `#! ` markers.
+- The settings are in sections, Windhawk's nested settings: `liveTiles`,
+  `dimensions`, `position` and `fullScreenMode`, each value stored as
+  `section.key`, such as `liveTiles.flipSeconds`. Values set before the
+  sections existed are stored under the bare key. `LoadSettings` reads the
+  bare keys straight from the registry (`StoredSetting`) until any nested
+  name is stored (`SectionedSettingsStored`, `PickSettingName`), then reads
+  only nested names, so after its first save the settings page alone
+  decides: the page may store only values changed from their defaults, and
+  a bare key read per value would then keep beating a default picked there.
+  The full screen section is not `fullScreen`, which is still stored as an
+  old string value.
 
 ## Settings that Start also changes
 
 A mod cannot write its own Windhawk settings, so a setting that Start's own
-UI also changes can disagree with it. A choice made there, now in the
-Customize Start dialog (`ShowCustomizeStart`), is saved in layout.json with
-the setting value last seen, and wins until the setting next changes.
-`ReconcileColumns` applies this to the group column count, and
-`ReconcileAppearance` to the theme, tile style, background, background
-picture, full screen mode and icon style, which, having no older menu
-choice to keep, take the setting the first time they see it; give any new
-one the same rule. `ReconcileAllApps` keeps the hamburger button in step
-with Windows' own All apps option, which the button also writes, by the
-`ReconcileColumns` rule: a layout saved before the mod followed that option
+UI also changes would disagree with it. Each such setting therefore has one
+home: what Start sets lives only in layout.json, never also on the Windhawk
+settings page. The group column count, theme, tile style, background,
+background picture, icon style, full screen mode, live tile animation and
+tiles per group left the settings page for this reason (#103); give a new
+one the same treatment. A layout.json missing any of them takes the old
+Windhawk value once (`MigrateSettings`), read straight from Windhawk's
+registry storage (`ReadOldSettings`). Tiles per group is layout.json's
+`cells`, which always held the old setting's value, so only a layout saved
+before `cells` existed takes it.
+
+Windows' own All apps option is the one setting kept in two places:
+`ReconcileAllApps` keeps the hamburger button in step with it, and the
+button also writes it. A layout saved before the mod followed that option
 keeps its choice and writes it to Windows, and Windows' value wins on first
 sight only when there is no layout yet.
 
@@ -121,6 +136,12 @@ update breaks something.
   files are listed under
   `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\AccountPicture\Users\<SID>`.
   The mod ignores Start policies on purpose.
+- **Recent items setting:** Jump Lists follow `Start_TrackDocs` in
+  `Explorer\Advanced` and the `NoRecentDocsHistory` policy (`TrackDocsOn`),
+  but this build's toggle is worded "Show recent items in Jump Lists and
+  File Explorer" and may write another value, so turning it off may change
+  nothing in the mod's Jump Lists; unverified until the `[trackdocs]` log
+  lines, which name every value in those keys that changes, find it (#99).
 - **Taskbar pinning:** `TaskbarPinnableSurface`, in-process in
   `windows.internal.shell.broker.dll`, comes from its factory's `GetCurrent`
   (activating it answers E_NOTIMPL) and pins only packaged `Family!App` ids;
@@ -128,6 +149,41 @@ update breaks something.
   `TaskbarPinHelper::SetTaskbarPin`, resolved by symbol, with an AppsFolder
   item that must be made on an STA: AppsFolder answers E_NOINTERFACE on
   the taskbar thread's MTA.
+- **Power menu:** Windows' own power menu was never reached from the mod
+  (#97); `FindStartFlyout` and `SurveyStartTree` log what Start's tree holds.
+  The mod's own menu reads Sleep and Hibernate from
+  `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\FlyoutMenuSettings`
+  and `GetPwrCapabilities`, and an update waiting from
+  `HKLM\SOFTWARE\Microsoft\WindowsUpdate\Orchestrator\ShutdownFlyoutOptions`
+  (nonzero, inferred, 0 seen with none waiting) or WindowsUpdate's
+  `RebootRequired` key; its Update and choices call `InitiateShutdownW`
+  with `SHUTDOWN_INSTALL_UPDATES`.
+- **Pinned list:** Windows 11's Pinned list is in `start2.bin` in Start's
+  package `LocalState`, encrypted: a 16-byte GUID, 16 more bytes, a FILETIME
+  and the length of the high-entropy rest. `Export-StartLayout` reads it
+  through a COM class in `StartTileData.dll`,
+  `{75AB852C-0441-46D4-A205-EF0A33F98255}`, whose IUnknown interface
+  `{0BAC4102-61E9-48A5-93DD-D295ABA65369}` has `ExportStartLayout(LPCWSTR)`
+  first; its desktop id variant answers E_NOTIMPL. The file is
+  `{"pinnedList":[...]}` of `packagedAppId`, `desktopAppId` and
+  `desktopAppLink` (a `.lnk` path with environment variables), flat, with
+  no folders. The welcome screen uses it, Export-StartLayout in PowerShell
+  if the class fails in Start. Whether Start's own tree holds the folders is
+  unknown; `SurveyStartItems` logs its item lists.
+- **Windows 10 tile grid:** Windows 10's Start, which ExplorerPatcher runs on
+  Windows 11, keeps its tiles in the `Data` value of
+  `HKCU\...\CloudStore\Store\Cache\DefaultAccount\$de${<GUID>}$start.tilegrid$windows.data.curatedtilecollection.tilecollection\Current`
+  (`ReadTileGridBlob` finds the GUID's folder by its suffix):
+  a 4-byte version, a FILETIME, 4 zero bytes, `43 42 01 00` ("CB" 1) and
+  Bond Compact Binary v1. Field 0 holds the cells across a group (20) and
+  the groups' keys (141); field 10 maps tile keys to tiles, whose id is 10 (`P~` and an
+  AUMID, or `W~` and a desktop AppsFolder id), cell 20 (`{0: column,
+  1: row}`) and size 30 (`{0: width, 1: height}` in cells); field 20 maps
+  group keys to groups, with name 10, place 30 (`{0: group column, 1: first
+  cell row}`) and tile keys 61. Bond leaves out fields that are 0. Decoded
+  from one machine's grid, which had no tile folder, so a folder's shape is
+  unknown: `ParseTileGrid` logs tile fields it does not know under
+  `[import]`.
 - **Settings links:** `ms-settings:appsfeatures-app?<family name>` opens
   Installed apps and ignores the app, even with Settings closed, and no
   other link reaches an app's Advanced options, so the menus have no App
@@ -167,12 +223,18 @@ update breaks something.
   A `CreateHostBackdropBrush` there showed nothing of the desktop behind
   Start, only the tint. Acrylic is now a `CreateBackdropBrush` blurred and
   saturated by composition effects (`BackdropEffectBrush`), but that recipe
-  is unverified in Start. If it shows black or only the tint, try the host
-  backdrop brush again after `DwmSetWindowAttribute` sets
-  `DWMWA_USE_HOSTBACKDROPBRUSH` (17) on the CoreWindow, logging its HRESULT.
+  is unverified in Start, and Tile blur (`AddTileBlur`) shares it. If it
+  shows black or only the tint, try the host backdrop brush again after
+  `DwmSetWindowAttribute` sets `DWMWA_USE_HOSTBACKDROPBRUSH` (17) on the
+  CoreWindow, logging its HRESULT.
 - **PlaneProjection:** XAML hit-tests through a PlaneProjection, so tilting a
   pressed tile with one starts phantom drags. The tilt sets the composition
   visual's `TransformMatrix` instead (`AddTilt`).
+- **Handoff visuals and XAML transitions:** an element with an
+  `OpacityTransition` (or another of UIElement's own animated properties)
+  refuses `GetElementVisual`, so a composition animation on it fails
+  silently. The jump grid zoom therefore uses `Scale` and `Opacity` with
+  their transitions (`ZoomJumpGrid`).
 - **Matrix helpers:** the MinGW `Foundation.Numerics` headers declare
   `make_float4x4_rotation_x/y` and `make_float4x4_scale` but do not define
   them, so linking fails. Build those matrices by hand.
@@ -201,6 +263,17 @@ update breaks something.
 - **Rebuilding during a drag:** rebuilding tiles mid-drag destroys the drag
   source, and the drag never ends. `Commit` defers `RenderTiles` until
   `FinishDrag`.
+- **Overrides outranked:** after a deploy Start was cropped top and bottom
+  to about 890 DIPs: FrameRoot's effective MaxHeight was Windows' though
+  the mod's local value was infinity, so something with animation
+  precedence, an animation or a visual state setter, held it, and the
+  property-changed callback saw the local value still the mod's and
+  ignored it. `CheckOverrides` compares effective values after every
+  placement, removes matching setters and animations from Windows' visual
+  states and pins the rest with the mod's own animation (`PinOverrides`);
+  `FitHeight` never lets Start outgrow FrameRoot. It was the
+  `StartSizes` group's `LargeStart*` states, setting MaxHeight 890; the
+  `StartHeightReflow` group's `FullHeight` also sets Margin and Padding.
 - **Unloading:** XAML releases a removed tree's event handlers on a later
   tick, as late as Start's next opening, and each release calls into the DLL
   that made them. Unmapping the DLL first crashed Start on every deploy, so
@@ -229,8 +302,10 @@ update breaks something.
   `userdata\<account id>\config\librarycache\<appid>.json`. Their news
   is Steam's English feed. Tools are told from games by a fixed list of
   appids and the word Redistributable, not by Steam's own app type.
-- The Windhawk settings page can show a column count, theme, tile style,
-  background, background picture or icon style that a Customize Start
-  choice has since overridden (see "Settings that Start also changes").
-  Setting it back to the value it shows changes nothing; pick a different value, or use
-  Customize Start.
+- The Wallpaper background ignores a picture's EXIF orientation, and
+  Windows Spotlight on the desktop was never tried: `IDesktopWallpaper`
+  may give no file for it, which shows as the solid background color.
+- Values set on the Windhawk settings page before it had sections still
+  apply, but the page shows their defaults. Its first save, of any change,
+  makes every value the page's own, so the others fall back to the defaults
+  it showed: re-enter them before that save.
