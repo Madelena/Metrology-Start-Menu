@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         0.22.1
+// @version         1.0.0
 // @author          Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
@@ -21,23 +21,24 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - The All apps list is shown or hidden with the hamburger button at the top
   left of Start. When it is hidden, Start narrows and the tiles take its
   place.
-- Start follows Windows' own Start settings (Settings > Personalization >
+- Start follows the Start settings in Windows (Settings > Personalization >
   Start), live: the folders next to the power button become rail buttons,
   the account button shows the account picture and name unless they are
   hidden there, the All apps list follows its option there both ways, and
   Show recently added apps and Show most used apps add those sections at
   the top of the list, as in Windows 10. Start policies are ignored.
 - Theme, tile style, background, icon style, the live tile animation
-  (Windows 10's slide or Windows Phone's 3D flip), group columns and tiles
+  (the Windows 10 slide or the Windows Phone 3D flip), group columns and tiles
   per group are set in Start itself: right-click an empty part of the tile
   area and choose Customize... Right-click a tile and choose Customize...
   for its name, icon, size and live tile content. Any live tile can also
   show RSS feeds, ICS calendars, Markdown notes and pictures, added there.
-- This mod's Settings tab has four sections: Live tiles (the flip, poll and
-  refresh intervals, recent toasts and Steam news), Dimensions (the tile
-  grid's sizes and gaps, Start's edge padding, and the font sizes and
-  weights of tile names, live faces, group names and the All apps list),
-  Start position and Full screen mode.
+- This mod's Settings tab has five sections: Live tiles (the flip,
+  notification check and refresh intervals, notifications per tile and
+  Steam news), Dimensions (the tile grid's sizes and gaps, Start's edge
+  padding, and the font sizes and weights of tile names, live faces, group
+  names and the All apps list), Start position, Full screen mode, and
+  Troubleshooting (a log file to send with a bug report, off by default).
 - Start opens at the Start button by default, as in Windows 10. Start
   position on the Settings tab can leave it where Windows 11 puts its own
   Start, or fix it to a side or corner of the screen, with padding from the
@@ -54,64 +55,64 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - liveTiles:
   - flipSeconds: 6
     $name: Flip interval (seconds)
-    $description: How long a live tile shows each face, plus up to 4 seconds at random so tiles do not flip in unison. Default is 6.
+    $description: How long each live tile face shows. Default: 6
     #! $min: 2
     #! $max: 60
   - notificationPollSeconds: 10
-    $name: Notification poll interval (seconds)
-    $description: How often live tiles and badges check Windows' notification database for new content. Default is 10.
+    $name: Notification check interval (seconds)
+    $description: How often tiles check for new notifications. Default: 10
     #! $min: 2
     #! $max: 300
   - recentToasts: 5
-    $name: Recent toasts per tile
-    $description: How many of an app's most recent toasts its live tile shows in turn, newest first, when the app sends no tile content. Windows keeps an app's last 20. Default is 5.
+    $name: Notifications per tile
+    $description: Recent notifications a live tile takes turns showing. Default: 5
     #! $min: 1
     #! $max: 20
   - feedRefreshMinutes: 15
     $name: RSS refresh interval (minutes)
-    $description: How often RSS tiles, and feeds and calendars added to tiles, fetch again. Default is 15.
+    $description: How often feeds and calendars refresh. Default: 15
     #! $min: 1
     #! $max: 1440
   - steamNewsDays: 7
     $name: Steam news age limit (days)
-    $description: How many days a Steam game's news shows on its tile. Older news is left out, and a tile with none flips through its other faces. Default is 7.
+    $description: How long Steam news stays on a tile. Default: 7
     #! $min: 1
     #! $max: 365
   $name: Live tiles
 - dimensions:
   - tileSize: 48
     $name: Small tile size (px)
-    $description: Width and height of a Small tile. Larger tiles span 2 or 4 Small tiles and the gaps between them. Default is 48.
+    $description: The size every larger tile grows from. Default: 48
     #! $min: 24
     #! $max: 120
   - tileGap: 4
     $name: Gap between tiles (px)
-    $description: Space between neighbouring tiles in a group. Default is 4.
+    $description: Space between tiles in a group. Default: 4
     #! $min: 1
     #! $max: 24
   - groupColumnGap: 32
     $name: Gap between group columns (px)
-    $description: Space between one group column and the next. Default is 32.
+    $description: Space between group columns. Default: 32
     #! $min: 1
     #! $max: 160
   - groupGap: 24
     $name: Gap between groups (px)
-    $description: Space below each group in a group column, above the next group's name. Default is 24.
+    $description: Space below each group. Default: 24
     #! $min: 8
     #! $max: 96
   - edgePadding: 0
     $name: Start edge padding (px)
-    $description: Space kept between Start and the screen's edges and the taskbar, with Start button and Fixed position. Fluent tiles keep at least Windows 11's 12px. Default is 0, flush as in Windows 10.
+    $description: Space between Start and the screen edges. Default: 0
     #! $min: 0
     #! $max: 200
   - tileNameFontSize: 12
     $name: Tile name font size (px)
-    $description: Size of a tile's name, on its static face and in the branding row of its live faces. Default is 12.
+    $description: Default: 12
     #! $min: 8
     #! $max: 32
   - tileNameFontWeight: normal
     $name: Tile name font weight
-    $description: Weight of a tile's name, on its static face and in the branding row of its live faces. Default is Regular.
+    $description: Default: Regular
     $options:
       - light: Light
       - semilight: Semilight
@@ -120,12 +121,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
       - bold: Bold
   - liveHeadingFontSize: 15
     $name: Live face heading font size (px)
-    $description: Size of the headings on live faces, such as an RSS item's or a toast's title. A Large tile's heading and larger display text scale with it. Default is 15.
+    $description: Headlines on live faces, such as an RSS item's title. Default: 15
     #! $min: 8
     #! $max: 32
   - liveHeadingFontWeight: semibold
     $name: Live face heading font weight
-    $description: Weight of the headings on live faces and of bold text in notes. A Large tile's heading is one step lighter. Default is Semibold.
+    $description: Headlines on live faces. Default: Semibold
     $options:
       - light: Light
       - semilight: Semilight
@@ -134,12 +135,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
       - bold: Bold
   - liveTextFontSize: 12
     $name: Live face text font size (px)
-    $description: Size of the other text on live faces, such as captions, descriptions and note text. Body text scales with it. Default is 12.
+    $description: Captions, descriptions and notes on live faces. Default: 12
     #! $min: 8
     #! $max: 32
   - liveTextFontWeight: normal
     $name: Live face text font weight
-    $description: Weight of the other text on live faces, such as captions, descriptions and note text. Default is Regular.
+    $description: Captions, descriptions and notes on live faces. Default: Regular
     $options:
       - light: Light
       - semilight: Semilight
@@ -148,12 +149,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
       - bold: Bold
   - groupNameFontSize: 14
     $name: Group name font size (px)
-    $description: Size of each group's name above its tiles. Default is 14.
+    $description: Default: 14
     #! $min: 8
     #! $max: 32
   - groupNameFontWeight: normal
     $name: Group name font weight
-    $description: Weight of each group's name above its tiles. Default is Regular.
+    $description: Default: Regular
     $options:
       - light: Light
       - semilight: Semilight
@@ -162,12 +163,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
       - bold: Bold
   - allAppsFontSize: 14
     $name: All apps list font size (px)
-    $description: Size of each app row's name in the All apps list. Letter headers and section headers scale with it. Default is 14.
+    $description: Letter headers scale with it. Default: 14
     #! $min: 8
     #! $max: 32
   - allAppsFontWeight: normal
     $name: All apps list font weight
-    $description: Weight of each app row's name in the All apps list. Letter headers and section headers keep their own weight. Default is Regular.
+    $description: Default: Regular
     $options:
       - light: Light
       - semilight: Semilight
@@ -178,21 +179,21 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - position:
   - startPosition: startButton
     $name: Position
-    $description: Where Start opens on the screen whose taskbar opened it. Start button puts Start's left edge at the Start button, wherever the taskbar alignment puts it, as Windows 10 did. Windows default leaves Start where Windows 11 puts its own. Fixed position uses the two settings below. Default is Start button.
+    $description: Where Start opens. Default: Start button
     $options:
       - startButton: Start button
       - windows: Windows default
       - fixed: Fixed position
   - horizontalPosition: left
-    $name: Fixed position across
-    $description: Where Start sits across the screen when Position is Fixed position. Default is Left.
+    $name: Horizontal position
+    $description: Used when Position is Fixed position. Default: Left
     $options:
       - left: Left
       - center: Center
       - right: Right
   - verticalPosition: bottom
-    $name: Fixed position up and down
-    $description: Where Start sits up and down the screen when Position is Fixed position. Default is Bottom.
+    $name: Vertical position
+    $description: Used when Position is Fixed position. Default: Bottom
     $options:
       - bottom: Bottom
       - middle: Middle
@@ -201,15 +202,20 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - fullScreenMode:
   - fullScreenTileScale: 125
     $name: Tile scale (%)
-    $description: How much larger tiles and the gaps between them are in full screen mode. Icons and names keep their size. Default is 125.
+    $description: How much larger tiles are in full screen mode. Default: 125
     #! $min: 100
     #! $max: 200
   - fullScreenAppColumns: 3
     $name: All apps columns
-    $description: Columns of apps in full screen mode's All apps view, as many as fit on the screen. Each letter still starts a new row. Default is 3.
+    $description: Columns in the full screen All apps view. Default: 3
     #! $min: 1
     #! $max: 6
   $name: Full screen mode
+- troubleshooting:
+  - logFile: false
+    $name: Write a log file
+    $description: Save a log to send with a bug report. Default: off
+  $name: Troubleshooting
 */
 // ==/WindhawkModSettings==
 
@@ -544,6 +550,9 @@ struct Tile {
     int recentCount = kRecentDefault;  // Recent files faces, 1 to kRecentMax
     bool recentNames = false;  // file names over them (Show file name)
     FeedLook feedLook;  // an RSS tile's own feed's
+    // An RSS tile opens its feed's site on every face (Opens), not the
+    // headline shown.
+    bool opensSite = false;
     // Unix seconds since its app went missing, 0 while installed; see
     // ReconcileMissingTiles.
     int64_t missingSince = 0;
@@ -1592,7 +1601,8 @@ void RestoreTileCells(std::vector<Group>& groups, TileCells cells) {
 // =============================================================================
 // LOGGING AND PERSISTENCE
 // =============================================================================
-// A log file in %TEMP% and the layout JSON in %LOCALAPPDATA%.
+// An opt-in log file in the mod's storage and the layout JSON in
+// %LOCALAPPDATA%.
 
 
 // The size past which the log file becomes its one .old copy (RotateLog), so
@@ -1600,6 +1610,11 @@ void RestoreTileCells(std::vector<Group>& groups, TileCells cells) {
 constexpr ULONGLONG kLogMaxBytes = 4 * 1024 * 1024;
 // The lines Log writes between two checks of the file's size.
 constexpr unsigned kLogCheckLines = 1024;
+// The log file's path, set once by Wh_ModInit (LogFilePath) before any thread
+// starts, and "" until then or when it could not be made.
+std::wstring g_logPath;
+// The Write a log file setting (ReadLogSetting).
+std::atomic<bool> g_logToFile{false};
 
 
 // LOG ROTATOR
@@ -1619,33 +1634,37 @@ bool RotateLog(std::wstring const& path, ULONGLONG maxBytes) {
 
 
 // FILE LOGGER
-// Logs a printf-style line to Windhawk and appends it to
-// %TEMP%\metrology-start-menu.log, which survives when no Windhawk log
-// viewer is open and is kept under kLogMaxBytes (RotateLog).
+// Logs a printf-style line to Windhawk when its Debug logging is on, and
+// appends it to g_logPath when the Write a log file setting is on, kept under
+// kLogMaxBytes (RotateLog); formats nothing when both are off.
 void Log(const wchar_t* format, ...) {
+    // Wh_Log's own switch, read here so an unwanted line is never formatted.
+    bool toWindhawk = !g_unloaded && InternalWh_IsLogEnabled(InternalWhModPtr);
+    bool toFile = g_logToFile && !g_logPath.empty();
+    if (!toWindhawk && !toFile) {
+        return;
+    }
     wchar_t line[2048];
     va_list args;
     va_start(args, format);
     _vsnwprintf_s(line, _TRUNCATE, format, args);
     va_end(args);
-    if (!g_unloaded) {
+    if (toWindhawk) {
         Wh_Log(L"%s", line);
+    }
+    if (!toFile) {
+        return;
     }
 
     static std::mutex fileMutex;
     std::lock_guard lock(fileMutex);
-    wchar_t path[MAX_PATH];
-    if (!GetTempPathW(MAX_PATH, path)) {
-        return;
-    }
-    wcscat_s(path, L"metrology-start-menu.log");
     // On this instance's first line, so at mod start, and now and then.
     static unsigned lines = 0;
     if (lines++ % kLogCheckLines == 0) {
-        RotateLog(path, kLogMaxBytes);
+        RotateLog(g_logPath, kLogMaxBytes);
     }
-    HANDLE h = CreateFileW(path, FILE_APPEND_DATA, FILE_SHARE_READ, nullptr,
-                           OPEN_ALWAYS, 0, nullptr);
+    HANDLE h = CreateFileW(g_logPath.c_str(), FILE_APPEND_DATA,
+                           FILE_SHARE_READ, nullptr, OPEN_ALWAYS, 0, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         return;
     }
@@ -1928,6 +1947,7 @@ wj::JsonObject TileToJson(Tile const& t) {
     }
     number(L"recentFiles", t.recentCount, plain.recentCount);
     flag(L"recentNames", t.recentNames, plain.recentNames);
+    flag(L"opensSite", t.opensSite, plain.opensSite);
     if (t.feedLook != plain.feedLook) {
         wj::JsonObject jl;
         WriteFeedLook(jl, t.feedLook);
@@ -2209,6 +2229,7 @@ Tile TileFromJson(wj::JsonObject const& jt) {
     t.recentCount = std::clamp(
         (int)jt.GetNamedNumber(L"recentFiles", t.recentCount), 1, kRecentMax);
     t.recentNames = jt.GetNamedBoolean(L"recentNames", t.recentNames);
+    t.opensSite = jt.GetNamedBoolean(L"opensSite", t.opensSite);
     t.feedLook = ReadFeedLook(jt.GetNamedObject(L"feedLook", wj::JsonObject()));
     t.feeds = ReadSources<TileFeed>(jt, L"feeds");
     t.notes = ReadSources<TileNote>(jt, L"notes");
@@ -2732,8 +2753,8 @@ std::wstring ExportLayout(std::wstring const& path) {
     if (!WriteFileAtomic(path, LayoutToJson(layout, g_grid.cells))) {
         DWORD error = GetLastError();
         Log(L"[layout] export failed: %u", error);
-        return L"It could not be saved there (error " + std::to_wstring(error) +
-               L").";
+        return L"Couldn't save the file there (error " +
+               std::to_wstring(error) + L"). Choose another folder.";
     }
     int tiles = 0;
     for (auto const& g : layout.groups) tiles += (int)g.tiles.size();
@@ -2751,7 +2772,7 @@ std::wstring ReadLayoutFile(std::wstring const& path, Layout& layout,
     std::string utf8;
     if (ReadWholeFile(path, utf8) != FileRead::Read) {
         Log(L"[layout] import: file unreadable, error %u", GetLastError());
-        return L"The file could not be read.";
+        return L"Couldn't read the file.";
     }
     // LayoutFromJson defaults every key, so any JSON object would pass.
     wj::JsonObject root{nullptr};
@@ -2765,7 +2786,7 @@ std::wstring ReadLayoutFile(std::wstring const& path, Layout& layout,
     auto parsed = groups ? ParseLayoutText(std::move(utf8), cells) : std::nullopt;
     if (!parsed) {
         Log(L"[layout] import: not a layout file");
-        return L"That is not a Metrology layout file.";
+        return L"This isn't a Metrology layout file.";
     }
     layout = std::move(*parsed);
     return {};
@@ -5069,6 +5090,63 @@ std::wstring ReadUserSid() {
     }
     CloseHandle(token);
     return sid;
+}
+
+
+// LOG FILE PATH BUILDER
+// Builds the log file's path, start.log or, in SearchHost, search.log in a
+// folder for this user in the mod's storage, making it; "" on failure.
+//
+// The storage is one folder for every user, readable by all, so this user's
+// folder is made open only to them, through any of their app packages too,
+// and labeled low integrity so that SearchHost, an AppContainer, can write.
+std::wstring LogFilePath(bool searchSide) {
+    wchar_t storage[MAX_PATH];
+    std::wstring sid = ReadUserSid();
+    if (!Wh_GetModStoragePath(storage, ARRAYSIZE(storage)) || sid.empty()) {
+        return L"";
+    }
+    CreateDirectoryW(storage, nullptr);
+    std::wstring dir = std::wstring(storage) + L"\\" + sid;
+    PSECURITY_DESCRIPTOR sd = nullptr;
+    std::wstring sddl =
+        L"D:P(A;OICI;FA;;;" + sid + L")(A;OICI;FA;;;SY)(A;OICI;FA;;;AC)"
+        L"S:(ML;OICI;NW;;;LW)";
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.c_str(), SDDL_REVISION_1, &sd, nullptr)) {
+        return L"";
+    }
+    SECURITY_ATTRIBUTES sa{sizeof(sa), sd, FALSE};
+    bool made = CreateDirectoryW(dir.c_str(), &sa) ||
+                GetLastError() == ERROR_ALREADY_EXISTS;
+    LocalFree(sd);
+    if (!made) {
+        return L"";
+    }
+    return dir + (searchSide ? L"\\search.log" : L"\\start.log");
+}
+
+
+// TEMP LOG REMOVER
+// Removes the log and its .old copy that versions before 0.22.2 always wrote
+// to %TEMP%, now that the log is opt-in and kept in the mod's storage.
+//
+// TODO: remove once no install older than 0.22.2 is likely left.
+void RemoveTempLogs() {
+    wchar_t temp[MAX_PATH];
+    if (!GetTempPathW(MAX_PATH, temp)) {
+        return;
+    }
+    std::wstring path = std::wstring(temp) + L"metrology-start-menu.log";
+    DeleteFileW(path.c_str());
+    DeleteFileW((path + L".old").c_str());
+}
+
+
+// LOG SETTING READER
+// Reads the Write a log file setting into g_logToFile, off when missing.
+void ReadLogSetting() {
+    g_logToFile = Wh_GetIntSetting(L"troubleshooting.logFile") != 0;
 }
 
 
@@ -8504,6 +8582,7 @@ struct FeedItem {
 
 struct Feed {
     std::wstring title;
+    std::wstring site;  // its home page, a web URL or "" (FeedSiteLink)
     std::vector<FeedItem> items;
     std::vector<CalEvent> events;  // a calendar's (FetchCalendar)
     // A calendar's upcoming events as of the last poll (CalendarKey), so
@@ -9394,10 +9473,40 @@ std::wstring AtomLink(wx::IXmlNode const& entry) {
 }
 
 
+// FEED SITE LINK FINDER
+// Finds a feed's home page among its channel's links: RSS's first link text
+// that is a web URL, Atom's first link with rel "alternate" or none; "" when
+// it has neither.
+std::wstring FeedSiteLink(wx::IXmlNode const& channel, bool atom) {
+    for (auto const& c : channel.ChildNodes()) {
+        if (c.NodeType() != wx::NodeType::ElementNode) continue;
+        auto name = std::wstring(c.NodeName());
+        auto colon = name.find(L':');
+        if (colon != std::wstring::npos) {
+            // An RSS feed's atom:link rel="self" names the feed, not the site.
+            if (!atom) continue;
+            name = name.substr(colon + 1);
+        }
+        if (name != L"link") continue;
+        std::wstring link;
+        if (atom) {
+            std::wstring rel = Trim(Attr(c, L"rel"));
+            if (!rel.empty() && _wcsicmp(rel.c_str(), L"alternate")) continue;
+            link = Trim(Attr(c, L"href"));
+        } else {
+            link = Trim(std::wstring(c.InnerText()));
+        }
+        if (IsWebUrl(link)) return link;
+    }
+    return {};
+}
+
+
 // FEED PARSER
-// Parses RSS 2.0, RSS 1.0 or Atom document `body` into `feed`'s title and
-// newest 5 items, each with its description (FeedDescription) and its link
-// (Atom's by AtomLink) and image only when they are web URLs (IsWebUrl);
+// Parses RSS 2.0, RSS 1.0 or Atom document `body` into `feed`'s title, site
+// (FeedSiteLink) and newest 5 items, each with its description
+// (FeedDescription) and its link (Atom's by AtomLink) and image only when
+// they are web URLs (IsWebUrl);
 // throws winrt::hresult_error, leaving what it had read, when `body` is not
 // XML or uses an entity its DOCTYPE declared.
 void ParseFeed(std::string const& body, Feed& feed) {
@@ -9419,6 +9528,7 @@ void ParseFeed(std::string const& body, Feed& feed) {
     bool beside = channel && !atom;
     if (!channel) channel = root;
     feed.title = ChildValue(channel, L"title");
+    feed.site = FeedSiteLink(channel, atom);
     std::vector<wx::IXmlNode> nodes;
     for (auto const& c : channel.ChildNodes()) nodes.push_back(c);
     if (beside) {
@@ -9694,6 +9804,7 @@ void PollLiveData(LiveSnapshot& last, std::string& lastSignature,
             Log(L"[live] %s: refresh failed, keeping %zu old items",
                 FeedLogName(url).c_str(), it->second.items.size());
             feed.title = it->second.title;
+            feed.site = it->second.site;
             feed.items = it->second.items;
         }
         // And a calendar's events, which a successful one may rightly empty.
@@ -14284,7 +14395,7 @@ void ShowJumpPicker(std::wstring const& id, uint64_t group, bool tasks) {
         size_t c = 0, e = 0;
         if (!ParseJumpPick(pick, c, e) || c >= data.categories.size() ||
             e >= data.categories[c].entries.size()) {
-            return std::wstring(L"No item matches.");
+            return std::wstring(L"No item matches");
         }
         RequestJumpPin(id, data.gen, c, e, data.categories[c].entries[e].key, group);
         return std::wstring();
@@ -18858,6 +18969,21 @@ std::wstring FeedTitle(std::wstring const& url) {
 }
 
 
+// FEED SITE FINDER
+// Finds the home page of RSS feed `url`, the one it last fetched with, else
+// the feed address's origin ("https://host/"); "" for a calendar.
+std::wstring FeedSite(std::wstring const& url) {
+    if (IsCalendar(url)) {
+        return {};
+    }
+    auto it = g_live.feeds.find(url);
+    if (it != g_live.feeds.end() && !it->second.site.empty()) {
+        return it->second.site;
+    }
+    return UrlOrigin(url);
+}
+
+
 // TILE NAMER
 // Names a tile as it shows everywhere: its custom name, unless `custom` is
 // false, else the app's name, an RSS tile's FeedTitle, a gallery tile's
@@ -19238,10 +19364,10 @@ void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
         std::wstring changed = calendar ? CalendarUrl(text) : FeedUrl(text);
         if (changed.empty()) {
             return std::wstring(
-                calendar ? L"Type the https:// or webcal:// address of an ICS "
-                           L"calendar."
-                         : L"Type the http:// or https:// address of an RSS "
-                           L"or Atom feed.");
+                calendar ? L"Enter an ICS calendar URL that starts with "
+                           L"https:// or webcal://."
+                         : L"Enter an RSS or Atom feed URL that starts with "
+                           L"http:// or https://.");
         }
         apply(changed);
         return std::wstring();
@@ -19256,15 +19382,14 @@ void ShowFeedDialog(wchar_t const* title, std::wstring const& url,
 void ShowWebsiteDialog(std::function<void(std::wstring const&)> apply) {
     auto spec = std::make_shared<DialogSpec>();
     spec->title = L"Add website tile";
-    spec->placeholder = L"Web page address";
+    spec->placeholder = L"Web page URL";
     spec->action = L"Add tile";
-    spec->hint = L"Start finds the site's name and icon, and shows the "
-                 L"headlines of a feed it links.";
+    spec->hint = L"Start gets the site's name, icon and feed headlines";
     spec->submit = [apply](std::wstring const& text) {
         std::wstring url = WebsiteUrl(text);
         if (url.empty()) {
-            return std::wstring(
-                L"Type the http:// or https:// address of a web page.");
+            return std::wstring(L"Enter a web page URL that starts with "
+                                L"http:// or https://.");
         }
         apply(url);
         return std::wstring();
@@ -19292,7 +19417,7 @@ void ShowPathDialog(wchar_t const* title, std::wstring const& path,
     if (notes) {
         spec->picks = {kPickNote, kPickNoteFolder};
         spec->hint = L"A folder shows its " + std::to_wstring(kNotesMax) +
-                     L" most recently changed notes.";
+                     L" most recently changed notes";
     } else {
         spec->picks = {kPickPicture, kPickFolder};
     }
@@ -19302,8 +19427,8 @@ void ShowPathDialog(wchar_t const* title, std::wstring const& path,
         std::wstring full = LocalPath(text);
         if (full.empty()) {
             return std::wstring(
-                notes ? L"Type the full path of a Markdown file or a folder."
-                      : L"Type the full path of a picture or a folder.");
+                notes ? L"Enter the full path of a Markdown file or a folder."
+                      : L"Enter the full path of a picture or a folder.");
         }
         auto spec = weak.lock();
         apply(full, spec && spec->checked);
@@ -19343,7 +19468,7 @@ void ShowSteamPicker(uint64_t key) {
     spec->choices = UnpinnedSteamGames();
     spec->submit = [key](std::wstring const& id) {
         if (id.empty()) {
-            return std::wstring(L"No installed game matches.");
+            return std::wstring(L"No installed game matches");
         }
         Log(L"[steam] pinned %s", id.c_str());
         AppendTile(MenuGroupTiles(key), NewTile(id));
@@ -19484,10 +19609,11 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
 
     std::wstring id = tile.id;
     std::wstring folder = GalleryFolder(id);
-    // An RSS tile's feed or a website tile's page, opened in the browser.
-    std::wstring own = id.starts_with(L"rss:") ? id.substr(4) : SiteUrl(id);
-    bool site = !SiteUrl(id).empty();
-    t.Tapped([id, own, site, folder, flip, gi, ti](auto&&, auto&&) {
+    bool rss = id.starts_with(L"rss:");
+    // A website tile opens its page, and an RSS tile set to Opens The site its
+    // feed's, on every face.
+    bool site = !SiteUrl(id).empty() || (rss && tile.opensSite);
+    t.Tapped([id, rss, site, folder, flip, gi, ti](auto&&, auto&&) {
         if (g_unloading) {
             return;
         }
@@ -19495,9 +19621,14 @@ xc::Grid BuildTile(int gi, int ti, int revealFrame, bool preview = false) {
             if (Tile const* tile = TileAt(gi, ti, id)) OpenJumpTile(*tile);
             return;
         }
-        // A website tile opens its page even on a feed face, else a feed face
-        // opens its headline, a gallery tile its folder and a feed tile its
-        // own link.
+        // Read at the click, as the site is known only once the feed loads;
+        // a calendar's ics address is kept, which the web check below refuses.
+        std::wstring own = !rss ? SiteUrl(id)
+                         : IsCalendar(id.substr(4)) ? id.substr(4)
+                                                    : FeedSite(id.substr(4));
+        // A site-opening tile opens its page even on a feed face, else a feed
+        // face opens its headline, a gallery tile its folder and an RSS tile
+        // its feed's site.
         std::wstring link;
         if (site) {
             link = own;
@@ -24007,11 +24138,10 @@ void ShowImportDialog(std::shared_ptr<ImportOffer> const& offer) {
         rows.Children().Append(RowCard(L"What it holds", summary, nullptr));
         rows.Children().Append(RowCard(
             L"Import as",
-            std::wstring(L"Add puts its groups after yours, leaving out apps "
-                         L"you have pinned already. Replace puts its groups "
-                         L"in place of yours") +
-                (offer->whole ? L", with its appearance choices." : L"."),
-            SettingsDropdown({L"Add its groups", L"Replace my layout"},
+            std::wstring(L"Add keeps your groups, Replace swaps in its "
+                         L"groups") +
+                (offer->whole ? L" and appearance" : L""),
+            SettingsDropdown({L"Add its groups", L"Replace your layout"},
                              *replace ? 1 : 0,
                              [replace](int v) { *replace = v == 1; })));
     };
@@ -24244,7 +24374,7 @@ bool ReadImportAsync(
         try {
             got = read(names);
         } catch (...) {
-            got = {nullptr, L"It could not be read."};
+            got = {nullptr, L"Couldn't read it."};
             if (!g_unloading) Log(L"[import] reading thread threw");
         }
         if (g_unloading) {
@@ -24355,7 +24485,7 @@ ImportRead ReadWindowsPins(std::map<std::wstring, std::wstring> const& names) {
     }
     DeleteFileW(path.c_str());
     if (!pins) {
-        return {nullptr, L"Windows' Pinned list could not be read."};
+        return {nullptr, L"Couldn't read the Pinned list in Windows Start."};
     }
     std::vector<std::wstring> unmatched;
     auto ids = ResolveStartPins(*pins, names, unmatched);
@@ -24370,15 +24500,16 @@ ImportRead ReadWindowsPins(std::map<std::wstring, std::wstring> const& names) {
         L"apps; not installed: %s",
         pins->size(), g.tiles.size(), skipped, ListUnmatched(unmatched).c_str());
     if (g.tiles.empty()) {
-        return {nullptr, L"Windows' Pinned list holds no installed app."};
+        return {nullptr, L"The Pinned list in Windows Start holds no "
+                         L"installed app."};
     }
     auto offer = std::make_shared<ImportOffer>();
     offer->layout.groups.push_back(std::move(g));
     offer->whole = false;
     offer->source = L"Windows 11 Start";
     offer->origin = L"Windows 11 Start";
-    offer->note = L"Windows' Pinned folders are not read yet, so every pin "
-                  L"goes in one group.";
+    offer->note = L"Pinned folders in Windows Start aren't read yet, so "
+                  L"every pin goes in one group.";
     std::wstring left = LeftOutNote(unmatched.size() + skipped, L"pin");
     if (!left.empty()) offer->note += L" " + left;
     return {offer, {}};
@@ -25042,20 +25173,20 @@ ImportRead ReadWindows10Start(std::wstring const& path, int columns,
         Log(L"[import] Windows 10 tile grid, %zu bytes: %s", blob.size(),
             diag.c_str());
         if (!layout) {
-            return {nullptr, L"Windows 10's tile grid could not be read."};
+            return {nullptr, L"Couldn't read the Windows 10 tile grid."};
         }
     } else {
         std::string bytes;
         if (ReadWholeFile(path, bytes) != FileRead::Read) {
             Log(L"[import] Windows 10 layout file unreadable, error %u",
                 GetLastError());
-            return {nullptr, L"The file could not be read."};
+            return {nullptr, L"Couldn't read the file."};
         }
         layout = ParseStartLayoutXml(bytes);
         if (!layout) {
             Log(L"[import] not a Windows 10 layout file, %zu bytes",
                 bytes.size());
-            return {nullptr, L"That is not a Windows 10 Start layout file."};
+            return {nullptr, L"This isn't a Windows 10 Start layout file."};
         }
     }
     std::vector<std::wstring> unmatched;
@@ -25087,7 +25218,7 @@ ImportRead ReadWindows10Start(std::wstring const& path, int columns,
     offer->columns = path.empty() ? widest : 0;
     offer->source = path.empty() ? L"Windows 10 Start"
                                  : path.substr(path.find_last_of(L"\\/") + 1);
-    offer->origin = path.empty() ? L"Windows 10 Start's tile grid"
+    offer->origin = path.empty() ? L"The Windows 10 Start tile grid"
                                  : L"a Windows 10 Start layout file";
     offer->note = LeftOutNote(left, L"tile");
     return {offer, {}};
@@ -25319,8 +25450,10 @@ void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
     // Read only when chosen, as it calls into an undocumented COM class.
     choices.push_back(WelcomeChoice(
         L"Import from Windows 11 Start",
-        L"The apps pinned in Windows' own Start, as one group of Medium tiles.",
-        state->busy == kWelcomePins ? L"Reading Windows' Pinned list..." : L"",
+        L"Your pinned apps, as one group of Medium tiles",
+        state->busy == kWelcomePins
+            ? L"Reading the Pinned list in Windows Start..."
+            : L"",
         [state] {
             if (state->busy || g_welcome != state) return;
             state->error.clear();
@@ -25337,15 +25470,15 @@ void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
             });
             state->busy = started ? kWelcomePins : kWelcomeIdle;
             if (!started) {
-                state->error = L"Windows' Pinned list could not be read.";
+                state->error =
+                    L"Couldn't read the Pinned list in Windows Start.";
             }
             RefillWelcome(state);
         }));
     choices.push_back(WelcomeChoice(
         L"Import from Windows 10 Start",
-        L"The tile groups of Windows 10's Start on this PC, as ExplorerPatcher "
-        L"shows it, with their sizes and places.",
-        reason(state->windows10, L"Looking for Windows 10's tile grid..."),
+        L"Your Windows 10 tile groups, with their sizes and places",
+        reason(state->windows10, L"Looking for the Windows 10 tile grid..."),
         [state] {
             if (state->windows10 && state->windows10->offer) {
                 ApplyWelcome(state, state->windows10->offer, kImportGroups);
@@ -25368,8 +25501,7 @@ void FillWelcomeRows(std::shared_ptr<WelcomeState> const& state,
     rows.Children().Append(choices.back());
     choices.push_back(WelcomeChoice(
         L"Start with Life at a glance",
-        L"A few tiles to begin with, and a Play and explore group of the "
-        L"Store, Xbox, Photos, Media Player and Solitaire, as installed.",
+        L"A few starter tiles and a Play and explore group",
         L"", [state] { ApplyWelcome(state, TemplateOffer(), kImportGroups); }));
     rows.Children().Append(choices.back());
     if (!state->error.empty()) {
@@ -25422,7 +25554,7 @@ void ShowWelcome(bool first) {
             ApplyImport(*TemplateOffer(), kImportGroups);
         }
     };
-    ShowSettings(first ? L"Welcome to Start" : L"Reset", page);
+    ShowSettings(first ? L"Welcome to Metrology Start" : L"Reset", page);
     state->spec = g_dialogSpec;
 }
 
@@ -25445,9 +25577,8 @@ void ShowReset() {
     page->fill = [](xc::StackPanel const& rows) {
         rows.Children().Append(RowCard(
             L"Replace every group",
-            L"Next, choose where your tiles come from. They replace your "
-            L"tile groups; your appearance choices stay, unless you open a "
-            L"layout file. Export the layout first to keep a copy.",
+            L"Your tiles are replaced by the source you choose next. Export "
+            L"your layout first to keep a copy.",
             nullptr));
     };
     page->ok = [] { ShowWelcome(false); };
@@ -25487,14 +25618,13 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
             browse(kPickLayoutSave, [](std::wstring const& path) {
                 std::wstring error = ExportLayout(path);
                 g_exportNote = error.empty()
-                                   ? L"Exported to " + path + L"."
+                                   ? L"Exported to " + path
                                    : error;
                 RefreshSettingsPage();
             });
         })),
         0,
-        noted(L"Saves your groups, tiles and appearance choices, as this "
-              L"dialog shows them, to a file to import on this PC or another.",
+        noted(L"Save your groups, tiles and appearance to a file",
               &g_exportNote)));
     rows.Children().Append(RowCard(
         L"Import layout", L"", picker(DialogButton(L"Import...", false, [browse] {
@@ -25525,13 +25655,12 @@ void FillLayoutFileRows(xc::StackPanel const& rows) {
             });
         })),
         0,
-        noted(L"Adds the groups of a layout file exported from Metrology, or "
-              L"of a Windows 10 LayoutModification.xml, or replaces your "
-              L"layout with it.",
+        noted(L"Add or replace groups from a Metrology or Windows 10 layout "
+              L"file",
               &g_importNote)));
     rows.Children().Append(RowCard(
         L"Reset",
-        L"Replaces every group with tiles from where you choose.",
+        L"Replace every group with tiles from a source you choose",
         DangerButton(L"Reset...", [] {
             auto from = g_dialogSpec;
             if (from && from->page) {
@@ -25582,18 +25711,15 @@ void ShowCustomizeStart() {
         };
         rows.Children().Append(SettingsHeading(L"Appearance", true));
         rows.Children().Append(RowCard(
-            L"Theme", L"Light or dark. Automatic follows Windows' app mode.",
+            L"Theme", L"Automatic follows your Windows color mode",
             choice(0)));
         rows.Children().Append(RowCard(
             L"Tile style",
-            L"Metro fills tiles with the accent color, with square corners. "
-            L"Fluent uses the theme's surface color, with rounded corners.",
+            L"Metro for square accent tiles, Fluent for rounded glassy ones",
             choice(1)));
         auto blurRow = RowCard(
             L"Tile blur",
-            L"Fluent tiles blur what lies behind them, like frosted glass. "
-            L"Off while Transparency effects is off, unless Background is "
-            L"Picture.",
+            L"Blur what's behind Fluent tiles",
             SettingsSwitch(g_layout.tileBlur, [](bool on) {
                 g_layout.tileBlur = on;
                 Log(L"[theme] tile blur %s", on ? L"on" : L"off");
@@ -25606,8 +25732,7 @@ void ShowCustomizeStart() {
         rows.Children().Append(blurRow);
         auto plateRow = RowCard(
             L"Tile backplate",
-            L"A dark or light layer behind Fluent tiles, by the theme, so they "
-            L"stand apart from a busy background.",
+            L"Add a layer behind Fluent tiles so they stand out",
             SettingsSwitch(g_layout.tileBackplate, [](bool on) {
                 g_layout.tileBackplate = on;
                 Log(L"[theme] tile backplate %s", on ? L"on" : L"off");
@@ -25619,15 +25744,11 @@ void ShowCustomizeStart() {
         }
         rows.Children().Append(plateRow);
         SettingsGroup(rows, L"background", L"Background",
-                      L"The material behind Start. Mica needs Windows 11, and "
-                      L"both it and Acrylic show as flat color while "
-                      L"Transparency effects is off. Picture shows the "
-                      L"background picture, and Wallpaper the desktop "
-                      L"wallpaper behind Start, unblurred.",
+                      L"The material behind Start",
                       choice(kBackgroundChoice),
                       [done](xc::StackPanel const& kids) {
             auto box = SettingsTextBox(
-                BackgroundPicture(), L"Picture path or http(s) URL",
+                BackgroundPicture(), L"Picture path or URL",
                 [done](std::wstring const& text) {
                     // Unchanged text, as on losing focus, does not reload it.
                     if (*done || PictureSource(text) == g_layout.picture) {
@@ -25635,13 +25756,14 @@ void ShowCustomizeStart() {
                     }
                     return ChooseBackgroundPicture(text)
                                ? std::wstring()
-                               : std::wstring(L"Type the full path or the "
-                                              L"http(s) address of a picture.");
+                               : std::wstring(
+                                     L"Enter the full path of a picture, or a "
+                                     L"URL that starts with http:// or "
+                                     L"https://.");
                 },
                 0, false, {kPickPicture});
             auto row = RowCard(L"Background picture",
-                               L"A picture file or http(s) address that fills "
-                               L"Start, cropped to fit.",
+                               L"A picture file or URL to fill Start",
                                box, kRowChild | kRowBelow);
             // Usable only while Background is Picture; the dialog redraws on
             // every appearance change, so this follows it.
@@ -25651,8 +25773,7 @@ void ShowCustomizeStart() {
             kids.Children().Append(row);
             auto shadeRow = RowCard(
                 L"Shade",
-                L"The theme's tint over the picture or wallpaper, so text "
-                L"stays readable. Off shows it at full strength.",
+                L"Tint the picture so text stays readable",
                 SettingsSwitch(g_layout.shade, [](bool on) {
                     g_layout.shade = on;
                     ApplyTheme(false);
@@ -25667,29 +25788,23 @@ void ShowCustomizeStart() {
         });
         rows.Children().Append(RowCard(
             L"Icon style",
-            L"How icons are drawn on tiles and in the All apps list. Glass "
-            L"turns them white, so the tile's color shows through.",
+            L"Glass turns icons white so tile colors show through",
             choice(kIconStyleChoice)));
         rows.Children().Append(RowCard(
             L"Live tile animation",
-            L"How a live tile moves to its next face. Slide pushes the next "
-            L"face up into place, as Windows 10 did. 3D flip turns the tile "
-            L"over like a card, as Windows Phone did.",
+            L"How live tiles change faces",
             choice(kAnimationChoice)));
         rows.Children().Append(SettingsHeading(L"Layout"));
         rows.Children().Append(RowCard(
             L"Group columns",
-            L"How many group columns the tile area asks for. Start shows as "
-            L"many as fit on the screen.",
+            L"Start shows as many as fit on the screen",
             SettingsSlider(1, kMaxColumns, g_layout.columns, [](int n) {
                 g_layout.columns = n;
                 RedrawTiles();
             })));
         rows.Children().Append(RowCard(
             L"Tiles per group",
-            L"How many Medium tiles fit across a group. Changing it keeps "
-            L"every tile, flowing them in reading order into the wider or "
-            L"narrower groups.",
+            L"Medium tiles across each group",
             SettingsDropdown({L"3 Medium tiles", L"4 Medium tiles"},
                              g_layout.groupCells == 8 ? 1 : 0,
                              [cells, tileCells](int v) {
@@ -25703,14 +25818,14 @@ void ShowCustomizeStart() {
         // for its return.
         rows.Children().Append(RowCard(
             L"Windows Start settings",
-            L"These Windows settings change this Start too:\n"
+            L"These settings also change this Start:\n"
             L"\u2022 Show recently added apps: Recently added in All apps\n"
             L"\u2022 Show most used apps, with Let Windows track app "
             L"launches: Most used in All apps\n"
             L"\u2022 Show All apps: whether All apps shows, kept in step "
             L"with the hamburger button\n"
-            L"\u2022 Folders: the folder buttons on the rail, in Windows' "
-            L"order\n"
+            L"\u2022 Folders: the folder buttons on the rail, in the order "
+            L"Windows uses\n"
             L"\u2022 Show recent items in Jump Lists and File Explorer: "
             L"Jump Lists and Recent files on tiles\n"
             L"\u2022 Show mobile device in Start: the mobile device button "
@@ -25943,8 +26058,44 @@ void DropRepeatGalleries(Tile& t) {
 }
 
 
+// APP LOCATION READER
+// Reads where app tile `id`'s app lives: a Store app's package family name,
+// else a desktop app's exe or target path; "" when neither can be read.
+std::wstring AppLocation(std::wstring const& id) {
+    if (size_t bang = id.find(L'!'); bang != std::wstring::npos) {
+        return id.substr(0, bang);
+    }
+    std::wstring path;
+    // AppsFolder refuses an MTA caller inside Start (TileExe).
+    RunOnSta([&] {
+        winrt::com_ptr<IShellItem2> item;
+        if (SUCCEEDED(SHCreateItemFromParsingName(
+                (L"shell:AppsFolder\\" + id).c_str(), nullptr,
+                IID_PPV_ARGS(item.put())))) {
+            path = ItemString(item.get(), kPkeyLinkTarget);
+        }
+    });
+    if (!path.empty()) {
+        return path;
+    }
+    // A desktop app with no shortcut is named by its path, often under a
+    // known folder's GUID.
+    // Example: "{6D809377-6AF0-444B-8957-A3773F02200E}\Foo\foo.exe" is
+    // "C:\Program Files\Foo\foo.exe".
+    size_t close = id.find(L"}\\");
+    GUID folder;
+    if (id.starts_with(L"{") && close != std::wstring::npos &&
+        SUCCEEDED(CLSIDFromString(id.substr(0, close + 1).c_str(), &folder))) {
+        std::wstring base = KnownFolderPath(folder);
+        if (!base.empty()) return base + id.substr(close + 1);
+    }
+    return id.find(L'\\') != std::wstring::npos ? id : L"";
+}
+
+
 // TILE ROW FILLER
-// Fills Customize Tile's rows for the tile `e` edits: Appearance, then Live
+// Fills Customize Tile's rows for the tile `e` edits: Destination, what a
+// click opens, then Appearance, then Live
 // tile content with only the sources that tile offers, each described by
 // what is detected for it now, and a group per gallery, notes source, feed
 // and calendar added, each kind with its Add row; an RSS feed's groups have
@@ -25997,17 +26148,44 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         adders.emplace_back(prefix, add);
     };
 
+    // What a click on the tile opens, as BuildTile's Tapped handler decides.
+    rows.Children().Append(SettingsHeading(L"Destination", true));
     std::wstring site = SiteUrl(tile.id);
-    if (!site.empty()) {
-        rows.Children().Append(SettingsHeading(L"Website", true));
+    bool rss = id.starts_with(L"rss:");
+    if (rss && !IsCalendar(id.substr(4))) {
         rows.Children().Append(RowCard(
-            L"Link", L"The web page the tile opens.",
-            SettingsTextBox(site, L"Web page address",
+            L"Opens",
+            L"The icon face always opens the site",
+            SettingsDropdown({L"The headline shown", L"The site"},
+                             tile.opensSite ? 1 : 0, [edit](int v) {
+                edit([v](Tile& t) { t.opensSite = v == 1; });
+            })));
+    } else if (rss) {
+        rows.Children().Append(RowCard(
+            FeedTitle(id.substr(4)), L"A calendar tile opens nothing",
+            nullptr));
+    } else if (id.starts_with(kJumpPrefix)) {
+        JumpPin const& pin = tile.jump;
+        std::wstring what = pin.file ? pin.path : pin.target;
+        if (!pin.file && !pin.args.empty()) what += L" " + pin.args;
+        rows.Children().Append(RowCard(TileName(tile, false), what, nullptr));
+    } else if (steam) {
+        rows.Children().Append(RowCard(TileName(tile, false), id, nullptr));
+    } else if (!folder.empty()) {
+        rows.Children().Append(RowCard(PathTitle(folder), folder, nullptr));
+    } else if (site.empty()) {
+        rows.Children().Append(
+            RowCard(TileName(tile, false), AppLocation(id), nullptr));
+    }
+    if (!site.empty()) {
+        rows.Children().Append(RowCard(
+            L"Link", L"The web page the tile opens",
+            SettingsTextBox(site, L"Web page URL",
                             [e](std::wstring const& text) {
                 std::wstring url = WebsiteUrl(text);
                 if (url.empty()) {
-                    return std::wstring(
-                        L"Type the http:// or https:// address of a web page.");
+                    return std::wstring(L"Enter a web page URL that starts "
+                                        L"with http:// or https://.");
                 }
                 PreviewTileEdit(e, [&](Tile& t) {
                     if (SiteUrl(t.id) == url) return;
@@ -26020,7 +26198,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
             }),
             kRowBelow));
     }
-    rows.Children().Append(SettingsHeading(L"Appearance", site.empty()));
+    rows.Children().Append(SettingsHeading(L"Appearance"));
     auto resetName = DialogButton(L"Reset", false, [edit] {
         edit([](Tile& t) { t.label.clear(); }, true);
     });
@@ -26048,11 +26226,11 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
     nameControl.Children().Append(nameBox);
     nameControl.Children().Append(resetName);
     SettingsGroup(rows, L"name", L"Name",
-                  L"The name on the tile's faces. Blank goes back to its own.",
+                  L"Leave blank to use its own name",
                   nameControl, [&](xc::StackPanel const& kids) {
         kids.Children().Append(RowCard(
             L"Show name",
-            L"Shows the name on the tile's faces. A Small tile shows none.",
+            L"A Small tile never shows it",
             SettingsCheck(tile.showName, [edit](bool on) {
                 edit([on](Tile& t) { t.showName = on; });
             }),
@@ -26103,12 +26281,14 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         }
     }
     auto iconBox = SettingsTextBox(
-        IconPath(tile.image), L"Image file path or http(s) URL",
+        IconPath(tile.image), L"Image file path or URL",
         [e, reset = winrt::make_weak(resetIcon),
          steamChecks](std::wstring const& text) {
             std::wstring uri = IconUri(text);
             if (uri.empty() && !Trim(text).empty()) {
-                return std::wstring(L"Not an image file path or http(s) URL.");
+                return std::wstring(
+                    L"Enter the path of an image file, or a URL that starts "
+                    L"with http:// or https://.");
             }
             PreviewTileEdit(e, [&](Tile& t) { t.image = uri; });
             if (auto b = reset.get()) b.IsEnabled(!uri.empty());
@@ -26118,17 +26298,15 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
             return std::wstring();
         });
     SettingsGroup(rows, L"icon", L"Icon",
-                  L"A custom icon in place of the app's own.", iconControl,
+                  L"Replace the app's own icon", iconControl,
                   [&](xc::StackPanel const& kids) {
         kids.Children().Append(RowCard(
             L"Custom icon",
-            L"An image file or http(s) URL: PNG, JPG, GIF, BMP or ICO. Blank "
-            L"goes back to the app's own icon.",
+            L"A PNG, JPG, GIF, BMP or ICO file, or a URL",
             iconBox, kRowChild | kRowBelow));
         kids.Children().Append(RowCard(
             L"Size",
-            L"Fit tile covers the whole tile, cropped, with the name over "
-            L"it.",
+            L"Fit tile covers the whole tile",
             SettingsDropdown(NameList(kIconSizeNames), tile.iconSize,
                              [edit](int v) {
                 edit([v](Tile& t) { t.iconSize = v; });
@@ -26137,15 +26315,15 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         if (steam) {
             kids.Children().Append(RowCard(
                 L"Show game logo",
-                L"The game's logo in place of the icon and name.", logo,
+                L"Use the game's logo instead of the icon and name", logo,
                 kRowChild));
             kids.Children().Append(RowCard(
-                L"Show game art", L"The game's art filling the tile.", art,
+                L"Show game art", L"Fill the tile with the game's art", art,
                 kRowChild));
         }
     });
     rows.Children().Append(RowCard(
-        L"Tile size", L"As Resize in the tile menu sets it.",
+        L"Tile size", L"The same as Resize on the tile menu",
         SettingsDropdown(NameList(kSizeNames), tile.size, [edit](int v) {
             edit([v](Tile& t) { t.size = v; });
         })));
@@ -26164,15 +26342,13 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
             }, true);
         });
     SettingsGroup(rows, L"shade", L"Tile shade",
-                  L"How the pictures on the tile's faces are shaded under "
-                  L"their text. Auto shades each source its own way, and "
-                  L"Custom with the effects below.",
+                  L"How pictures are shaded under text",
                   shadeMode, [&](xc::StackPanel const& kids) {
         constexpr wchar_t const* notes[] = {
-            L"Black over the picture.",
-            L"Clear at the top, darkening toward the bottom.",
-            L"The accent color over the picture.",
-            L"The picture blurred.",
+            L"Black over the picture",
+            L"Clear at the top, darkening toward the bottom",
+            L"The accent color over the picture",
+            L"The picture blurred",
         };
         // Enables or dims a slider and the value shown beside it.
         auto enable = [](xc::StackPanel const& slider, bool on) {
@@ -26215,7 +26391,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
     rows.Children().Append(SettingsHeading(L"Live tile content sources"));
     rows.Children().Append(RowCard(
         L"Show live tile content",
-        L"Flips the tile through what the sources below detect.",
+        L"Show content from the sources below",
         SettingsSwitch(tile.live, [edit](bool on) {
             edit([on](Tile& t) { t.live = on; }, true);
         })));
@@ -26224,8 +26400,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
     }
     rows.Children().Append(RowCard(
         L"Show icon between content",
-        L"Whether the tile flips back to its icon and name. Automatic does "
-        L"after content that is not the app's own.",
+        L"When the icon and name show between faces",
         SettingsDropdown(NameList(kIconFaceNames), tile.iconFace,
                          [edit](int v) {
             edit([v](Tile& t) { t.iconFace = v; });
@@ -26273,7 +26448,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                 }),
                 kRowChild));
             kids.Children().Append(RowCard(
-                L"Show file name", L"The file's name over each thumbnail.",
+                L"Show file name",
+                L"Show each file's name over its thumbnail",
                 SettingsCheck(tile.recentNames, [edit](bool on) {
                     edit([on](Tile& t) { t.recentNames = on; });
                 }),
@@ -26290,16 +26466,14 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                           change) {
         kids.Children().Append(RowCard(
             L"Show picture as background",
-            L"The item's picture behind its headline, shaded as Tile shade "
-            L"says.",
+            L"Show the item's picture behind its headline",
             SettingsCheck(look.picture, [change](bool on) {
                 change([on](FeedLook& l) { l.picture = on; });
             }),
             kRowChild));
         auto lines = RowCard(
             L"Headline lines",
-            L"The most lines a headline takes over its description. Auto "
-            L"takes the lines it needs.",
+            L"The most lines a headline can take",
             SettingsNumberBox(0, kHeadlineLinesMax, look.headlineLines,
                               L"Auto", [change](int n) {
                 change([n](FeedLook& l) { l.headlineLines = n; });
@@ -26315,8 +26489,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         usable(look.description);
         kids.Children().Append(RowCard(
             L"Show description",
-            L"The item's summary under its headline, on Medium and larger "
-            L"tiles.",
+            L"Show the item's summary on Medium and larger tiles",
             SettingsCheck(look.description, [change, usable](bool on) {
                 change([on](FeedLook& l) { l.description = on; });
                 usable(on);
@@ -26330,14 +26503,14 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                       sourceSwitch(kSourceFeed),
                       [&](xc::StackPanel const& kids) {
             kids.Children().Append(RowCard(
-                L"Feed", L"The RSS or Atom feed this tile shows.",
+                L"Feed", L"The RSS or Atom feed this tile shows",
                 SettingsTextBox(id.substr(4), L"RSS or Atom feed URL",
                                 [e](std::wstring const& text) {
                     std::wstring url = FeedUrl(text);
                     if (url.empty()) {
                         return std::wstring(
-                            L"Type the http:// or https:// address of an "
-                            L"RSS or Atom feed.");
+                            L"Enter an RSS or Atom feed URL that starts "
+                            L"with http:// or https://.");
                     }
                     PreviewTileEdit(e, [&](Tile& t) { t.id = L"rss:" + url; });
                     return std::wstring();
@@ -26356,12 +26529,13 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                       sourceSwitch(kSourceFeed),
                       [&](xc::StackPanel const& kids) {
             kids.Children().Append(RowCard(
-                L"Folder", L"The picture folder this tile shows.",
+                L"Folder", L"The picture folder this tile shows",
                 SettingsTextBox(folder, L"Folder path",
                                 [e](std::wstring const& text) {
                     std::wstring full = LocalPath(text);
                     if (full.empty()) {
-                        return std::wstring(L"Type the full path of a folder.");
+                        return std::wstring(
+                            L"Enter the full path of a folder.");
                     }
                     PreviewTileEdit(e, [&](Tile& t) {
                         t.id = std::wstring(kGalleryPrefix) + full;
@@ -26371,14 +26545,13 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                 kRowChild | kRowBelow));
             kids.Children().Append(RowCard(
                 L"Include subfolders",
-                L"Also reads its subfolders, such as a camera roll's month "
-                L"folders.",
+                L"Also read subfolders, such as a camera roll's months",
                 SettingsCheck(tile.gallerySubfolders, [edit](bool on) {
                     edit([on](Tile& t) { t.gallerySubfolders = on; });
                 }),
                 kRowChild));
             kids.Children().Append(RowCard(
-                L"Sort order", L"Dates sort newest first.",
+                L"Sort order", L"Dates sort newest first",
                 SettingsDropdown(orders, orderPlace(tile.galleryOrder),
                                  [edit](int i) {
                     edit([i](Tile& t) {
@@ -26405,13 +26578,13 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                       }),
                       [&](xc::StackPanel const& kids) {
             kids.Children().Append(RowCard(
-                L"File or folder", L"A picture, or a folder of pictures.",
+                L"File or folder", L"A picture or a folder of pictures",
                 SettingsTextBox(x.path, L"Picture or folder path",
                                 [mine](std::wstring const& text) {
                     std::wstring full = LocalPath(text);
                     if (full.empty() && !Trim(text).empty()) {
                         return std::wstring(
-                            L"Type the full path of a picture or a folder.");
+                            L"Enter the full path of a picture or a folder.");
                     }
                     mine([&](TileGallery& y) { y.path = full; });
                     return std::wstring();
@@ -26419,14 +26592,13 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                 kRowChild | kRowBelow));
             kids.Children().Append(RowCard(
                 L"Include subfolders",
-                L"Also reads a folder's subfolders, such as a camera roll's "
-                L"month folders.",
+                L"Also read subfolders, such as a camera roll's months",
                 SettingsCheck(x.subfolders, [mine](bool on) {
                     mine([on](TileGallery& y) { y.subfolders = on; });
                 }),
                 kRowChild));
             kids.Children().Append(RowCard(
-                L"Sort order", L"Dates sort newest first.",
+                L"Sort order", L"Dates sort newest first",
                 SettingsDropdown(orders, orderPlace(x.order), [mine](int v) {
                     mine([v](TileGallery& y) {
                         y.order = kGalleryOrderMenu[v];
@@ -26469,13 +26641,13 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                 L"File or folder",
                 L"A Markdown file, or a folder whose " +
                     std::to_wstring(kNotesMax) +
-                    L" most recently changed notes show, newest first.",
+                    L" most recently changed notes show",
                 SettingsTextBox(n.path, L"Markdown file or folder path",
                                 [mine](std::wstring const& text) {
                     std::wstring full = LocalPath(text);
                     if (full.empty() && !Trim(text).empty()) {
                         return std::wstring(
-                            L"Type the full path of a Markdown file or a "
+                            L"Enter the full path of a Markdown file or a "
                             L"folder.");
                     }
                     mine([&](TileNote& y) { y.path = full; });
@@ -26484,8 +26656,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                 kRowChild | kRowBelow));
             kids.Children().Append(RowCard(
                 L"Include subfolders",
-                L"Also reads a folder's subfolders, leaving out dot folders "
-                L"such as .obsidian.",
+                L"Also read subfolders, except dot folders like .obsidian",
                 SettingsCheck(n.subfolders, [mine](bool on) {
                     mine([on](TileNote& y) { y.subfolders = on; });
                 }),
@@ -26528,9 +26699,8 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                           [&](xc::StackPanel const& kids) {
                 kids.Children().Append(RowCard(
                     calendar ? L"Calendar" : L"Feed",
-                    calendar ? L"An ICS calendar's https:// or webcal:// "
-                               L"address. Only its host is ever logged."
-                             : L"An RSS or Atom feed's address.",
+                    calendar ? L"An https:// or webcal:// ICS calendar URL"
+                             : L"An RSS or Atom feed URL",
                     SettingsTextBox(
                         calendar ? f.url.substr(4) : f.url,
                         calendar ? L"https:// or webcal:// calendar URL"
@@ -26542,12 +26712,12 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
                                 url = calendar ? L"ics:" : L"";
                             } else if (url.empty()) {
                                 return std::wstring(
-                                    calendar ? L"Type the https:// or "
-                                               L"webcal:// address of an ICS "
-                                               L"calendar."
-                                             : L"Type the http:// or "
-                                               L"https:// address of an RSS "
-                                               L"or Atom feed.");
+                                    calendar ? L"Enter an ICS calendar URL "
+                                               L"that starts with https:// "
+                                               L"or webcal://."
+                                             : L"Enter an RSS or Atom feed "
+                                               L"URL that starts with "
+                                               L"http:// or https://.");
                             }
                             mine([&](TileFeed& y) { y.url = url; });
                             return std::wstring();
@@ -26569,7 +26739,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
             }, status([i](Tile const& t) {
                 if (i >= t.feeds.size()) return std::wstring();
                 auto const& y = t.feeds[i];
-                if (BlankSource(y.url)) return std::wstring(L"No address yet");
+                if (BlankSource(y.url)) return std::wstring(L"No URL yet");
                 return FeedTitle(y.url) + L", " + FeedStatus(y.url);
             }));
         }
@@ -26592,8 +26762,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
     };
     rows.Children().Append(RowCard(
         L"Add a source",
-        L"Pictures, Markdown notes, an RSS or Atom feed, or an ICS calendar, "
-        L"each set up in a group of its own.",
+        L"Pictures, notes, a feed or a calendar",
         SettingsDropdown(kinds, -1, add, L"Add source...")));
 }
 
@@ -29561,6 +29730,7 @@ std::wstring PickSettingName(wchar_t const* section, wchar_t const* key,
 // Loads the Windhawk settings into g_settings, clamped to their ranges, with
 // a missing value at its default; safe on any thread.
 void LoadSettings() {
+    ReadLogSetting();
     bool sectioned = SectionedSettingsStored();
     // Reads setting `key` of `section` as text, an old flat value from
     // storage, as Windhawk may not read a name its block no longer has.
@@ -30404,13 +30574,17 @@ BOOL Wh_ModInit() {
     // A pinned DLL that Windhawk loads again keeps its globals from the unload.
     g_unloading = false;
     g_unloaded = false;
-    Log(L"init %s", WH_MOD_VERSION);
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, ARRAYSIZE(exe));
+    bool searchSide = _wcsicmp(PathFindFileNameW(exe), L"SearchHost.exe") == 0;
+    g_logPath = LogFilePath(searchSide);
+    ReadLogSetting();
+    RemoveTempLogs();
+    Log(L"init %s", WH_MOD_VERSION);
     // SearchHost runs only the search side, and its DLL is not pinned unless
     // a detach fails (RunSearchThread), as DetachSearch leaves nothing there
     // to call back into it.
-    if (_wcsicmp(PathFindFileNameW(exe), L"SearchHost.exe") == 0) {
+    if (searchSide) {
         g_searchSide = true;
         g_searchWake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         g_searchThread = std::thread(RunSearchThread);
@@ -30525,7 +30699,10 @@ void Wh_ModUninit() {
 // Handles a settings change from Windhawk's settings page: reloads the
 // settings, then applies them on Start's UI thread without a restart.
 void Wh_ModSettingsChanged() {
-    if (g_searchSide) return;
+    if (g_searchSide) {
+        ReadLogSetting();
+        return;
+    }
     LoadSettings();
     if (HWND wnd = FindStartWindow()) {
         RunFromWindowThread(wnd, ApplySettings);

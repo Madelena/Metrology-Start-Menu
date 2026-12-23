@@ -178,8 +178,8 @@ TEST(Golden_IcsEvents) {
 
 
 // FEED GOLDEN TEST
-// Checks each feed fixture's parsed title and items against its .items.txt
-// golden, a refused one's starting with its error.
+// Checks each feed fixture's parsed title, site and items against its
+// .items.txt golden, a refused one's starting with its error.
 TEST(Golden_ParseFeed) {
     for (auto name : kFeedFixtures) {
         Feed feed;
@@ -192,6 +192,7 @@ TEST(Golden_ParseFeed) {
             out += std::string("parse failed: ") + code + "\n";
         }
         out += "title: " + winrt::to_string(feed.title) + "\n" +
+               "site: " + winrt::to_string(feed.site) + "\n" +
                "items: " + std::to_string(feed.items.size()) + "\n";
         for (auto const& item : feed.items) {
             out += "---\ntitle: " + winrt::to_string(item.title) +

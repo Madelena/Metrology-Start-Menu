@@ -43,7 +43,7 @@
       "label": "Tail mod log",
       "type": "process",
       "command": "powershell",
-      "args": ["-NoProfile", "-Command", "Get-Content \"$env:TEMP\\metrology-start-menu.log\" -Tail 40 -Wait"],
+      "args": ["-NoProfile", "-Command", "Get-Content \"$env:ProgramData\\Windhawk\\Engine\\ModsWritable\\mod-storage\\metrology-start-menu\\$([Security.Principal.WindowsIdentity]::GetCurrent().User.Value)\\start.log\" -Tail 40 -Wait"],
       "isBackground": true,
       "problemMatcher": []
     },

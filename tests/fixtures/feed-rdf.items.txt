@@ -1,4 +1,5 @@
 title: Fixture RSS 1.0 Feed
+site: https://rdf.example.com/
 items: 1
 ---
 title: An item beside the channel

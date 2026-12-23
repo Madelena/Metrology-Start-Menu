@@ -1,4 +1,5 @@
 title: Fixture DOCTYPE Feed
+site: 
 items: 1
 ---
 title: A DOCTYPE with a subset, cut out & not read
