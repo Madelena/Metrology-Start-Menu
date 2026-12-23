@@ -35,9 +35,9 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   show RSS feeds, ICS calendars, Markdown notes and pictures, added there.
 - This mod's Settings tab has four sections: Live tiles (the flip, poll and
   refresh intervals, recent toasts and Steam news), Dimensions (the tile
-  grid's sizes and gaps, Start's edge padding, and the font sizes of tile
-  names, live faces, group names and the All apps list), Start position and
-  Full screen mode.
+  grid's sizes and gaps, Start's edge padding, and the font sizes and
+  weights of tile names, live faces, group names and the All apps list),
+  Start position and Full screen mode.
 - Start opens at the Start button by default, as in Windows 10. Start
   position on the Settings tab can leave it where Windows 11 puts its own
   Start, or fix it to a side or corner of the screen, with padding from the
@@ -109,21 +109,57 @@ tile sizes, drag and drop, live tiles and RSS tiles.
     $description: Size of a tile's name, on its static face and in the branding row of its live faces. Default is 12.
     #! $min: 8
     #! $max: 32
+  - tileNameFontWeight: normal
+    $name: Tile name font weight
+    $description: Weight of a tile's name, on its static face and in the branding row of its live faces. Default is Regular.
+    $options:
+      - light: Light
+      - semilight: Semilight
+      - normal: Regular
+      - semibold: Semibold
+      - bold: Bold
   - liveTileFontSize: 15
     $name: Live face font size (px)
     $description: Size of the headlines on live faces, such as an RSS item's or a toast's title. The smaller and larger text on live faces scales with it, keeping their sizes relative to it. Default is 15.
     #! $min: 8
     #! $max: 32
-  - groupNameFontSize: 13
+  - liveTileFontWeight: semibold
+    $name: Live face font weight
+    $description: Weight of the headlines on live faces, such as an RSS item's or a toast's title, and of bold text in notes. A Large tile's heading is one step lighter. Captions, descriptions and other smaller text keep their own weight, but are never heavier than the headlines. Default is Semibold.
+    $options:
+      - light: Light
+      - semilight: Semilight
+      - normal: Regular
+      - semibold: Semibold
+      - bold: Bold
+  - groupNameFontSize: 14
     $name: Group name font size (px)
-    $description: Size of each group's name above its tiles. Default is 13.
+    $description: Size of each group's name above its tiles. Default is 14.
     #! $min: 8
     #! $max: 32
+  - groupNameFontWeight: normal
+    $name: Group name font weight
+    $description: Weight of each group's name above its tiles. Default is Regular.
+    $options:
+      - light: Light
+      - semilight: Semilight
+      - normal: Regular
+      - semibold: Semibold
+      - bold: Bold
   - allAppsFontSize: 14
     $name: All apps list font size (px)
     $description: Size of each app row's name in the All apps list. Letter headers and section headers scale with it. Default is 14.
     #! $min: 8
     #! $max: 32
+  - allAppsFontWeight: normal
+    $name: All apps list font weight
+    $description: Weight of each app row's name in the All apps list. Letter headers and section headers keep their own weight. Default is Regular.
+    $options:
+      - light: Light
+      - semilight: Semilight
+      - normal: Regular
+      - semibold: Semibold
+      - bold: Bold
   $name: Dimensions
 - position:
   - startPosition: startButton
@@ -292,8 +328,13 @@ constexpr double kGroupHeaderHeight = 32;
 // The font size settings' defaults in DIPs, the sizes before they existed.
 constexpr int kTileNameFont = 12;
 constexpr int kLiveFont = 15;      // StyleText's base, a live face's headline
-constexpr int kGroupNameFont = 13;
+constexpr int kGroupNameFont = 14; // the one exception, 13 before
 constexpr int kAppNameFont = 14;   // XAML's own TextBlock size, unset before
+// The font weight settings' defaults, OpenType weights as before they existed.
+constexpr int kTileNameWeight = 400;
+constexpr int kLiveWeight = 600;   // StyleText's "base", a live face's headline
+constexpr int kGroupNameWeight = 400;
+constexpr int kAppNameWeight = 400;
 // Kept clear between Start and each side of the work area by Windows' own
 // placement (SideRoom), and at least by Fluent tiles (EdgePadding).
 constexpr double kScreenMargin = 12;
@@ -575,6 +616,10 @@ struct Settings {
     std::atomic<int> liveFont;      // a live face's base style
     std::atomic<int> groupNameFont;
     std::atomic<int> appNameFont;
+    std::atomic<int> tileNameWeight;  // OpenType weights, as are the three below
+    std::atomic<int> liveWeight;      // a live face's headline (LiveTextWeight)
+    std::atomic<int> groupNameWeight;
+    std::atomic<int> appNameWeight;
 };
 
 // Values of the Start position settings (ApplyPlacement).
@@ -700,6 +745,55 @@ double ScaleLiveText(double size) {
 // the All apps list font size setting.
 double ScaleAppListText(double size) {
     return size * g_settings.appNameFont / kAppNameFont;
+}
+
+
+// The font weight settings' values and their OpenType weights, Windows'
+// FontWeights from Light to Bold, lightest first.
+constexpr std::pair<wchar_t const*, int> kFontWeights[] = {
+    {L"light", 300}, {L"semilight", 350}, {L"normal", 400},
+    {L"semibold", 600}, {L"bold", 700},
+};
+// LiveTextWeight's stand-ins for a weight that follows the setting.
+constexpr int kHeadlineText = 0;
+constexpr int kLargeHeadingText = -1;
+
+
+// FONT WEIGHT PARSER
+// Parses a font weight setting's value into its OpenType weight, or
+// `fallback` for a missing or unknown value.
+int ParseFontWeight(std::wstring const& value, int fallback) {
+    for (auto const& [name, weight] : kFontWeights) {
+        if (value == name) return weight;
+    }
+    return fallback;
+}
+
+
+// LIVE TEXT WEIGHER
+// Weighs a live face's text against the Live face font weight `headline`:
+// kHeadlineText takes it, kLargeHeadingText a step lighter, and any other
+// `own` weight keeps itself but never outweighs the headline.
+//
+// Example: at Semibold (600) a Large heading is 400 and a 400 caption stays
+// 400; at Light (300) both are 300.
+int LiveTextWeight(int own, int headline) {
+    if (own == kHeadlineText) return headline;
+    if (own == kLargeHeadingText) {
+        int lighter = kFontWeights[0].second;
+        for (auto const& [name, weight] : kFontWeights) {
+            if (weight < headline) lighter = weight;
+        }
+        return lighter;
+    }
+    return std::min(own, headline);
+}
+
+
+// FONT WEIGHT MAKER
+// Makes XAML's FontWeight for OpenType weight `weight`.
+winrt::Windows::UI::Text::FontWeight MakeFontWeight(int weight) {
+    return {static_cast<uint16_t>(weight)};
 }
 
 // Apps enumerated on the worker, waiting for the UI thread to pick them up.
@@ -14584,6 +14678,7 @@ UIElement BuildAppRow(AppEntry const& app) {
     xc::TextBlock name;
     name.Text(app.name);
     name.FontSize(g_settings.appNameFont);
+    name.FontWeight(MakeFontWeight(g_settings.appNameWeight));
     name.VerticalAlignment(VerticalAlignment::Center);
     name.TextTrimming(TextTrimming::CharacterEllipsis);
     xc::Grid::SetColumn(name, 1);
@@ -14663,8 +14758,10 @@ FrameworkElement BuildListHeader(std::wstring const& text, double fontSize) {
 // list was last rendered with (RefitAppList).
 constexpr double kAppColumnGap = 32;
 int g_appColumnsRendered = 1;
-// The All apps list font size setting the list was last rendered with.
+// The All apps list font size and weight settings the list was last
+// rendered with.
 int g_appFontRendered = kAppNameFont;
+int g_appWeightRendered = kAppNameWeight;
 
 
 // APP LIST COLUMN COUNTER
@@ -14721,6 +14818,7 @@ void RenderAppList() {
     int across = AppListColumns();
     g_appColumnsRendered = across;
     g_appFontRendered = g_settings.appNameFont;
+    g_appWeightRendered = g_settings.appNameWeight;
     // Rows waiting to be laid out `across`, as a grid placed before the next
     // header and at the end, so each letter starts a new row.
     std::vector<FrameworkElement> pending;
@@ -14815,12 +14913,13 @@ void RenderAppList() {
 
 // APP LIST REFITTER
 // Renders the app list again when its column count changed, as full screen
-// mode, its setting or the screen's width changes, or its font size setting
-// did; never mid-drag, which rebuilding the list would end.
+// mode, its setting or the screen's width changes, or its font size or weight
+// setting did; never mid-drag, which rebuilding the list would end.
 void RefitAppList() {
     if (g_appList && !g_dragActive &&
         (AppListColumns() != g_appColumnsRendered ||
-         g_settings.appNameFont != g_appFontRendered)) {
+         g_settings.appNameFont != g_appFontRendered ||
+         g_settings.appNameWeight != g_appWeightRendered)) {
         RenderAppList();
     }
 }
@@ -15347,16 +15446,17 @@ int g_newsDaysRendered = 0;
 
 
 // TILE FONT READER
-// Reads the tile name, live face and group name font size settings, the
-// ones the tiles render with.
-std::array<int, 3> TileFonts() {
-    return {g_settings.tileNameFont, g_settings.liveFont,
-            g_settings.groupNameFont};
+// Reads the tile name, live face and group name font size and weight
+// settings, the ones the tiles render with.
+std::array<int, 6> TileFonts() {
+    return {g_settings.tileNameFont,   g_settings.liveFont,
+            g_settings.groupNameFont,  g_settings.tileNameWeight,
+            g_settings.liveWeight,     g_settings.groupNameWeight};
 }
 
 
 // The TileFonts the tiles last rendered with, likewise.
-std::array<int, 3> g_tileFontsRendered{};
+std::array<int, 6> g_tileFontsRendered{};
 std::vector<std::shared_ptr<FlipState>> g_flips;
 std::vector<std::shared_ptr<TileChrome>> g_chromes;
 // Tile elements that only an image-load handler reaches, held strongly (see
@@ -15771,27 +15871,30 @@ xc::Image UriImage(std::wstring const& src, xm::Stretch stretch,
 
 // TEXT STYLER
 // Styles a TextBlock from an adaptive hint-style such as "subtitleSubtle", at
-// the style's size scaled by the Live face font size setting.
+// the style's size scaled by the Live face font size setting and its weight
+// weighed against the Live face font weight setting (LiveTextWeight).
 void StyleText(xc::TextBlock const& t, std::wstring style) {
     bool subtle = style.ends_with(L"Subtle");
     if (subtle) style.resize(style.size() - 6);
     if (style.ends_with(L"Numeral")) style.resize(style.size() - 7);
-    struct S { wchar_t const* name; double size; bool semibold; };
+    struct S { wchar_t const* name; double size; int weight; };
     static constexpr S kStyles[] = {
-        {L"caption", 12, false}, {L"body", 15, false},     {L"base", 15, true},
-        {L"subtitle", 20, false}, {L"title", 24, false},   {L"subheader", 34, false},
-        {L"header", 46, false},
+        {L"caption", 12, 400},  {L"body", 15, 400},   {L"base", 15, kHeadlineText},
+        {L"subtitle", 20, 400}, {L"title", 24, 400},  {L"subheader", 34, 400},
+        {L"header", 46, 400},
         // Not adaptive: the heading of this mod's own faces on Large tiles.
-        {L"largeHeading", 18, false},
+        {L"largeHeading", 18, kLargeHeadingText},
     };
     double size = 12;
+    int weight = 400;
     for (auto const& s : kStyles) {
         if (style == s.name) {
             size = s.size;
-            if (s.semibold) t.FontWeight(winrt::Windows::UI::Text::FontWeights::SemiBold());
+            weight = s.weight;
         }
     }
     t.FontSize(ScaleLiveText(size));
+    t.FontWeight(MakeFontWeight(LiveTextWeight(weight, g_settings.liveWeight)));
     t.Opacity(subtle ? 0.6 : 1.0);
 }
 
@@ -16087,6 +16190,7 @@ void AddBranding(xc::Grid const& face, TileChrome& chrome, bool name, bool logo,
         xc::TextBlock label;
         label.Text(chrome.name);
         label.FontSize(g_settings.tileNameFont);
+        label.FontWeight(MakeFontWeight(g_settings.tileNameWeight));
         label.TextTrimming(TextTrimming::CharacterEllipsis);
         label.VerticalAlignment(VerticalAlignment::Center);
         row.Children().Append(label);
@@ -16499,6 +16603,7 @@ xc::Grid NoteFace(Note const& note, Tile const& tile, TileChrome& chrome) {
     xc::RichTextBlock text;
     // Caption size, as StyleText gives the other faces' small text.
     text.FontSize(ScaleLiveText(12));
+    text.FontWeight(MakeFontWeight(LiveTextWeight(400, g_settings.liveWeight)));
     text.TextWrapping(TextWrapping::WrapWholeWords);
     text.TextTrimming(TextTrimming::CharacterEllipsis);
     text.IsTextSelectionEnabled(false);
@@ -16512,7 +16617,10 @@ xc::Grid NoteFace(Note const& note, Tile const& tile, TileChrome& chrome) {
                        bool strike = false, bool glyph = false) {
             xd::Run r;
             r.Text(s);
-            if (bold) r.FontWeight(wt::FontWeights::SemiBold());
+            if (bold) {
+                r.FontWeight(MakeFontWeight(
+                    LiveTextWeight(kHeadlineText, g_settings.liveWeight)));
+            }
             if (italic) r.FontStyle(wt::FontStyle::Italic);
             if (strike) r.TextDecorations(wt::TextDecorations::Strikethrough);
             if (glyph) r.FontFamily(xm::FontFamily(kIconFont));
@@ -19620,6 +19728,7 @@ UIElement BuildGroup(int gi) {
     double inset = g_grid.gap / 2;
     name.Padding(ThicknessHelper::FromLengths(inset, 5, 6, 6));
     name.FontSize(g_settings.groupNameFont);
+    name.FontWeight(MakeFontWeight(g_settings.groupNameWeight));
     // Only as tall as its text, which TextBox's 32px minimum held to the top
     // of the header, so it centers on the drag handle.
     name.MinHeight(0);
@@ -29448,6 +29557,14 @@ void LoadSettings() {
                                {L"left", L"center", L"right"});
     g_settings.upDown = option(L"position", L"verticalPosition",
                                {L"bottom", L"middle", L"top"});
+    g_settings.tileNameWeight = ParseFontWeight(
+        text(L"dimensions", L"tileNameFontWeight"), kTileNameWeight);
+    g_settings.liveWeight = ParseFontWeight(
+        text(L"dimensions", L"liveTileFontWeight"), kLiveWeight);
+    g_settings.groupNameWeight = ParseFontWeight(
+        text(L"dimensions", L"groupNameFontWeight"), kGroupNameWeight);
+    g_settings.appNameWeight = ParseFontWeight(
+        text(L"dimensions", L"allAppsFontWeight"), kAppNameWeight);
     Log(L"[settings] feeds every %dmin, poll every %ds, flip every %ds, "
         L"%d toasts, %dpx tiles %dpx apart, columns %dpx apart, groups %dpx "
         L"apart",
@@ -29460,18 +29577,21 @@ void LoadSettings() {
         g_settings.position.load(), g_settings.across.load(),
         g_settings.upDown.load(), g_settings.edgePadding.load(),
         g_settings.fullScreenScale.load());
-    Log(L"[settings] fonts: tile names %dpx, live faces %dpx, group names "
-        L"%dpx, All apps %dpx",
-        g_settings.tileNameFont.load(), g_settings.liveFont.load(),
-        g_settings.groupNameFont.load(), g_settings.appNameFont.load());
+    Log(L"[settings] fonts: tile names %dpx %d, live faces %dpx %d, group "
+        L"names %dpx %d, All apps %dpx %d",
+        g_settings.tileNameFont.load(), g_settings.tileNameWeight.load(),
+        g_settings.liveFont.load(), g_settings.liveWeight.load(),
+        g_settings.groupNameFont.load(), g_settings.groupNameWeight.load(),
+        g_settings.appNameFont.load(), g_settings.appNameWeight.load());
 }
 
 
 // SETTINGS APPLIER
 // Applies reloaded settings on Start's UI thread: redraws the tiles for a new
-// tile grid, toast count, Steam news age or tile font size, and the app list
-// for a new font size (RefitAppList), pulls each live tile's next flip within
-// the new interval, and places Start again (ApplyPlacement).
+// tile grid, toast count, Steam news age or tile font size or weight, and the
+// app list for a new font size or weight (RefitAppList), pulls each live
+// tile's next flip within the new interval, and places Start again
+// (ApplyPlacement).
 void ApplySettings() {
     // Inject reads the settings itself when it next builds the UI.
     if (!g_injected) {

@@ -230,9 +230,10 @@ below damages the layout, close Start, copy the backup over
       position and Full screen mode sections, and no Live tile animation or
       Tiles per group. Values set before the sections existed, such as a
       fixed Start position, still apply before the page is saved.
-- [ ] After updating, with no font size saved on the Settings tab: tile
-      names, live faces, group names and the All apps list look exactly as
-      before, rows and groups at the same heights and spacing.
+- [ ] After updating, with no font size or weight saved on the Settings
+      tab: tile names, live faces and the All apps list look exactly as
+      before, and group names only a size larger (14px, was 13), rows and
+      groups at the same heights and spacing.
 - [ ] Dimensions, Tile name font size: set 20 with Start open. Tile names
       grow at once, on static faces and in live faces' branding rows, the
       row taller so the name is not cut, and live face text stays above it.
@@ -243,13 +244,28 @@ below damages the layout, close Start, copy the backup over
       description keeps whole description lines. Set 15 again: as before.
 - [ ] Dimensions, Group name font size: set 24. Group names grow, are not
       cut, and groups move apart to make room; drag a tile and a group, and
-      drops land where the insert bar shows. Set 13 again: as before.
+      drops land where the insert bar shows. Set 14 again: as before.
 - [ ] Dimensions, All apps list font size: set 20. App names, letter
       headers and the Recently added and Most used titles grow, rows grow
       taller, hover highlights follow the rows, and the jump grid scrolls
       to the right letter. Repeat in full screen mode's All apps view. Set
       14 again: as before.
 - [ ] Each font size setting typed as 2 or 50 reads as 8 or 32.
+- [ ] Dimensions, Tile name font weight: set Bold with Start open. Tile
+      names turn bold at once, on static faces and in live faces' branding
+      rows. Set Regular again: as before.
+- [ ] Dimensions, Live face font weight: set Bold. Feed, toast, note and
+      Steam headlines turn bold, a Large tile's heading Semibold, captions
+      and descriptions stay Regular. Set Light: headlines, Large headings,
+      captions and bold note text are all Light. Set Semibold again: as
+      before.
+- [ ] Dimensions, Group name font weight: set Semibold. Group names turn
+      semibold, also while one is being edited. Set Regular again: as
+      before.
+- [ ] Dimensions, All apps list font weight: set Bold. App names turn bold
+      in the list and in full screen mode's All apps view; letter headers
+      and the Recently added and Most used titles keep their weight. Set
+      Regular again: as before.
 - [ ] In Customize Start, change Theme, then press Open on Windows Start
       settings: Settings > Personalization > Start opens and Start closes.
       Open Start: Customize Start is still open with the new Theme showing.
