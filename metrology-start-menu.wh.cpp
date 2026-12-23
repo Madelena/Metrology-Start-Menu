@@ -26187,9 +26187,7 @@ void FillTileRows(std::shared_ptr<TileEdit> const& e,
         if (!pin.file && !pin.args.empty()) what += L" " + pin.args;
         rows.Children().Append(RowCard(TileName(tile, false), what, nullptr));
     } else if (steam) {
-        rows.Children().Append(RowCard(TileName(tile, false),
-                                       L"Launches through Steam: " + id,
-                                       nullptr));
+        rows.Children().Append(RowCard(TileName(tile, false), id, nullptr));
     } else if (!folder.empty()) {
         rows.Children().Append(RowCard(PathTitle(folder), folder, nullptr));
     } else if (site.empty()) {
