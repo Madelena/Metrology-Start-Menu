@@ -57,9 +57,13 @@ Run tests, Tail mod log.
 - Verify after a deploy:
   - `(Get-ItemProperty HKLM:\SOFTWARE\Windhawk\Engine\Mods\metrology-start-menu).Version`
   - `(Get-Process StartMenuExperienceHost).Modules | ? ModuleName -like 'metrology*'`
-  - `Get-Content $env:TEMP\metrology-start-menu.log -Tail 20`. The mod writes
-    its own log because Wh_Log output is lost unless Windhawk's log viewer is
-    open, and moves it to `.log.old` once it passes 4MB (`RotateLog`).
+  - The mod log, `start.log` in
+    `C:\ProgramData\Windhawk\Engine\ModsWritable\mod-storage\metrology-start-menu\<your SID>\`
+    (the Tail mod log task follows it). It is written only while the
+    Troubleshooting > Write a log file setting is on, which stays on across
+    deploys; turn it on once on a dev machine. Wh_Log output is lost unless
+    Windhawk's log viewer is open, hence the file. It moves to `.log.old`
+    once it passes 4MB (`RotateLog`).
 - The user's layout is `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.
 - Mod settings are in the `==WindhawkModSettings==` block and stored under
   the mod's registry key in `Settings`, which `install.ps1` never touches, so
@@ -197,7 +201,7 @@ update breaks something.
   (`FitSearch`): centered across Start at its own size, with its panel's
   bottom on Start's. Search's page lays `RootGrid` out at a fixed size that
   no property of the grid changes, so Search is not resized to Start.
-  SearchHost's log is in its package's `AC\Temp` folder. Windhawk loads
+  SearchHost's log is `search.log` beside Start's `start.log`. Windhawk loads
   into a SearchHost started after the mod's `Include` gained it.
 - **Steam:** `HKCU\Software\Valve\Steam\SteamPath` (forward slashes) is
   Steam's folder; `steamapps\libraryfolders.vdf` lists the libraries, and

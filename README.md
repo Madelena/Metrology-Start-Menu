@@ -90,7 +90,10 @@ Remove-Item C:\ProgramData\MetrologyStartMenu -Recurse   # run as admin
   part of the tile area.
 
 Your layout is saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.
-The mod writes a log to `%TEMP%\metrology-start-menu.log`.
+To report a bug, turn on **Write a log file** under Troubleshooting on the
+mod's Settings tab. The log is kept in
+`C:\ProgramData\Windhawk\Engine\ModsWritable\mod-storage\metrology-start-menu\<your SID>\start.log`,
+readable only by you, and is removed with the mod.
 
 ## Develop
 
