@@ -336,11 +336,13 @@ TEST(LoadSettings_FontSizes) {
     g_testStringSettings.clear();
     LoadSettings();
     CHECK_EQ(g_settings.tileNameFont.load(), 12);
-    CHECK_EQ(g_settings.liveFont.load(), 15);
+    CHECK_EQ(g_settings.liveHeadingFont.load(), 15);
+    CHECK_EQ(g_settings.liveTextFont.load(), 12);
     CHECK_EQ(g_settings.groupNameFont.load(), 14);
     CHECK_EQ(g_settings.appNameFont.load(), 14);
     CHECK_EQ(ScaleLiveText(12), 12.0);
-    CHECK_EQ(ScaleLiveText(18), 18.0);
+    CHECK_EQ(ScaleLiveText(15), 15.0);
+    CHECK_EQ(ScaleLiveHeading(18), 18.0);
     CHECK_EQ(ScaleAppListText(16), 16.0);
     CHECK_EQ(BrandRow(), 24.0);
     CHECK_EQ(GridFromSettings().header, 32.0);
@@ -348,15 +350,18 @@ TEST(LoadSettings_FontSizes) {
     CHECK_EQ(FitTextRow(ScaleAppListText(16), 16, 40), 40.0);
 
     g_testIntSettings = {{L"dimensions.tileNameFontSize", 40},
-                         {L"dimensions.liveTileFontSize", 30},
+                         {L"dimensions.liveHeadingFontSize", 30},
+                         {L"dimensions.liveTextFontSize", 18},
                          {L"dimensions.groupNameFontSize", 3},
                          {L"dimensions.allAppsFontSize", 28}};
     LoadSettings();
     CHECK_EQ(g_settings.tileNameFont.load(), 32);
-    CHECK_EQ(g_settings.liveFont.load(), 30);
+    CHECK_EQ(g_settings.liveHeadingFont.load(), 30);
+    CHECK_EQ(g_settings.liveTextFont.load(), 18);
+    CHECK_EQ(ScaleLiveHeading(18), 36.0);
     CHECK_EQ(g_settings.groupNameFont.load(), 8);
     CHECK_EQ(g_settings.appNameFont.load(), 28);
-    CHECK_EQ(ScaleLiveText(12), 24.0);
+    CHECK_EQ(ScaleLiveText(12), 18.0);
     CHECK_EQ(ScaleAppListText(16), 32.0);
     CHECK_EQ(BrandRow(), 51.0);
     CHECK_EQ(FitTextRow(32, 16, 40), 59.0);
@@ -374,7 +379,8 @@ TEST(LoadSettings_FontWeights) {
     g_testStringSettings.clear();
     LoadSettings();
     CHECK_EQ(g_settings.tileNameWeight.load(), 400);
-    CHECK_EQ(g_settings.liveWeight.load(), 600);
+    CHECK_EQ(g_settings.liveHeadingWeight.load(), 600);
+    CHECK_EQ(g_settings.liveTextWeight.load(), 400);
     CHECK_EQ(g_settings.groupNameWeight.load(), 400);
     CHECK_EQ(g_settings.appNameWeight.load(), 400);
     // At the default, headlines stay Semibold and the rest Regular, as before.
@@ -399,12 +405,14 @@ TEST(LoadSettings_FontWeights) {
     CHECK_EQ(LiveTextWeight(400, 350), 350);
 
     g_testStringSettings = {{L"dimensions.tileNameFontWeight", L"bold"},
-                            {L"dimensions.liveTileFontWeight", L"light"},
+                            {L"dimensions.liveHeadingFontWeight", L"light"},
+                            {L"dimensions.liveTextFontWeight", L"semibold"},
                             {L"dimensions.groupNameFontWeight", L"semibold"},
                             {L"dimensions.allAppsFontWeight", L"nonsense"}};
     LoadSettings();
     CHECK_EQ(g_settings.tileNameWeight.load(), 700);
-    CHECK_EQ(g_settings.liveWeight.load(), 300);
+    CHECK_EQ(g_settings.liveHeadingWeight.load(), 300);
+    CHECK_EQ(g_settings.liveTextWeight.load(), 600);
     CHECK_EQ(g_settings.groupNameWeight.load(), 600);
     CHECK_EQ(g_settings.appNameWeight.load(), 400);
 

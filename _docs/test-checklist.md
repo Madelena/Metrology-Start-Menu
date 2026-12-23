@@ -238,10 +238,13 @@ below damages the layout, close Start, copy the backup over
       grow at once, on static faces and in live faces' branding rows, the
       row taller so the name is not cut, and live face text stays above it.
       Set 12 again: as before.
-- [ ] Dimensions, Live face font size: set 24. Feed, toast, calendar, note,
-      Now playing, recent file and Steam faces' text all grow together,
-      captions staying smaller than headlines; a feed face with Show
-      description keeps whole description lines. Set 15 again: as before.
+- [ ] Dimensions, Live face heading font size: set 24. Feed, toast,
+      calendar, note, Now playing, recent file and Steam headlines and Large
+      tile headings grow; captions and descriptions do not. Set 15 again: as
+      before.
+- [ ] Dimensions, Live face text font size: set 18. Captions, descriptions
+      and note text grow, headlines do not; a feed face with Show
+      description keeps whole description lines. Set 12 again: as before.
 - [ ] Dimensions, Group name font size: set 24. Group names grow, are not
       cut, and groups move apart to make room; drag a tile and a group, and
       drops land where the insert bar shows. Set 14 again: as before.
@@ -254,11 +257,13 @@ below damages the layout, close Start, copy the backup over
 - [ ] Dimensions, Tile name font weight: set Bold with Start open. Tile
       names turn bold at once, on static faces and in live faces' branding
       rows. Set Regular again: as before.
-- [ ] Dimensions, Live face font weight: set Bold. Feed, toast, note and
-      Steam headlines turn bold, a Large tile's heading Semibold, captions
-      and descriptions stay Regular. Set Light: headlines, Large headings,
-      captions and bold note text are all Light. Set Semibold again: as
-      before.
+- [ ] Dimensions, Live face heading font weight: set Bold. Feed, toast,
+      note and Steam headlines and bold note text turn bold, a Large tile's
+      heading Semibold, captions and descriptions stay Regular. Set Semibold
+      again: as before.
+- [ ] Dimensions, Live face text font weight: set Semibold. Captions,
+      descriptions and note text turn semibold, headlines stay as they are.
+      Set Regular again: as before.
 - [ ] Dimensions, Group name font weight: set Semibold. Group names turn
       semibold, also while one is being edited. Set Regular again: as
       before.
