@@ -245,7 +245,8 @@ update breaks something.
   (`FitSearch`): centered across Start at its own size, with its panel's
   bottom on Start's. Search's page lays `RootGrid` out at a fixed size that
   no property of the grid changes, so Search is not resized to Start.
-  SearchHost's log is `search.log` beside Start's `start.log`. Windhawk loads
+  SearchHost's log is `search.log` in a `search` folder beside Start's
+  `start.log`, the only folder there that AppContainers may open. Windhawk loads
   into a SearchHost started after the mod's `Include` gained it.
 - **Steam:** `HKCU\Software\Valve\Steam\SteamPath` (forward slashes) is
   Steam's folder; `steamapps\libraryfolders.vdf` lists the libraries, and
@@ -327,12 +328,13 @@ update breaks something.
   that made them. Unmapping the DLL with them attached crashed Start on every
   deploy, so the DLL used to be pinned. Now every handler goes through `ON`,
   which records it for `RevokeHandlers`; dispatcher calls go through `Post`,
-  async operations through `TrackOp`, and detached threads through
-  `RunDetached`, which holds a DLL reference. A handler attached directly
-  is a crash on unload. `Wh_ModUninit` waits for all of it
-  (`WaitInFlight`) and pins the DLL only when `Remove` did not run or the
-  wait timed out (#129). Code that can still run after `Wh_ModUninit` must
-  check `g_unloading`.
+  async operations through `TrackOp`, routed handlers (`AddHandler`)
+  through `TrackRouted`, and one-off threads through `RunDetached`, which
+  `Wh_ModUninit` joins (`JoinDetached`). A handler attached any other way
+  is a crash on unload, as 1.0.5's unrevoked `AddHandler` handlers were.
+  `Wh_ModUninit` waits for all of it (`WaitInFlight`), and nothing pins the
+  DLL (#129). Code that can still run after `Wh_ModUninit` must check
+  `g_unloading`.
 - **Weak references to event sources:** `winrt::make_weak` of a source that
   is not a `DependencyObject` crashed Start inside `from_com_ref` instead of
   throwing, so `TrackHandler` holds such sources strongly.

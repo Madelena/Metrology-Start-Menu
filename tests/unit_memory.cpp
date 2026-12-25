@@ -200,12 +200,14 @@ TEST(RotateLog_RotatesOverCapAndYieldsToWriters) {
 
 // LOG PATH TEST
 // Checks that LogFilePath names each process's file in a folder for this user
-// in the mod's storage, here the run's own folder.
+// in the mod's storage, here the run's own folder, SearchHost's in a folder
+// of its own that Start's call makes.
 TEST(LogFilePath_IsPerUserAndProcess) {
     std::wstring dir = g_test.temp + L"\\" + ReadUserSid();
     CHECK(LogFilePath(false) == dir + L"\\start.log");
-    CHECK(LogFilePath(true) == dir + L"\\search.log");
+    CHECK(LogFilePath(true) == dir + L"\\search\\search.log");
     CHECK(std::filesystem::is_directory(dir));
+    CHECK(std::filesystem::is_directory(dir + L"\\search"));
 }
 
 
