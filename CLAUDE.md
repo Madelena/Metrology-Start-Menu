@@ -49,6 +49,13 @@ Run tests, Tail mod log.
   while a build has the file open fails; wait for the build.
 - Merging two branches nearly always conflicts on the `@version` line only:
   take the higher version, then bump it.
+- The mod is in the Windhawk catalog's review (ramensoftware/windhawk-mods
+  #9244, #120), whose PR validation refuses or flags: a missing or
+  mismatched `@github`, any line containing `InternalWh` (call `Wh_Log` and
+  friends only), a symbol hook array whose module is not named by a comment
+  above it, and `WH_HOOK_SYMBOLS_OPTIONS` or `noUndecoratedSymbols`: name
+  symbols by their undecorated form, without `__ptr64`. Its
+  `/ready-for-reviewer` needs an `/ai-review` of the current head.
 
 - Deploy needs the `MetrologyStartMenu-Deploy` scheduled task, created once by
   `scripts\setup-dev-deploy.ps1` (one admin prompt). It runs a copy of
