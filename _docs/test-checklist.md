@@ -22,7 +22,7 @@ Get-Content "$env:ProgramData\Windhawk\Engine\ModsWritable\mod-storage\metrology
 
 `smoke.ps1` has already copied `layout.json` to a backup beside it. If a step
 below damages the layout, close Start, copy the backup over
-`%LOCALAPPDATA%\MetrologyStartMenu\layout.json` and deploy again.
+`<mod storage>\<SID>\data\layout.json` and deploy again.
 
 
 ## 1. Opening (1 min)

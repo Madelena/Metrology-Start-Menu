@@ -71,7 +71,7 @@ Live content can be customized to show on every tile with data from multiple sou
 - **Turn full screen on or off, or add an RSS tile:** right-click an empty
   part of the tile area.
 
-Your layout is saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.
+Your layout is saved as `layout.json` in this mod's folder in Windhawk's storage, `C:\ProgramData\Windhawk\Engine\ModsWritable\mod-storage\metrology-start-menu\<your SID>\data`.
 To report a bug, turn on **Write a log file** under Troubleshooting on the
 mod's Settings tab. The log is kept in
 `C:\ProgramData\Windhawk\Engine\ModsWritable\mod-storage\metrology-start-menu\<your SID>\start.log`,

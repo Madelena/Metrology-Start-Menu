@@ -1049,3 +1049,35 @@ TEST(LayoutJson_RetiredOpenAnimationKey) {
         CHECK(out.find("openAnimation") == std::string::npos);
     }
 }
+
+
+// OLD DATA MOVE TEST
+// Checks that MoveOldData moves layout.json and a website icon from the old
+// %LOCALAPPDATA% folder, pointing the icon's saved URI at its new place, and
+// removes the old caches and the folder once empty.
+TEST(MoveOldData_MovesLayoutAndIcons) {
+    std::wstring old = g_test.temp + L"\\MetrologyStartMenu";
+    std::wstring dir = g_test.temp + L"\\moved-data";
+    CreateDirectoryW(old.c_str(), nullptr);
+    CreateDirectoryW((old + L"\\sites").c_str(), nullptr);
+    CreateDirectoryW((old + L"\\art").c_str(), nullptr);
+    CreateDirectoryW(dir.c_str(), nullptr);
+    CHECK(WriteBytes(old + L"\\sites\\icon.png", "png"));
+    CHECK(WriteBytes(old + L"\\art\\cover.jpg", "jpg"));
+    std::string oldUri = winrt::to_string(FileUri(old + L"\\sites\\icon.png"));
+    CHECK(WriteBytes(old + L"\\layout.json",
+                     "{\"siteIcon\":\"" + oldUri + "\"}"));
+
+    MoveOldData(dir);
+    std::string newUri = winrt::to_string(FileUri(dir + L"\\sites\\icon.png"));
+    CHECK_EQ(ReadBytes(dir + L"\\layout.json").value_or(""),
+             "{\"siteIcon\":\"" + newUri + "\"}");
+    CHECK_EQ(ReadBytes(dir + L"\\sites\\icon.png").value_or(""), "png");
+    CHECK(GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES);
+
+    // A second run, with nothing left to move, changes nothing.
+    MoveOldData(dir);
+    CHECK_EQ(ReadBytes(dir + L"\\layout.json").value_or(""),
+             "{\"siteIcon\":\"" + newUri + "\"}");
+    RemoveTree(dir);
+}

@@ -424,7 +424,7 @@ Windows' `ShowAllAppsSection` is neither read nor written (#134).
   `OpenJumpEntry` launches on the jump thread, which holds the entries'
   COM objects. The jump thread also reads each entry's icon
   (`FillJumpIcons`) and saves it as a PNG in
-  `%LOCALAPPDATA%\MetrologyStartMenu\jumpicons` under a hash of its pixels
+  `<mod storage>\<SID>\data\jumpicons` under a hash of its pixels
   (`SaveJumpIcon`), since `BitmapIcon`, the only menu icon system XAML draws
   in color, loads only from a URI; `PruneJumpIcons` deletes those unused for
   30 days. A menu re-reads a Jump List when Windows' recent items setting
@@ -548,7 +548,7 @@ calendars added to a tile, and a Steam tile's news (`SteamNewsUrl`).
   `steam` set.
 - **Art.** `ReadSteamTiles` finds each `kSteamArt` kind in Steam's library
   cache (`ListSteamCache`), else downloads it from Steam's CDN into
-  `%LOCALAPPDATA%\MetrologyStartMenu\steam\<appid>` (`DownloadSteamArt`).
+  `<mod storage>\<SID>\data\steam\<appid>` (`DownloadSteamArt`).
   `PruneSteamArt` drops unpinned games' art.
 - **Play stats** come from the account's `localconfig.vdf`. **News** is a
   feed, cut by age (`SteamNewsMaxAge`).
@@ -561,7 +561,7 @@ until the art loads.
 `WatchMedia` polls the media sessions every second (`PollMedia`).
 `MatchSession` maps each to an app tile by id, package family or exe
 (`TileExe`), and `ReadArt` caches album art in
-`%LOCALAPPDATA%\MetrologyStartMenu\art`.
+`<mod storage>\<SID>\data\art`.
 
 ### Galleries and notes
 
@@ -595,7 +595,7 @@ another size until the new one arrives.
    the manifest's (`ReadManifestIcons`), `rel="icon"` links, then
    `/favicon.ico`. `SaveSiteIcon` checks that it decodes, turns an ICO
    into a PNG (`IcoToPng`), and caches it in
-   `%LOCALAPPDATA%\MetrologyStartMenu\sites` under a hash of its bytes.
+   `<mod storage>\<SID>\data\sites` under a hash of its bytes.
 3. Back on the UI thread, `ApplyWebsites` writes `siteName` and `siteIcon`
    into every tile of that URL, adds the page's feed, and commits, waiting
    while a dialog is open, since Cancel would undo it.

@@ -102,7 +102,7 @@ TEST(LayoutFromJson_BadText) {
 TEST(SeedLayout_KeepsAppearanceChoices) {
     std::wstring path = LayoutPath();
     CHECK(path.starts_with(g_test.temp) &&
-          path.ends_with(L"\\MetrologyStartMenu\\layout.json"));
+          path.ends_with(L"\\data\\layout.json"));
     CHECK_EQ(LayoutPath(), path);
     CHECK_EQ(LayoutPath(true), path);
     CHECK(GetFileAttributesW(path.substr(0, path.rfind(L'\\')).c_str()) &

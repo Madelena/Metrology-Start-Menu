@@ -74,7 +74,10 @@ Run tests, Tail mod log.
     deploys; turn it on once on a dev machine. Wh_Log output is lost unless
     Windhawk's log viewer is open, hence the file. It moves to `.log.old`
     once it passes 4MB (`RotateLog`).
-- The user's layout is `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.
+- The user's layout and caches are in the data folder,
+  `C:\ProgramData\Windhawk\Engine\ModsWritable\mod-storage\metrology-start-menu\<SID>\data`
+  (`LayoutPath`), beside the logs. Versions before 1.0.4 used
+  `%LOCALAPPDATA%\MetrologyStartMenu`, which `MoveOldData` moves from once.
 - Mod settings are in the `==WindhawkModSettings==` block and stored under
   the mod's registry key in `Settings`, which `install.ps1` never touches, so
   they survive a redeploy. A deploy writes no defaults either, and Windhawk
