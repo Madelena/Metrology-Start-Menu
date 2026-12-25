@@ -129,16 +129,21 @@ thread waits on the UI. Pixels cross as bytes in an `AppEntry` or
 `JumpThumb`, since only the UI thread can make XAML objects. Events raised
 elsewhere hop on through `g_dispatcher`.
 
-**Unloading.** `Wh_ModUninit` sets `g_unloading`, joins every thread, then
-runs `Remove` on the UI thread. `Remove` takes out the root, restores
+**Unloading.** `Wh_ModUninit` sets `g_unloading`, closes web requests in
+flight (`CancelHttp`), joins every thread, then runs `Remove` on the UI
+thread. `Remove` takes out the root, restores
 Start's children and overridden properties, stops the timers, detaches tile
-callbacks (`DetachTileCallbacks`) and drops the event handlers. When
+callbacks (`DetachTileCallbacks`) and revokes every event handler `ON`
+attached (`RevokeHandlers`). When
 `RunFromWindowThread` cannot reach the UI thread, the flip timer's first
 tick after `Wh_ModUninit` returns runs `Remove` instead (`FinishUnload`),
 leaving Start's children hidden and placed if a newer copy of the mod has
 injected by then. Until then the timer does nothing, and `Inject` returns at
-once, so a worker pass begun before the unload cannot rebuild the UI. The DLL stays
-pinned; see CLAUDE.md, "Unloading".
+once, so a worker pass begun before the unload cannot rebuild the UI.
+`Wh_ModUninit` then cancels async operations (`CancelOps`) and waits up to
+3s for handlers, dispatcher calls and effects to be released
+(`WaitInFlight`). It pins the DLL only when `Remove` did not run or that wait
+timed out; see CLAUDE.md, "Unloading".
 
 
 
