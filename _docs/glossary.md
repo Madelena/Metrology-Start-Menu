@@ -57,7 +57,7 @@ The narrow column of buttons on Start's far left.
 
 ## All apps list
 
-The scrolling, alphabetical list of every installed app, between the rail and the tile area. It follows installs and uninstalls while Start runs, within a few seconds of the change or at the latest when Start next opens. A Steam game shows here only by the Start menu shortcut Steam may make for it, as in Windows. The hamburger button hides it, together with its search box, with the All apps slide; Start then narrows by the list's width. It stays in step with the All apps option in Windows' Start settings (`ShowAllAppsSection`) both ways: a hamburger click changes Windows' option too, and a change there shows or hides the list live, without a slide. A layout saved before the mod followed Windows' option keeps its choice and writes it to Windows.
+The scrolling, alphabetical list of every installed app, between the rail and the tile area. It follows installs and uninstalls while Start runs, within a few seconds of the change or at the latest when Start next opens. A Steam game shows here only by the Start menu shortcut Steam may make for it, as in Windows. The hamburger button hides it, together with its search box, with the All apps slide; Start then narrows by the list's width. Windows' own All apps option in its Start settings is not followed.
 
 | Term | Meaning |
 | --- | --- |
@@ -163,7 +163,7 @@ All are right-click menus, also called context menus. With touch or a pen, a hol
 | **Reorder** | Change the order of tiles in a group, or of groups in a group column, by dragging. |
 | **Reflow** | What changing Tiles per group (6 or 8 cells) does to every group: its tiles pack into the new width in reading order, Small tiles that share a 2x2 block moving together. |
 | **Rename group** | Edit a group name in place. |
-| **Show or hide All apps** | Toggle the All apps list with the hamburger button, which plays the All apps slide. The choice is saved in the layout and written to Windows' own All apps option. |
+| **Show or hide All apps** | Toggle the All apps list with the hamburger button, which plays the All apps slide. The choice is saved in the layout. |
 | **Rename tile** | Give a tile a custom name with Name in Customize tile. Blank text or Reset goes back to the app's name. |
 | **Change icon** | Give a tile a custom icon in Customize tile: Change icon... browses for an image, and Custom icon under it takes an image path or http(s) URL. Blank text or Reset goes back to the app's icon. |
 | **Browse** | Pick a path with Windows' file or folder picker: a custom icon's image (Change icon...), a gallery's picture (**Browse file**) or folder (**Browse folder**), or a Markdown file or folder for notes, or the background picture, in Customize tile, Customize Start or Add gallery tile. If Start closed while the picker was open, the pick applies at once. |
@@ -188,7 +188,7 @@ All are right-click menus, also called context menus. With touch or a pen, a hol
 
 | Term | Meaning |
 | --- | --- |
-| **Layout** | The groups, their tiles with each one's customizations, missing tiles, the column count, the cells across a group, Start's height once resized, whether the All apps list shows and the value of Windows' All apps option last seen, full screen mode, and the theme, tile style, tile blur, tile backplate, background, background picture, Shade, icon style and live tile animation, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
+| **Layout** | The groups, their tiles with each one's customizations, missing tiles, the column count, the cells across a group, Start's height once resized, whether the All apps list shows, full screen mode, and the theme, tile style, tile blur, tile backplate, background, background picture, Shade, icon style and live tile animation, saved in `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`. |
 | **Seeding** | Building a first layout when none exists, or when layout.json did not parse, which is kept beside it as layout.bad.json: the welcome screen asks where the tiles come from, and nothing is saved until it is answered. |
 | **Welcome screen** | A dialog of four large buttons that asks where the tiles come from, on the first opening with no layout and after Reset: **Import from Windows 11 Start** (Import Windows 11 Start), **Import from Windows 10 Start** (its tile grid, with a link to import a `LayoutModification.xml` instead; see Import Windows 10 Start), **Open a Metrology layout file** (Import layout, appearance included) and **Start with Life at a glance**, the template: a Life at a glance group of a few well-known apps, and a Play and explore group of whichever of the Store, Xbox, Photos, Media Player and Solitaire are installed. Windows 10's tile grid is read as it opens, and greyed out with the reason when there is nothing to import; Windows 11's Pinned list is read only once chosen. A choice that holds no app installed on this PC is refused. A choice that fails shows its error and leaves the choices up. Its choice is the layout, with no Add or Replace to ask. Dismissing it on first run applies the template, so Start is never empty. |
 | **Notification database** | Windows' `wpndatabase.db`, read for tile, badge and toast content. |
@@ -207,4 +207,4 @@ Windows' Start content, which the mod hides. Use these names when referring to W
 | **Recommended section** | Windows 11's recent files and apps. The mod does not show it. |
 | **Mobile device panel** | The Phone Link panel at Start's side, controlled by "Show mobile device in Start". The mod keeps Windows' own panel to the right of Start, as tall as Start, showing only when Windows would show it, and hides it in full screen mode; group columns fit beside it. An experiment (#8). |
 | **Windows search** | The search panel Windows 11 shows when you type in Start. Sized and placed to match Start *(planned, #27)*. |
-| **Start settings** | Settings > Personalization > Start, which the mod follows live, read from the registry: Folders (the folder buttons), showing the account name and picture (the account button), the All apps option (the All apps list), and Show recently added apps and Show most used apps. Start policies that would override them are ignored. |
+| **Start settings** | Settings > Personalization > Start, which the mod follows live, read from the registry: Folders (the folder buttons), showing the account name and picture (the account button), and Show recently added apps and Show most used apps. Start policies that would override them are ignored. |

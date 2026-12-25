@@ -611,22 +611,20 @@ TEST(LayoutJson_TileShadeKeyAndMigrations) {
 
 
 // ALL APPS KEY TEST
-// Checks that Windows' All apps option is read as last seen, and that a
-// hamburger choice saved before it counts as chosen only without it.
+// Checks that the hamburger's choice round-trips, and that the old
+// allAppsWindows key, from when Start followed Windows' option, is dropped.
 TEST(LayoutFromJson_AllAppsKeys) {
     int cells = 0;
-    std::optional<Layout> chosen = LayoutFromJson("{\"allApps\":true}", cells);
-    CHECK(chosen && chosen->allAppsChosen && chosen->allAppsSeen == -1);
-    std::optional<Layout> seen = LayoutFromJson(
-        "{\"allApps\":true,\"allAppsWindows\":false}", cells);
-    CHECK(seen && !seen->allAppsChosen && seen->allAppsSeen == 0);
-    if (seen) {
-        CHECK(LayoutToJson(*seen, cells).find(
-                  "\"allApps\":true,\"allAppsWindows\":false,") !=
-              std::string::npos);
+    std::optional<Layout> hidden = LayoutFromJson(
+        "{\"allApps\":false,\"allAppsWindows\":true}", cells);
+    CHECK(hidden && !hidden->allApps);
+    if (hidden) {
+        std::string json = LayoutToJson(*hidden, cells);
+        CHECK(json.find("\"allApps\":false") != std::string::npos);
+        CHECK(json.find("allAppsWindows") == std::string::npos);
     }
     std::optional<Layout> none = LayoutFromJson("{}", cells);
-    CHECK(none && !none->allAppsChosen && none->allAppsSeen == -1);
+    CHECK(none && none->allApps);
 }
 
 

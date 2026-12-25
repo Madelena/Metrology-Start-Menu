@@ -27,9 +27,10 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - Start follows the Start settings in Windows (Settings > Personalization >
   Start), live: the folders next to the power button become rail buttons,
   the account button shows the account picture and name unless they are
-  hidden there, the All apps list follows its option there both ways, and
-  Show recently added apps and Show most used apps add those sections at
-  the top of the list, as in Windows 10. Start policies are ignored.
+  hidden there, and Show recently added apps and Show most used apps add
+  those sections at the top of the list, as in Windows 10. The All apps
+  option there is not followed: the hamburger button alone shows or hides
+  the list. Start policies are ignored.
 - Theme, tile style, background, icon style, the live tile animation
   (the Windows 10 slide or the Windows Phone 3D flip), group columns and tiles
   per group are set in Start itself: right-click an empty part of the tile
@@ -612,11 +613,6 @@ constexpr int kUnsetAll = (1 << 9) - 1;
 struct Layout {
     int columns = 2;
     bool allApps = true;     // All apps list shown; see ShowAllApps
-    // Windows' ShowAllAppsSection last seen, -1 for never; see ReconcileAllApps.
-    int allAppsSeen = -1;
-    // Not saved: set when layout.json has allApps but no allAppsWindows, a
-    // hamburger choice made before the mod followed Windows' option.
-    bool allAppsChosen = false;
     double height = 0;       // DIPs dragged to, 0 for kStartHeight; see FitHeight
     // The appearance choices, each indexing its ChoiceSpec's names.
     int theme = 0;
@@ -880,9 +876,6 @@ bool GlassIcons() {
 }
 
 
-// Windows' ShowAllAppsSection as ApplyPendingStart last applied it, -1 before
-// the first read (ReconcileAllApps).
-int g_allAppsWindows = -1;
 DragState g_drag;
 std::vector<AppEntry> g_apps;
 std::map<std::wstring, xm::Imaging::WriteableBitmap> g_icons;
@@ -1117,7 +1110,6 @@ void RefitColumns();
 void RenderAppList();
 void FitStart();
 void ShowAllApps(bool show, bool slide = true);
-void WriteAllAppsSetting(bool show);
 void UpdateBadges();
 HWND FindStartWindow();
 void RunFromWindowThread(HWND hwnd, void (*proc)());
@@ -1997,10 +1989,6 @@ std::string LayoutToJson(Layout const& layout, int cells) {
                        wj::JsonValue::CreateNumberValue(layout.columns));
     root.SetNamedValue(L"allApps",
                        wj::JsonValue::CreateBooleanValue(layout.allApps));
-    if (layout.allAppsSeen >= 0) {
-        root.SetNamedValue(L"allAppsWindows",
-                           wj::JsonValue::CreateBooleanValue(layout.allAppsSeen));
-    }
     // Written only once dragged, so an unresized Start saves as it always has.
     if (layout.height > 0) {
         root.SetNamedValue(L"height", wj::JsonValue::CreateNumberValue(layout.height));
@@ -2076,36 +2064,6 @@ void SaveLayout() {
         Log(L"[layout] save failed, layout.json left as it was: %u",
             GetLastError());
     }
-}
-
-
-// ALL APPS RECONCILER
-// Reconciles g_layout's All apps choice with Windows' ShowAllAppsSection,
-// which wins only when it changed since last seen, or on first sight when the
-// layout holds no hamburger choice; returns true when the layout changed.
-bool ReconcileAllApps() {
-    if (g_allAppsWindows < 0 || g_layout.allAppsSeen == g_allAppsWindows) {
-        return false;
-    }
-    bool windows = g_allAppsWindows;
-    // A layout saved before the mod followed this option holds its choice,
-    // and Windows is brought in line with it.
-    if (g_layout.allAppsSeen < 0 && g_layout.allAppsChosen) {
-        g_layout.allAppsSeen = g_allAppsWindows;
-        Log(L"[start] All apps list keeps the layout's choice (%s), Windows "
-            L"has it %s",
-            g_layout.allApps ? L"shown" : L"hidden", windows ? L"shown" : L"hidden");
-        if (g_layout.allApps != windows) {
-            WriteAllAppsSetting(g_layout.allApps);
-        }
-        return true;
-    }
-    Log(L"[start] All apps list follows Windows' setting: %s (was %s, seen %d)",
-        windows ? L"shown" : L"hidden", g_layout.allApps ? L"shown" : L"hidden",
-        g_layout.allAppsSeen);
-    g_layout.allAppsSeen = g_allAppsWindows;
-    g_layout.allApps = windows;
-    return true;
 }
 
 
@@ -2281,11 +2239,6 @@ std::optional<Layout> LayoutFromJson(std::string const& utf8, int& cells) {
     layout.columns = std::clamp(
         (int)root.GetNamedNumber(L"columns", 2), 1, kMaxColumns);
     layout.allApps = root.GetNamedBoolean(L"allApps", true);
-    if (root.HasKey(L"allAppsWindows")) {
-        layout.allAppsSeen = root.GetNamedBoolean(L"allAppsWindows", true);
-    } else {
-        layout.allAppsChosen = root.HasKey(L"allApps");
-    }
     layout.height = std::clamp(root.GetNamedNumber(L"height", 0), 0.0, 10000.0);
     // Older layouts' *Setting keys, the Windhawk values last seen, are
     // ignored; a choice missing here is marked for MigrateSettings.
@@ -2527,7 +2480,6 @@ LayoutLoad LoadLayout() {
         if (reflow) ReflowTiles(g.tiles);
         ArrangeTiles(g.tiles, -1);
     }
-    save |= ReconcileAllApps();
     if (unplaced) {
         Log(L"[layout] gave cells to tiles saved without them");
         save = true;
@@ -2595,7 +2547,6 @@ Group PlayGroup(int column) {
 Layout FirstLayout(Layout const& early) {
     Layout first;
     first.allApps = early.allApps;
-    first.allAppsSeen = early.allAppsSeen;
     first.height = early.height;
     first.theme = early.theme;
     first.tileStyle = early.tileStyle;
@@ -2760,10 +2711,8 @@ ImportResult ImportLayout(Layout& into, Layout from, int cells, int mode,
             }
         }
         from.unset = 0;
-        // It follows this PC's Windows setting (ReconcileAllApps).
+        // The hamburger's choice is this PC's, not the file's.
         from.allApps = into.allApps;
-        from.allAppsSeen = into.allAppsSeen;
-        from.allAppsChosen = into.allAppsChosen;
         into = std::move(from);
     }
     if (mode != kImportAdd) {
@@ -5077,7 +5026,6 @@ struct StartSettings {
     std::vector<int> places;    // kStartPlaces indexes, in Windows' order
     bool recentlyAdded = true;  // ShowRecentList
     bool mostUsed = true;       // ShowFrequentList, with Start_TrackProgs on
-    bool allApps = true;        // ShowAllAppsSection
     bool showUser = true;       // HideUserInformation off
     std::wstring picture;       // the account picture's file, "" for none
     std::wstring userName;
@@ -5270,7 +5218,6 @@ StartSettings ReadStartSettings(std::wstring const& userName) {
     s.recentlyAdded = ReadDword(HKEY_CURRENT_USER, kStartKey, L"ShowRecentList", 1);
     s.mostUsed = ReadDword(HKEY_CURRENT_USER, kStartKey, L"ShowFrequentList", 1) &&
                  ReadDword(HKEY_CURRENT_USER, kAdvancedKey, L"Start_TrackProgs", 1);
-    s.allApps = ReadDword(HKEY_CURRENT_USER, kStartKey, L"ShowAllAppsSection", 1);
     s.showUser = !ReadDword(HKEY_CURRENT_USER, kStartKey, L"HideUserInformation", 0);
     static std::wstring const sid = ReadUserSid();
     s.picture = sid.empty() ? L"" : FindAccountPicture(sid);
@@ -5339,30 +5286,16 @@ bool PublishStartSettings(std::optional<StartSettings>& last,
     for (int i : now.places) {
         places += (places.empty() ? L"" : L", ") + std::wstring(kStartPlaces[i].name);
     }
-    Log(L"[start] settings: folders [%s], recently added %s, most used %s, All "
-        L"apps %s, account %s, picture %s",
+    Log(L"[start] settings: folders [%s], recently added %s, most used %s, "
+        L"account %s, picture %s",
         places.c_str(), now.recentlyAdded ? L"on" : L"off",
-        now.mostUsed ? L"on" : L"off", now.allApps ? L"on" : L"off",
+        now.mostUsed ? L"on" : L"off",
         now.showUser ? now.userName.c_str() : L"hidden",
         now.picture.empty() ? L"none" : now.picture.c_str());
     last = now;
     std::lock_guard lock(g_startMutex);
     g_pendingStart = std::move(now);
     return true;
-}
-
-
-// ALL APPS SETTING WRITER
-// Writes Windows' ShowAllAppsSection after a hamburger click, so Windows'
-// Start settings keep in step; the watcher reads it back as any change.
-void WriteAllAppsSetting(bool show) {
-    if (g_unloading) {
-        return;
-    }
-    DWORD v = show;
-    LSTATUS r = RegSetKeyValueW(HKEY_CURRENT_USER, kStartKey, L"ShowAllAppsSection",
-                                REG_DWORD, &v, sizeof(v));
-    Log(L"[start] wrote ShowAllAppsSection %lu: %ld", v, r);
 }
 
 
@@ -14025,7 +13958,6 @@ UIElement BuildRail() {
     // FitStart sets the tooltip, which names what a click will do.
     g_hamburger = RailButton(L"\uE700", L"", [] {
         ShowAllApps(!g_layout.allApps);
-        WriteAllAppsSetting(g_layout.allApps);
     });
     // ApplyScreenMode swaps it for g_railViews as full screen mode changes.
     g_hamburger.Visibility(IsFullScreen() ? Visibility::Collapsed : Visibility::Visible);
@@ -29018,9 +28950,8 @@ void RebuildRail() {
 
 
 // START SETTINGS APPLIER
-// Applies the Start settings the worker read last, reconciling the All apps
-// list with them (ReconcileAllApps) and rebuilding the rail for new folders
-// or account details.
+// Applies the Start settings the worker read last, rebuilding the rail for
+// new folders or account details.
 void ApplyPendingStart() {
     // Left pending, as a rebuilt rail or list would end the drag, or close a
     // rail menu.
@@ -29041,19 +28972,6 @@ void ApplyPendingStart() {
                 next->userName != g_start.userName;
     g_start = std::move(*next);
     g_startRead = true;
-    g_allAppsWindows = g_start.allApps;
-    bool shown = g_layout.allApps;
-    if (ReconcileAllApps()) {
-        bool show = g_layout.allApps;
-        // Back to what shows, as ShowAllApps acts only on a change from it.
-        g_layout.allApps = shown;
-        if (show != shown) {
-            // No slide, as Start is likely hidden while Settings is in front.
-            ShowAllApps(show, false);
-        } else if (g_layoutLoaded) {
-            SaveLayout();
-        }
-    }
     if (rail) {
         RebuildRail();
     }

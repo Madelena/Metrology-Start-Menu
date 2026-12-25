@@ -312,7 +312,7 @@ differ from their default:
 ```json
 {
   "version": 1, "columns": 2, "cells": 6,
-  "allApps": true, "allAppsWindows": true,
+  "allApps": true,
   "theme": "automatic", "backgroundPicture": "",
   "groups": [
     { "name": "Life at a glance", "column": 0, "tiles": [
@@ -399,9 +399,8 @@ that Start also changes"). `LayoutFromJson` marks each one the file lacks
 in `unset`, ignoring the `*Setting` last-seen keys older versions wrote,
 and `MigrateSettings` fills those once from the old Windhawk values
 (`ReadOldSettings`, `CopyOldSettings`); `LoadLayout`, `EnsureLayout` and
-`Inject` call it. `ReconcileAllApps` keeps the All apps choice in step with
-Windows' `ShowAllAppsSection`, run by `LoadLayout` and
-`ApplyPendingStart`.
+`Inject` call it. The All apps choice is the mod's own, in `allApps`;
+Windows' `ShowAllAppsSection` is neither read nor written (#134).
 
 
 
@@ -450,8 +449,7 @@ Windows' `ShowAllAppsSection`, run by `LoadLayout` and
   `RequestTaskbarPin` queues a change (see CLAUDE.md, "Taskbar pinning").
 - **Start settings.** `WatchStartSettings` arms notifications on the
   registry keys; the worker reads them (`ReadStartSettings`), and
-  `ApplyPendingStart` rebuilds the rail (`RebuildRail`) and reconciles the
-  All apps list. A hamburger click writes back (`WriteAllAppsSetting`).
+  `ApplyPendingStart` rebuilds the rail (`RebuildRail`).
 - **Power menu.** `ShowPowerMenu` looks for Windows' own in Start's hidden
   tree (`FindStartFlyout`, `SearchStartTree`), logging a survey of the tree
   when it is not there (`SurveyStartTree`), and otherwise fills the mod's

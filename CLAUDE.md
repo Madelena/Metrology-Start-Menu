@@ -109,11 +109,10 @@ registry storage (`ReadOldSettings`). Tiles per group is layout.json's
 `cells`, which always held the old setting's value, so only a layout saved
 before `cells` existed takes it.
 
-Windows' own All apps option is the one setting kept in two places:
-`ReconcileAllApps` keeps the hamburger button in step with it, and the
-button also writes it. A layout saved before the mod followed that option
-keeps its choice and writes it to Windows, and Windows' value wins on first
-sight only when there is no layout yet.
+Windows' own All apps option (`ShowAllAppsSection`) is not followed: the
+hamburger button's choice lives only in layout.json's `allApps`. The mod
+used to read and write Windows' value, which the windhawk-mods review
+refused, as the write outlived the mod (#134).
 
 ## Design rules
 
