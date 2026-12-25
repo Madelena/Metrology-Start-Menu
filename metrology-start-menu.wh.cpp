@@ -2,8 +2,9 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         1.0.0
+// @version         1.0.1
 // @author          Madelena
+// @github          https://github.com/Madelena
 // @license         MIT
 // @include         StartMenuExperienceHost.exe
 // @include         SearchHost.exe
@@ -14,6 +15,8 @@
 // ==WindhawkModReadme==
 /*
 # Metrology Start Menu
+
+![Metrology Start Menu](https://raw.githubusercontent.com/Madelena/Metrology-Start-Menu/main/_docs/images/metrology-start-poster.gif)
 
 A Windows 10 style Start menu for Windows 11: tile groups in columns, four
 tile sizes, drag and drop, live tiles and RSS tiles.
@@ -47,6 +50,17 @@ tile sizes, drag and drop, live tiles and RSS tiles.
   is free; the width stops at whole group columns.
 - Full screen mode, turned on and off with Full screen in the tile area's
   right-click menu, covers the screen above the taskbar, as in Windows 10.
+
+## What it reads, fetches and saves
+
+- Reads the Windows notification database, for apps' live tiles, and
+  Steam's local library and play times, for Steam tiles. It sends none of
+  this anywhere.
+- Goes online only for the feeds, calendars and website tiles you add, the
+  pictures they and live tiles point to, and Steam's public news and art
+  for the games on your Steam tiles.
+- Saves your layout to `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`, and
+  a log file only when Troubleshooting > Write a log file is on.
 */
 // ==/WindhawkModReadme==
 
@@ -1634,12 +1648,10 @@ bool RotateLog(std::wstring const& path, ULONGLONG maxBytes) {
 
 
 // FILE LOGGER
-// Logs a printf-style line to Windhawk when its Debug logging is on, and
-// appends it to g_logPath when the Write a log file setting is on, kept under
-// kLogMaxBytes (RotateLog); formats nothing when both are off.
+// Logs a printf-style line to Windhawk, and appends it to g_logPath when the
+// Write a log file setting is on, kept under kLogMaxBytes (RotateLog).
 void Log(const wchar_t* format, ...) {
-    // Wh_Log's own switch, read here so an unwanted line is never formatted.
-    bool toWindhawk = !g_unloaded && InternalWh_IsLogEnabled(InternalWhModPtr);
+    bool toWindhawk = !g_unloaded;
     bool toFile = g_logToFile && !g_logPath.empty();
     if (!toWindhawk && !toFile) {
         return;
@@ -3417,7 +3429,8 @@ bool ResolvePinHelper() {
         return resolved == 1;
     }
     HMODULE broker = GetModuleHandleW(L"windows.internal.shell.broker.dll");
-    WindhawkUtils::SYMBOL_HOOK hooks[] = {
+    // Symbols of windows.internal.shell.broker.dll, resolved, not hooked.
+    WindhawkUtils::SYMBOL_HOOK shellBrokerDllHooks[] = {
         {{L"?SetTaskbarPin@TaskbarPinHelper@@YAJPEAUIShellItem@@_N"
           L"W4PINNEDLISTMODIFYCALLER@@1@Z"},
          &g_setTaskbarPin},
@@ -3429,7 +3442,8 @@ bool ResolvePinHelper() {
     WH_HOOK_SYMBOLS_OPTIONS options{sizeof(options)};
     options.noUndecoratedSymbols = TRUE;
     bool found = broker &&
-                 WindhawkUtils::HookSymbols(broker, hooks, ARRAYSIZE(hooks),
+                 WindhawkUtils::HookSymbols(broker, shellBrokerDllHooks,
+                                            ARRAYSIZE(shellBrokerDllHooks),
                                             &options) &&
                  g_setTaskbarPin && g_canPinToTaskbar && g_isPinnedToTaskbar;
     resolved = found ? 1 : 0;
