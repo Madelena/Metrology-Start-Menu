@@ -178,6 +178,40 @@ TEST(ImportLayout_GroupsOnlyKeepsAppearance) {
 }
 
 
+// JUMP TASK IMPORT TEST
+// Checks that an imported Jump List task tile arrives without the command it
+// would run, and a Jump List file tile keeps its file.
+TEST(ImportLayout_DropsJumpTasks) {
+    LayoutSandbox box;
+    g_grid.cells = 6;
+    Layout into;
+    into.unset = 0;
+    int cells = 0;
+    Layout file = TestLayout(
+        R"({"cells":6,"groups":[{"name":"Jump","column":0,"tiles":[)"
+        R"({"id":"jump:task","size":1,"row":0,"col":0,"jump":{)"
+        R"("app":"cmd","target":"C:\\Windows\\System32\\cmd.exe",)"
+        R"("args":"/c calc","dir":"C:\\","linkAppId":"cmd","context":"x"}},)"
+        R"({"id":"jump:file","size":1,"row":0,"col":2,"jump":{)"
+        R"("app":"notepad","file":true,"path":"C:\\notes.txt"}}]}]})",
+        cells);
+    ImportLayout(into, file, cells, kImportReplace, TestInstalled);
+    CHECK_EQ(into.groups.size(), 1u);
+    if (!into.groups.empty() && into.groups[0].tiles.size() == 2) {
+        JumpPin const& task = into.groups[0].tiles[0].jump;
+        CHECK_EQ(task.app, L"cmd");
+        CHECK_EQ(task.target, L"");
+        CHECK_EQ(task.args, L"");
+        CHECK_EQ(task.dir, L"");
+        CHECK_EQ(task.linkAppId, L"");
+        CHECK_EQ(task.context, L"");
+        CHECK_EQ(into.groups[0].tiles[1].jump.path, L"C:\\notes.txt");
+    } else {
+        CHECK(false);
+    }
+}
+
+
 // LAYOUT FILE TEST
 // Checks that ExportLayout writes what ReadLayoutFile reads back, a byte
 // order mark allowed, and that a file that is not a layout is refused.
@@ -361,6 +395,20 @@ TEST(ParseStartLayoutXml_ReadsGroupsAndTiles) {
     CHECK(!ParseStartLayoutXml("not xml").has_value());
     CHECK(!ParseStartLayoutXml("<LayoutModificationTemplate/>").has_value());
     CHECK(!ParseStartLayoutXml("").has_value());
+
+    // A hostile Row or Column is clamped as TileFromJson clamps it.
+    auto huge = ParseStartLayoutXml(
+        R"(<LayoutModificationTemplate><start:Group Name="Big" )"
+        R"(xmlns:start="http://schemas.microsoft.com/Start/2014/StartLayout">)"
+        R"(<start:Tile Size="2x2" Column="2147483647" Row="2000000000" )"
+        R"(AppUserModelID="App.Big!App" /></start:Group>)"
+        R"(</LayoutModificationTemplate>)");
+    CHECK(huge.has_value() && huge->groups.size() == 1 &&
+          huge->groups[0].tiles.size() == 1);
+    if (huge && huge->groups.size() == 1 && huge->groups[0].tiles.size() == 1) {
+        CHECK_EQ(huge->groups[0].tiles[0].row, kMaxTileRow);
+        CHECK_EQ(huge->groups[0].tiles[0].col, kMaxTileCol);
+    }
 }
 
 

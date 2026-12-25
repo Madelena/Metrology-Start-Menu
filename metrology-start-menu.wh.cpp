@@ -2,7 +2,7 @@
 // @id              metrology-start-menu
 // @name            Metrology Start Menu
 // @description     Replaces the Windows 11 Start menu with a Windows 10 style one: tile groups, four tile sizes, drag and drop, live tiles
-// @version         1.0.1
+// @version         1.0.3
 // @author          Madelena
 // @github          https://github.com/Madelena
 // @license         MIT
@@ -56,9 +56,17 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - Reads the Windows notification database, for apps' live tiles, and
   Steam's local library and play times, for Steam tiles. It sends none of
   this anywhere.
-- Goes online only for the feeds, calendars and website tiles you add, the
-  pictures they and live tiles point to, and Steam's public news and art
-  for the games on your Steam tiles.
+- Goes online only for tiles that need it, and sends no credentials. Its
+  requests carry the user agent `MetrologyStartMenu/<version>`.
+  - Feeds and calendars you add, refreshed on the interval set under Live
+    tiles.
+  - Website tiles: the page, its web app manifest and up to 8 icons, from
+    any host the page names; the site's own feed is added to the tile.
+  - Pictures that feeds, apps' notifications, custom tile icons and the
+    background picture point to.
+  - Steam tiles: news from `store.steampowered.com` and art missing from
+    Steam's local cache from `shared.akamai.steamstatic.com`.
+- Network use is turned on and off per tile, under Customize tile.
 - Saves your layout to `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`, and
   a log file only when Troubleshooting > Write a log file is on.
 */
@@ -69,64 +77,64 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - liveTiles:
   - flipSeconds: 6
     $name: Flip interval (seconds)
-    $description: How long each live tile face shows. Default: 6
+    $description: "How long each live tile face shows. Default: 6"
     #! $min: 2
     #! $max: 60
   - notificationPollSeconds: 10
     $name: Notification check interval (seconds)
-    $description: How often tiles check for new notifications. Default: 10
+    $description: "How often tiles check for new notifications. Default: 10"
     #! $min: 2
     #! $max: 300
   - recentToasts: 5
     $name: Notifications per tile
-    $description: Recent notifications a live tile takes turns showing. Default: 5
+    $description: "Recent notifications a live tile takes turns showing. Default: 5"
     #! $min: 1
     #! $max: 20
   - feedRefreshMinutes: 15
     $name: RSS refresh interval (minutes)
-    $description: How often feeds and calendars refresh. Default: 15
+    $description: "How often feeds and calendars refresh. Default: 15"
     #! $min: 1
     #! $max: 1440
   - steamNewsDays: 7
     $name: Steam news age limit (days)
-    $description: How long Steam news stays on a tile. Default: 7
+    $description: "How long Steam news stays on a tile. Default: 7"
     #! $min: 1
     #! $max: 365
   $name: Live tiles
 - dimensions:
   - tileSize: 48
     $name: Small tile size (px)
-    $description: The size every larger tile grows from. Default: 48
+    $description: "The size every larger tile grows from. Default: 48"
     #! $min: 24
     #! $max: 120
   - tileGap: 4
     $name: Gap between tiles (px)
-    $description: Space between tiles in a group. Default: 4
+    $description: "Space between tiles in a group. Default: 4"
     #! $min: 1
     #! $max: 24
   - groupColumnGap: 32
     $name: Gap between group columns (px)
-    $description: Space between group columns. Default: 32
+    $description: "Space between group columns. Default: 32"
     #! $min: 1
     #! $max: 160
   - groupGap: 24
     $name: Gap between groups (px)
-    $description: Space below each group. Default: 24
+    $description: "Space below each group. Default: 24"
     #! $min: 8
     #! $max: 96
   - edgePadding: 0
     $name: Start edge padding (px)
-    $description: Space between Start and the screen edges. Default: 0
+    $description: "Space between Start and the screen edges. Default: 0"
     #! $min: 0
     #! $max: 200
   - tileNameFontSize: 12
     $name: Tile name font size (px)
-    $description: Default: 12
+    $description: "Default: 12"
     #! $min: 8
     #! $max: 32
   - tileNameFontWeight: normal
     $name: Tile name font weight
-    $description: Default: Regular
+    $description: "Default: Regular"
     $options:
       - light: Light
       - semilight: Semilight
@@ -135,12 +143,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
       - bold: Bold
   - liveHeadingFontSize: 15
     $name: Live face heading font size (px)
-    $description: Headlines on live faces, such as an RSS item's title. Default: 15
+    $description: "Headlines on live faces, such as an RSS item's title. Default: 15"
     #! $min: 8
     #! $max: 32
   - liveHeadingFontWeight: semibold
     $name: Live face heading font weight
-    $description: Headlines on live faces. Default: Semibold
+    $description: "Headlines on live faces. Default: Semibold"
     $options:
       - light: Light
       - semilight: Semilight
@@ -149,12 +157,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
       - bold: Bold
   - liveTextFontSize: 12
     $name: Live face text font size (px)
-    $description: Captions, descriptions and notes on live faces. Default: 12
+    $description: "Captions, descriptions and notes on live faces. Default: 12"
     #! $min: 8
     #! $max: 32
   - liveTextFontWeight: normal
     $name: Live face text font weight
-    $description: Captions, descriptions and notes on live faces. Default: Regular
+    $description: "Captions, descriptions and notes on live faces. Default: Regular"
     $options:
       - light: Light
       - semilight: Semilight
@@ -163,12 +171,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
       - bold: Bold
   - groupNameFontSize: 14
     $name: Group name font size (px)
-    $description: Default: 14
+    $description: "Default: 14"
     #! $min: 8
     #! $max: 32
   - groupNameFontWeight: normal
     $name: Group name font weight
-    $description: Default: Regular
+    $description: "Default: Regular"
     $options:
       - light: Light
       - semilight: Semilight
@@ -177,12 +185,12 @@ tile sizes, drag and drop, live tiles and RSS tiles.
       - bold: Bold
   - allAppsFontSize: 14
     $name: All apps list font size (px)
-    $description: Letter headers scale with it. Default: 14
+    $description: "Letter headers scale with it. Default: 14"
     #! $min: 8
     #! $max: 32
   - allAppsFontWeight: normal
     $name: All apps list font weight
-    $description: Default: Regular
+    $description: "Default: Regular"
     $options:
       - light: Light
       - semilight: Semilight
@@ -193,21 +201,21 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - position:
   - startPosition: startButton
     $name: Position
-    $description: Where Start opens. Default: Start button
+    $description: "Where Start opens. Default: Start button"
     $options:
       - startButton: Start button
       - windows: Windows default
       - fixed: Fixed position
   - horizontalPosition: left
     $name: Horizontal position
-    $description: Used when Position is Fixed position. Default: Left
+    $description: "Used when Position is Fixed position. Default: Left"
     $options:
       - left: Left
       - center: Center
       - right: Right
   - verticalPosition: bottom
     $name: Vertical position
-    $description: Used when Position is Fixed position. Default: Bottom
+    $description: "Used when Position is Fixed position. Default: Bottom"
     $options:
       - bottom: Bottom
       - middle: Middle
@@ -216,19 +224,19 @@ tile sizes, drag and drop, live tiles and RSS tiles.
 - fullScreenMode:
   - fullScreenTileScale: 125
     $name: Tile scale (%)
-    $description: How much larger tiles are in full screen mode. Default: 125
+    $description: "How much larger tiles are in full screen mode. Default: 125"
     #! $min: 100
     #! $max: 200
   - fullScreenAppColumns: 3
     $name: All apps columns
-    $description: Columns in the full screen All apps view. Default: 3
+    $description: "Columns in the full screen All apps view. Default: 3"
     #! $min: 1
     #! $max: 6
   $name: Full screen mode
 - troubleshooting:
   - logFile: false
     $name: Write a log file
-    $description: Save a log to send with a bug report. Default: off
+    $description: "Save a log to send with a bug report. Default: off"
   $name: Troubleshooting
 */
 // ==/WindhawkModSettings==
@@ -757,7 +765,9 @@ std::atomic<bool> g_unloading{false};
 // Set once Wh_ModUninit returns, after which Windhawk's API must not be called
 // by leftover handlers still running in this pinned DLL (Wh_ModInit).
 std::atomic<bool> g_unloaded{false};
-std::thread g_worker;
+// No destructor: when Start exits without Wh_ModUninit, a joinable thread's
+// would call std::terminate. The same holds for every std::thread global.
+[[clang::no_destroy]] std::thread g_worker;
 Settings g_settings;
 
 
@@ -2660,12 +2670,26 @@ struct ImportResult {
 };
 
 
+// JUMP TASK FORGETTER
+// Forgets a Jump List tile's saved task, so a task from an imported file runs
+// only once the user pins it again from the app's own Jump List.
+void ForgetJumpTask(Tile& t) {
+    JumpPin& jump = t.jump;
+    jump.target.clear();
+    jump.args.clear();
+    jump.dir.clear();
+    jump.linkAppId.clear();
+    jump.context.clear();
+}
+
+
 // THE LAYOUT IMPORTER
 // Imports `from`, its tiles arranged for `cells` across a group, into `into`
 // as `mode` says, leaving out tiles whose app `installed` denies (Replace
 // keeps one the file already hid as missing) and, with Add, apps `into`
 // pins, repacking each group that lost a tile or changed cells and dropping
-// any left empty.
+// any left empty; Jump List tiles keep their files but not their tasks
+// (ForgetJumpTask).
 ImportResult ImportLayout(Layout& into, Layout from, int cells, int mode,
                           std::function<bool(std::wstring const&)> const& installed) {
     ImportResult result;
@@ -2691,6 +2715,7 @@ ImportResult ImportLayout(Layout& into, Layout from, int cells, int mode,
         // if its app is installed, at its cell.
         for (auto* list : {&g.tiles, &g.missing}) {
             for (auto& t : *list) {
+                ForgetJumpTask(t);
                 // Still waiting for its app, as ReconcileMissingTiles left it.
                 if (mode == kImportReplace && list == &g.missing &&
                     !installed(t.id)) {
@@ -3367,7 +3392,7 @@ std::mutex g_taskbarMutex;
 std::deque<TaskbarTask> g_taskbarQueue;
 std::map<std::wstring, TaskbarState> g_taskbarStates;
 HANDLE g_taskbarWake = nullptr;
-std::thread g_taskbarThread;
+[[clang::no_destroy]] std::thread g_taskbarThread;
 // 1 once the taskbar thread holds the pin surface, 0 if it could not get it,
 // -1 before it tried; the menus offer the taskbar items only at 1.
 std::atomic<int> g_pinSurface{-1};
@@ -3429,8 +3454,8 @@ bool ResolvePinHelper() {
         return resolved == 1;
     }
     HMODULE broker = GetModuleHandleW(L"windows.internal.shell.broker.dll");
-    // Symbols of windows.internal.shell.broker.dll, resolved, not hooked.
-    WindhawkUtils::SYMBOL_HOOK shellBrokerDllHooks[] = {
+    // windows.internal.shell.broker.dll
+    WindhawkUtils::SYMBOL_HOOK shellBrokerHooks[] = {
         {{L"?SetTaskbarPin@TaskbarPinHelper@@YAJPEAUIShellItem@@_N"
           L"W4PINNEDLISTMODIFYCALLER@@1@Z"},
          &g_setTaskbarPin},
@@ -3442,8 +3467,8 @@ bool ResolvePinHelper() {
     WH_HOOK_SYMBOLS_OPTIONS options{sizeof(options)};
     options.noUndecoratedSymbols = TRUE;
     bool found = broker &&
-                 WindhawkUtils::HookSymbols(broker, shellBrokerDllHooks,
-                                            ARRAYSIZE(shellBrokerDllHooks),
+                 WindhawkUtils::HookSymbols(broker, shellBrokerHooks,
+                                            ARRAYSIZE(shellBrokerHooks),
                                             &options) &&
                  g_setTaskbarPin && g_canPinToTaskbar && g_isPinnedToTaskbar;
     resolved = found ? 1 : 0;
@@ -5534,7 +5559,7 @@ std::set<std::wstring> g_thumbIds;
 std::atomic<bool> g_thumbsChanged{false};
 // Windows' recent items setting as last read (TrackDocsOn).
 std::atomic<bool> g_trackDocs{true};
-std::thread g_jumpThread;
+[[clang::no_destroy]] std::thread g_jumpThread;
 
 
 // RECENT ITEMS CHECKER
@@ -7924,7 +7949,8 @@ int IcsOffset(std::wstring const& v) {
 
 
 // ICS RULE PARSER
-// Parses an RRULE value; parts it does not know, such as BYHOUR, are left out.
+// Parses an RRULE value; parts it does not know, such as BYHOUR, are left out,
+// as are out-of-range and repeated list items.
 IcsRule IcsParseRule(std::wstring const& v) {
     IcsRule r;
     // Finds a weekday code's number, Monday 0, -1 for none.
@@ -7976,8 +8002,12 @@ IcsRule IcsParseRule(std::wstring const& v) {
                 std::wstring_view code(item);
                 if (code.size() >= 2) code.remove_prefix(code.size() - 2);
                 int wd = weekday(code);
-                if (wd >= 0) {
-                    r.byDay.emplace_back(_wtoi(item.c_str()), wd);
+                int ord = _wtoi(item.c_str());
+                std::pair<int, int> day{ord, wd};
+                if (wd >= 0 && ord >= -53 && ord <= 53 &&
+                    std::find(r.byDay.begin(), r.byDay.end(), day) ==
+                        r.byDay.end()) {
+                    r.byDay.push_back(day);
                 }
             });
         } else if (key == L"BYMONTHDAY" || key == L"BYMONTH" ||
@@ -7985,8 +8015,15 @@ IcsRule IcsParseRule(std::wstring const& v) {
             auto& out = key == L"BYMONTH"      ? r.byMonth
                         : key == L"BYSETPOS"   ? r.bySetPos
                                                : r.byMonthDay;
+            int low = key == L"BYMONTH" ? 1 : key == L"BYSETPOS" ? -366 : -31;
+            int high = key == L"BYMONTH" ? 12 : key == L"BYSETPOS" ? 366 : 31;
+            // In range and once each, so a hostile rule's lists stay short.
             list(value, [&](std::wstring const& item) {
-                if (int n = _wtoi(item.c_str())) out.push_back(n);
+                int n = _wtoi(item.c_str());
+                if (n && n >= low && n <= high &&
+                    std::find(out.begin(), out.end(), n) == out.end()) {
+                    out.push_back(n);
+                }
             });
         }
     }
@@ -8025,10 +8062,13 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
         return std::any_of(r.byDay.begin(), r.byDay.end(),
                            [&](auto const& p) { return p.second == wd; });
     };
+    // The list matching this period did, charged to `budget` with its days.
+    int64_t work = 0;
     // Picks the BYDAY days among `len` days from day `first`, ordinals
     // counting within that span.
     auto byDayIn = [&](int64_t first, int len) {
         std::vector<int64_t> picked;
+        work += (int64_t)r.byDay.size();
         for (auto const& [ord, wd] : r.byDay) {
             int64_t firstWd = first + (wd - IcsWeekday(first) + 7) % 7;
             int n = (int)((first + len - 1 - firstWd) / 7) + 1;
@@ -8061,6 +8101,7 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
             if (r.byMonthDay.empty()) {
                 picked = weekdays;
             } else {
+                work += (int64_t)(picked.size() * weekdays.size());
                 std::erase_if(picked, [&](int64_t d) {
                     return std::find(weekdays.begin(), weekdays.end(), d) ==
                            weekdays.end();
@@ -8142,7 +8183,8 @@ void IcsRecur(IcsRule const& r, int64_t start, int64_t limit,
             }
         }
         if (periodStart * 86400 > limit) return;
-        if (budget && (*budget -= 1 + (int64_t)days.size()) < 0) return;
+        if (budget && (*budget -= 1 + work + (int64_t)days.size()) < 0) return;
+        work = 0;
         std::sort(days.begin(), days.end());
         days.erase(std::unique(days.begin(), days.end()), days.end());
         if (!r.bySetPos.empty()) {
@@ -9872,7 +9914,7 @@ using NowPlayingMap = std::map<std::wstring, NowPlaying>;  // by tile id
 std::shared_ptr<NowPlayingMap> g_pendingMedia;
 // Set while the session manager cannot be reached, for SourceStatus.
 std::atomic<bool> g_mediaUnavailable{false};
-std::thread g_mediaThread;
+[[clang::no_destroy]] std::thread g_mediaThread;
 // How long any one media call may take before it is given up.
 constexpr auto kMediaWait = std::chrono::seconds(3);
 
@@ -10432,7 +10474,7 @@ std::shared_ptr<FilesSnapshot> g_pendingFiles;
 // Set by RequestFilesRead, as Start opens.
 std::atomic<bool> g_filesAsked{false};
 HANDLE g_filesWake = nullptr;
-std::thread g_filesThread;
+[[clang::no_destroy]] std::thread g_filesThread;
 
 
 // GALLERY KEY BUILDER
@@ -24634,8 +24676,14 @@ std::optional<Win10Layout> ParseStartLayoutXml(std::string const& bytes) {
             }
             if (!inFolder) {
                 std::wstring row = Attr(el, L"Row"), col = Attr(el, L"Column");
-                tile.row = row.empty() ? -1 : std::max(0, _wtoi(row.c_str()));
-                tile.col = col.empty() ? -1 : std::max(0, _wtoi(col.c_str()));
+                // Clamped as TileFromJson clamps, so a huge Row cannot stall
+                // ArrangeTiles.
+                tile.row = row.empty() ? -1
+                                       : std::clamp(_wtoi(row.c_str()), 0,
+                                                    kMaxTileRow);
+                tile.col = col.empty() ? -1
+                                       : std::clamp(_wtoi(col.c_str()), 0,
+                                                    kMaxTileCol);
             }
             group.tiles.push_back(std::move(tile));
         };
@@ -25101,8 +25149,9 @@ std::vector<Group> BuildWin10Groups(Win10Layout const& layout,
             n++;
             if (id.empty()) continue;
             Tile tile = NewTile(id, t.size);
-            tile.row = t.row;
-            tile.col = t.col;
+            // A saved grid is read as untrusted as the XML (ParseTileGrid).
+            tile.row = std::clamp(t.row, -1, kMaxTileRow);
+            tile.col = std::clamp(t.col, -1, kMaxTileCol);
             g.tiles.push_back(std::move(tile));
         }
         groups.push_back(std::move(g));
@@ -27105,7 +27154,7 @@ struct StartGeometry {
 std::mutex g_buttonMutex;
 std::map<HMONITOR, RECT> g_buttonRects;
 HANDLE g_buttonWake = nullptr;
-std::thread g_buttonThread;
+[[clang::no_destroy]] std::thread g_buttonThread;
 // CLSID_CUIAutomation, spelled out as MinGW's uuid library may not define it.
 constexpr GUID kClsidCuiAutomation = {
     0xff48dba4, 0x60ef, 0x4201, {0xaa, 0x87, 0x54, 0x10, 0x3e, 0xef, 0x59, 0x4e}};
@@ -29500,9 +29549,13 @@ void DropInjection(bool keepDialog) {
     ForgetGlass(true);
     g_plateBrush = nullptr;
     for (auto& theme : g_shadows) theme[0] = theme[1] = nullptr;
+    DropBackdrop();
+    if (g_pictureRetryTimer) {
+        g_pictureRetryTimer.Stop();
+        g_pictureRetryTimer = nullptr;
+    }
     g_root = nullptr;
     g_dragSource = nullptr;
-    g_tintLayer = nullptr;
     g_frameStroke = nullptr;
     g_focusSink = nullptr;
     g_appColumn = nullptr;
@@ -29512,15 +29565,10 @@ void DropInjection(bool keepDialog) {
     g_railViews = nullptr;
     g_tileScroll = nullptr;
     g_companionButton = nullptr;
-    g_blurHost = nullptr;
-    g_backdropSprite = nullptr;
     g_tileBlurFactory = nullptr;
     g_tileBlurFailed = false;
-    g_backdropAsked = -1;
-    g_backdropPicture.clear();
     g_pictureTint = nullptr;
     g_frameClip = nullptr;
-    g_backdropClip = nullptr;
     g_appList = nullptr;
     g_appScroll = nullptr;
     g_jumpOverlay = nullptr;
@@ -29904,7 +29952,7 @@ HANDLE g_searchWake = nullptr;
 // How far below Search's visible panel its window reaches in DIPs: its
 // shadow's 12 plus a 12 DIP TaskbarMargin, measured on build 26300.
 constexpr double kSearchBottomInset = 24;
-std::thread g_searchThread;
+[[clang::no_destroy]] std::thread g_searchThread;
 constexpr UINT_PTR kSearchTimer = 0x4D53;
 constexpr UINT kSearchTimerMs = 500;
 

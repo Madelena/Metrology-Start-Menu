@@ -181,6 +181,19 @@ TEST(IcsParseRule_ReadsParts) {
     CHECK_EQ(r.freq, 0);
     CHECK_EQ(r.interval, 1);
     CHECK_EQ(r.count, 1);
+
+    // A hostile rule's long lists shrink to their distinct in-range items.
+    std::wstring days, monthDays;
+    for (int i = 0; i < 5000; i++) {
+        days += L"MO,";
+        monthDays += L"1,";
+    }
+    r = IcsParseRule(L"FREQ=MONTHLY;BYDAY=" + days + L"99MO,-54TU;BYMONTHDAY=" +
+                     monthDays + L"32,-32;BYMONTH=0,13,12;BYSETPOS=367");
+    CHECK_EQ(r.byDay.size(), 1u);
+    CHECK(r.byMonthDay == std::vector<int>({1}));
+    CHECK(r.byMonth == std::vector<int>({12}));
+    CHECK(r.bySetPos.empty());
 }
 
 
