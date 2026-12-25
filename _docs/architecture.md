@@ -129,21 +129,17 @@ thread waits on the UI. Pixels cross as bytes in an `AppEntry` or
 `JumpThumb`, since only the UI thread can make XAML objects. Events raised
 elsewhere hop on through `g_dispatcher`.
 
-**Unloading.** `Wh_ModUninit` sets `g_unloading`, closes web requests in
-flight (`CancelHttp`), joins every thread, then runs `Remove` on the UI
-thread. `Remove` takes out the root, restores
-Start's children and overridden properties, stops the timers, detaches tile
-callbacks (`DetachTileCallbacks`) and revokes every event handler `ON`
-attached (`RevokeHandlers`). When
-`RunFromWindowThread` cannot reach the UI thread, the flip timer's first
-tick after `Wh_ModUninit` returns runs `Remove` instead (`FinishUnload`),
-leaving Start's children hidden and placed if a newer copy of the mod has
-injected by then. Until then the timer does nothing, and `Inject` returns at
-once, so a worker pass begun before the unload cannot rebuild the UI.
+**Unloading.** `Wh_ModUninit` sets `g_unloading` and `g_unloadEvent`,
+closes web requests in flight (`CancelHttp`), joins every thread, including
+`RunDetached`'s, whose file dialogs it closes (`JoinDetached`), then runs
+`Remove` on the UI thread. `Remove` takes out the root, restores Start's
+children and overridden properties, stops the timers, detaches tile
+callbacks (`DetachTileCallbacks`) and revokes every event handler `ON` or
+`TrackRouted` attached (`RevokeHandlers`). When `RunFromWindowThread` cannot
+reach the UI thread, `RemoveThroughDispatcher` tries Start's dispatcher.
 `Wh_ModUninit` then cancels async operations (`CancelOps`) and waits up to
-3s for handlers, dispatcher calls and effects to be released
-(`WaitInFlight`). It pins the DLL only when `Remove` did not run or that wait
-timed out; see CLAUDE.md, "Unloading".
+5s for handler delegates, dispatcher calls and effects to be released
+(`WaitInFlight`). Nothing pins the DLL; see CLAUDE.md, "Unloading".
 
 
 
@@ -536,7 +532,7 @@ calendars added to a tile, and a Steam tile's news (`SteamNewsUrl`).
   to `kDescriptionMax`. A `FeedLook` says how a feed's faces look;
   `WriteFeedLook` saves only what differs from the default.
 - **ICS calendars.** The key is `ics:` and an https URL (`CalendarUrl`),
-  and only its host is logged (`CalendarHost`). `FetchCalendar` calls
+  and only its host is logged (`FeedHost`). `FetchCalendar` calls
   `IcsEvents` for the occurrences from a day ago to 8 days ahead:
   `IcsLines` unfolds the text, `IcsParseRule` and `IcsRecur` expand
   `RRULE`s, `EXDATE`, `RDATE` and `RECURRENCE-ID` adjust them, and

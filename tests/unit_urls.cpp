@@ -121,20 +121,20 @@ TEST(CalendarUrl_HttpsAndWebcalOnly) {
 }
 
 
-// CALENDAR HOST TEST
-// Checks that CalendarHost and SiteHost keep only the host, without
+// FEED HOST TEST
+// Checks that FeedHost and SiteHost keep only the host, without
 // credentials, and SiteHost without "www." or a port.
-TEST(CalendarHost_AndSiteHost) {
-    CHECK_EQ(CalendarHost(L"ics:https://calendar.google.com/ical/secret/basic.ics"),
+TEST(FeedHost_AndSiteHost) {
+    CHECK_EQ(FeedHost(L"ics:https://calendar.google.com/ical/secret/basic.ics"),
              L"calendar.google.com");
-    CHECK_EQ(CalendarHost(L"https://user:pw@Host.com:8443/p?q#f"), L"Host.com:8443");
-    CHECK_EQ(CalendarHost(L"host.com"), L"host.com");
+    CHECK_EQ(FeedHost(L"https://user:pw@Host.com:8443/p?q#f"), L"Host.com:8443");
+    CHECK_EQ(FeedHost(L"host.com"), L"host.com");
     CHECK_EQ(SiteHost(L"https://WWW.Example.com:8080/x"), L"example.com");
     CHECK_EQ(SiteHost(L"https://user:pw@host.com/p"), L"host.com");
     CHECK_EQ(SiteHost(L"https://[::1]:8080/"), L"[::1]:8080");
     CHECK_EQ(SiteHost(L"https://"), L"");
     CHECK_EQ(FeedLogName(L"ics:https://host/secret.ics"), L"calendar at host");
-    CHECK_EQ(FeedLogName(L"https://host/feed"), L"https://host/feed");
+    CHECK_EQ(FeedLogName(L"https://host/feed?token=x"), L"feed at host");
 }
 
 
