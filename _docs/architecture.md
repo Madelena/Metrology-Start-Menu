@@ -136,10 +136,11 @@ closes web requests in flight (`CancelHttp`), joins every thread, including
 children and overridden properties, stops the timers, detaches tile
 callbacks (`DetachTileCallbacks`) and revokes every event handler `ON` or
 `TrackRouted` attached (`RevokeHandlers`). When `RunFromWindowThread` cannot
-reach the UI thread, `RemoveThroughDispatcher` tries Start's dispatcher.
-`Wh_ModUninit` then cancels async operations (`CancelOps`) and waits up to
-5s for handler delegates, dispatcher calls and effects to be released
-(`WaitInFlight`). Nothing pins the DLL; see CLAUDE.md, "Unloading".
+reach the UI thread, `RemoveThroughDispatcher` queues it on Start's
+dispatcher instead. `Wh_ModUninit` then cancels async operations
+(`CancelOps`) and waits, with no timeout, for that call, handler delegates,
+dispatcher calls and effects to be released (`WaitInFlight`). Nothing pins
+the DLL; see CLAUDE.md, "Unloading".
 
 
 
