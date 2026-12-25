@@ -324,9 +324,18 @@ update breaks something.
   `StartHeightReflow` group's `FullHeight` also sets Margin and Padding.
 - **Unloading:** XAML releases a removed tree's event handlers on a later
   tick, as late as Start's next opening, and each release calls into the DLL
-  that made them. Unmapping the DLL first crashed Start on every deploy, so
-  `Wh_ModInit` pins it, and code that can still run after `Wh_ModUninit` must
+  that made them. Unmapping the DLL with them attached crashed Start on every
+  deploy, so the DLL used to be pinned. Now every handler goes through `ON`,
+  which records it for `RevokeHandlers`; dispatcher calls go through `Post`,
+  async operations through `TrackOp`, and detached threads through
+  `RunDetached`, which holds a DLL reference. A handler attached directly
+  is a crash on unload. `Wh_ModUninit` waits for all of it
+  (`WaitInFlight`) and pins the DLL only when `Remove` did not run or the
+  wait timed out (#129). Code that can still run after `Wh_ModUninit` must
   check `g_unloading`.
+- **Weak references to event sources:** `winrt::make_weak` of a source that
+  is not a `DependencyObject` crashed Start inside `from_com_ref` instead of
+  throwing, so `TrackHandler` holds such sources strongly.
 - **Weak references:** XAML drops the WinRT wrapper of an element with no
   event handlers of its own, so a `winrt::make_weak` of it, such as a
   label or a TextBlock, resolves to null and the update silently does
