@@ -21,7 +21,7 @@ $ModId = 'metrology-start-menu'
 # Written only while the Write a log file setting is on (LogFilePath).
 $UserSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
 $LogFile = Join-Path $env:ProgramData "Windhawk\Engine\ModsWritable\mod-storage\$ModId\$UserSid\start.log"
-$Layout = Join-Path $env:LOCALAPPDATA 'MetrologyStartMenu\layout.json'
+$Layout = Join-Path $env:ProgramData "Windhawk\Engine\ModsWritable\mod-storage\$ModId\$UserSid\data\layout.json"
 $script:Failures = @()
 
 

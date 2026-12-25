@@ -22,7 +22,7 @@ Get-Content "$env:ProgramData\Windhawk\Engine\ModsWritable\mod-storage\metrology
 
 `smoke.ps1` has already copied `layout.json` to a backup beside it. If a step
 below damages the layout, close Start, copy the backup over
-`%LOCALAPPDATA%\MetrologyStartMenu\layout.json` and deploy again.
+`<mod storage>\<SID>\data\layout.json` and deploy again.
 
 
 ## 1. Opening (1 min)
@@ -349,7 +349,9 @@ below damages the layout, close Start, copy the backup over
 - [ ] With Windows' Animation effects off (Settings > Accessibility >
       Visual effects), the jump grid only fades, with no zoom.
 - [ ] Click the hamburger button. The list slides away and Start narrows;
-      click it again and the list slides back.
+      click it again and the list slides back. Windows' own All apps option
+      in Settings > Personalization > Start does not change, and changing it
+      there does not show or hide the list.
 - [ ] Type in the "Type here to search" box. The list filters as you type,
       and Enter launches the first match.
 - [ ] Open Start and just start typing. Windows' search opens, centered

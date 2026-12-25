@@ -74,7 +74,10 @@ Run tests, Tail mod log.
     deploys; turn it on once on a dev machine. Wh_Log output is lost unless
     Windhawk's log viewer is open, hence the file. It moves to `.log.old`
     once it passes 4MB (`RotateLog`).
-- The user's layout is `%LOCALAPPDATA%\MetrologyStartMenu\layout.json`.
+- The user's layout and caches are in the data folder,
+  `C:\ProgramData\Windhawk\Engine\ModsWritable\mod-storage\metrology-start-menu\<SID>\data`
+  (`LayoutPath`), beside the logs. Versions before 1.0.4 used
+  `%LOCALAPPDATA%\MetrologyStartMenu`, which `MoveOldData` moves from once.
 - Mod settings are in the `==WindhawkModSettings==` block and stored under
   the mod's registry key in `Settings`, which `install.ps1` never touches, so
   they survive a redeploy. A deploy writes no defaults either, and Windhawk
@@ -109,11 +112,10 @@ registry storage (`ReadOldSettings`). Tiles per group is layout.json's
 `cells`, which always held the old setting's value, so only a layout saved
 before `cells` existed takes it.
 
-Windows' own All apps option is the one setting kept in two places:
-`ReconcileAllApps` keeps the hamburger button in step with it, and the
-button also writes it. A layout saved before the mod followed that option
-keeps its choice and writes it to Windows, and Windows' value wins on first
-sight only when there is no layout yet.
+Windows' own All apps option (`ShowAllAppsSection`) is not followed: the
+hamburger button's choice lives only in layout.json's `allApps`. The mod
+used to read and write Windows' value, which the windhawk-mods review
+refused, as the write outlived the mod (#134).
 
 ## Design rules
 

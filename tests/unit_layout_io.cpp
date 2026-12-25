@@ -611,22 +611,20 @@ TEST(LayoutJson_TileShadeKeyAndMigrations) {
 
 
 // ALL APPS KEY TEST
-// Checks that Windows' All apps option is read as last seen, and that a
-// hamburger choice saved before it counts as chosen only without it.
+// Checks that the hamburger's choice round-trips, and that the old
+// allAppsWindows key, from when Start followed Windows' option, is dropped.
 TEST(LayoutFromJson_AllAppsKeys) {
     int cells = 0;
-    std::optional<Layout> chosen = LayoutFromJson("{\"allApps\":true}", cells);
-    CHECK(chosen && chosen->allAppsChosen && chosen->allAppsSeen == -1);
-    std::optional<Layout> seen = LayoutFromJson(
-        "{\"allApps\":true,\"allAppsWindows\":false}", cells);
-    CHECK(seen && !seen->allAppsChosen && seen->allAppsSeen == 0);
-    if (seen) {
-        CHECK(LayoutToJson(*seen, cells).find(
-                  "\"allApps\":true,\"allAppsWindows\":false,") !=
-              std::string::npos);
+    std::optional<Layout> hidden = LayoutFromJson(
+        "{\"allApps\":false,\"allAppsWindows\":true}", cells);
+    CHECK(hidden && !hidden->allApps);
+    if (hidden) {
+        std::string json = LayoutToJson(*hidden, cells);
+        CHECK(json.find("\"allApps\":false") != std::string::npos);
+        CHECK(json.find("allAppsWindows") == std::string::npos);
     }
     std::optional<Layout> none = LayoutFromJson("{}", cells);
-    CHECK(none && !none->allAppsChosen && none->allAppsSeen == -1);
+    CHECK(none && none->allApps);
 }
 
 
@@ -1050,4 +1048,36 @@ TEST(LayoutJson_RetiredOpenAnimationKey) {
         CHECK_EQ(out, want);
         CHECK(out.find("openAnimation") == std::string::npos);
     }
+}
+
+
+// OLD DATA MOVE TEST
+// Checks that MoveOldData moves layout.json and a website icon from the old
+// %LOCALAPPDATA% folder, pointing the icon's saved URI at its new place, and
+// removes the old caches and the folder once empty.
+TEST(MoveOldData_MovesLayoutAndIcons) {
+    std::wstring old = g_test.temp + L"\\MetrologyStartMenu";
+    std::wstring dir = g_test.temp + L"\\moved-data";
+    CreateDirectoryW(old.c_str(), nullptr);
+    CreateDirectoryW((old + L"\\sites").c_str(), nullptr);
+    CreateDirectoryW((old + L"\\art").c_str(), nullptr);
+    CreateDirectoryW(dir.c_str(), nullptr);
+    CHECK(WriteBytes(old + L"\\sites\\icon.png", "png"));
+    CHECK(WriteBytes(old + L"\\art\\cover.jpg", "jpg"));
+    std::string oldUri = winrt::to_string(FileUri(old + L"\\sites\\icon.png"));
+    CHECK(WriteBytes(old + L"\\layout.json",
+                     "{\"siteIcon\":\"" + oldUri + "\"}"));
+
+    MoveOldData(dir);
+    std::string newUri = winrt::to_string(FileUri(dir + L"\\sites\\icon.png"));
+    CHECK_EQ(ReadBytes(dir + L"\\layout.json").value_or(""),
+             "{\"siteIcon\":\"" + newUri + "\"}");
+    CHECK_EQ(ReadBytes(dir + L"\\sites\\icon.png").value_or(""), "png");
+    CHECK(GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES);
+
+    // A second run, with nothing left to move, changes nothing.
+    MoveOldData(dir);
+    CHECK_EQ(ReadBytes(dir + L"\\layout.json").value_or(""),
+             "{\"siteIcon\":\"" + newUri + "\"}");
+    RemoveTree(dir);
 }
