@@ -225,12 +225,9 @@ below damages the layout, close Start, copy the backup over
       widen and their tiles reflow at once. Pick 3 again: every tile is back
       exactly where it was. Pick 4 and press Cancel: same. Pick 4 and press
       OK: groups stay 8 cells after Start is closed and opened.
-- [ ] After updating from 0.18.0 or earlier: live tiles keep the animation
-      and groups keep the width the old Windhawk settings had.
 - [ ] Windhawk's Settings tab shows the Live tiles, Dimensions, Start
       position and Full screen mode sections, and no Live tile animation or
-      Tiles per group. Values set before the sections existed, such as a
-      fixed Start position, still apply before the page is saved.
+      Tiles per group.
 - [ ] After updating, with no font size or weight saved on the Settings
       tab: tile names, live faces and the All apps list look exactly as
       before, and group names only a size larger (14px, was 13), rows and

@@ -83,8 +83,7 @@ Run tests, Tail mod log.
     once it passes 4MB (`RotateLog`).
 - The user's layout and caches are in the data folder,
   `C:\ProgramData\Windhawk\Engine\ModsWritable\mod-storage\metrology-start-menu\<SID>\data`
-  (`LayoutPath`), beside the logs. Versions before 1.0.4 used
-  `%LOCALAPPDATA%\MetrologyStartMenu`, which `MoveOldData` moves from once.
+  (`LayoutPath`), beside the logs.
 - Mod settings are in the `==WindhawkModSettings==` block and stored under
   the mod's registry key in `Settings`, which `install.ps1` never touches, so
   they survive a redeploy. A deploy writes no defaults either, and Windhawk
@@ -95,15 +94,11 @@ Run tests, Tail mod log.
   1.7.3, so 2.0-only annotations such as `$min` go behind `#! ` markers.
 - The settings are in sections, Windhawk's nested settings: `liveTiles`,
   `dimensions`, `position`, `fullScreenMode` and `troubleshooting`, each value stored as
-  `section.key`, such as `liveTiles.flipSeconds`. Values set before the
-  sections existed are stored under the bare key. `LoadSettings` reads the
-  bare keys straight from the registry (`StoredSetting`) until any nested
-  name is stored (`SectionedSettingsStored`, `PickSettingName`), then reads
-  only nested names, so after its first save the settings page alone
-  decides: the page may store only values changed from their defaults, and
-  a bare key read per value would then keep beating a default picked there.
-  The full screen section is not `fullScreen`, which is still stored as an
-  old string value.
+  `section.key`, such as `liveTiles.flipSeconds`. The mod reads its
+  settings only through `Wh_Get*Setting`, never Windhawk's registry key,
+  which the catalog review called an internal detail (#9244). The full
+  screen section is not `fullScreen`, which a dev machine may still store
+  as an old string value.
 
 ## Settings that Start also changes
 
@@ -113,11 +108,8 @@ home: what Start sets lives only in layout.json, never also on the Windhawk
 settings page. The group column count, theme, tile style, background,
 background picture, icon style, full screen mode, live tile animation and
 tiles per group left the settings page for this reason (#103); give a new
-one the same treatment. A layout.json missing any of them takes the old
-Windhawk value once (`MigrateSettings`), read straight from Windhawk's
-registry storage (`ReadOldSettings`). Tiles per group is layout.json's
-`cells`, which always held the old setting's value, so only a layout saved
-before `cells` existed takes it.
+one the same treatment. A layout.json missing any of them takes its
+default; the first catalog release had no users to migrate.
 
 Windows' own All apps option (`ShowAllAppsSection`) is not followed: the
 hamburger button's choice lives only in layout.json's `allApps`. The mod
@@ -376,7 +368,3 @@ update breaks something.
 - The Wallpaper background ignores a picture's EXIF orientation, and
   Windows Spotlight on the desktop was never tried: `IDesktopWallpaper`
   may give no file for it, which shows as the solid background color.
-- Values set on the Windhawk settings page before it had sections still
-  apply, but the page shows their defaults. Its first save, of any change,
-  makes every value the page's own, so the others fall back to the defaults
-  it showed: re-enter them before that save.

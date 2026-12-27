@@ -398,10 +398,8 @@ differ from their default:
 group (`groupCells`, saved as `cells`) and background picture they live in
 layout.json alone (CLAUDE.md, "Settings
 that Start also changes"). `LayoutFromJson` marks each one the file lacks
-in `unset`, ignoring the `*Setting` last-seen keys older versions wrote,
-and `MigrateSettings` fills those once from the old Windhawk values
-(`ReadOldSettings`, `CopyOldSettings`); `LoadLayout`, `EnsureLayout` and
-`Inject` call it. The All apps choice is the mod's own, in `allApps`;
+in `unset`, which takes its default, and which `ImportLayout`'s Replace
+fills from the current layout. The All apps choice is the mod's own, in `allApps`;
 Windows' `ShowAllAppsSection` is neither read nor written (#134).
 
 
@@ -889,7 +887,7 @@ commands and how to verify a deploy.
 | What a website tile reads | `ReadWebsite` |
 | Customize Start or Customize tile rows | `ShowCustomizeStart`, `FillTileRows` |
 | Fields saved in `layout.json` | `Tile`/`Group`/`Layout`, `LayoutToJson`/`LayoutFromJson`, `TileToJson`/`TileFromJson` |
-| An appearance choice, or its migration | `kChoices`, `MigrateSettings` |
+| An appearance choice | `kChoices` |
 | Colours, backdrop and frame | `ApplyTheme`, `SwitchBackdrop`, `RoundFrame` |
 | Where Start sits | `ChoosePlacement`, `ApplyPlacement` |
 | Where the mod attaches to Start | `FindFrameRoot`, `Inject` |
