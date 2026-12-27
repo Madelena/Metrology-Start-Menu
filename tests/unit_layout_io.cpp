@@ -707,133 +707,24 @@ TEST(LayoutJson_TileBackplateKey) {
 }
 
 
-// OLD SETTINGS MIGRATION TEST
-// Checks that LayoutFromJson marks each choice layout.json lacks, older
-// layouts' last-seen *Setting keys ignored, and that CopyOldSettings copies
-// old Windhawk values into those alone, once.
-TEST(CopyOldSettings_FillsOnlyMissingChoices) {
-    OldSettings old;
-    old.columns = 4;
-    old.cells = 8;
-    old.choices = {kDark, kFluent, kMica, kFullScreen, kGlassIcons, kAnimFlip};
-    old.picture = L"C:\\Old\\bg.jpg";
-
+// MISSING CHOICES TEST
+// Checks that LayoutFromJson marks each choice layout.json lacks, for
+// ImportLayout to keep the current one, and none of those it holds.
+TEST(LayoutFromJson_MarksMissingChoices) {
     int cells = 0;
     std::optional<Layout> sparse = LayoutFromJson(
-        "{\"theme\":\"light\",\"themeSetting\":\"dark\","
-        "\"columnsSetting\":3,\"backgroundPictureSetting\":\"\"}", cells);
-    CHECK(sparse.has_value());
-    if (!sparse) return;
-    CHECK_EQ(sparse->unset, kUnsetAll & ~1 & ~kUnsetPicture);
-    CHECK(CopyOldSettings(*sparse, old));
-    CHECK_EQ(sparse->columns, 4);
-    CHECK_EQ(sparse->theme, (int)kLight);
-    CHECK_EQ(sparse->tileStyle, (int)kFluent);
-    CHECK_EQ(sparse->background, (int)kMica);
-    CHECK_EQ(sparse->fullScreen, (int)kFullScreen);
-    CHECK_EQ(sparse->iconStyle, (int)kGlassIcons);
-    CHECK_EQ(sparse->tileAnimation, (int)kAnimFlip);
-    CHECK_EQ(sparse->groupCells, 8);
-    CHECK_EQ(sparse->picture, L"");
-    CHECK_EQ(sparse->unset, 0);
-    // Once copied, nothing is marked, so a second copy changes nothing.
-    sparse->columns = 1;
-    CHECK(!CopyOldSettings(*sparse, old));
-    CHECK_EQ(sparse->columns, 1);
+        "{\"theme\":\"light\",\"backgroundPicture\":\"\"}", cells);
+    CHECK(sparse && sparse->unset == (kUnsetAll & ~1 & ~kUnsetPicture));
+    CHECK(sparse && sparse->theme == (int)kLight);
 
-    // A layout with every choice, as the mod saves it, keeps them all.
-    std::optional<Layout> full =
-        LayoutFromJson(OneGroupJson(""), cells);
+    // A layout with every choice, as the mod saves it, has none marked.
+    std::optional<Layout> full = LayoutFromJson(OneGroupJson(""), cells);
     CHECK(full && full->unset == 0);
-    if (full) {
-        CHECK(!CopyOldSettings(*full, old));
-        CHECK_EQ(full->columns, 2);
-        CHECK_EQ(full->theme, (int)kAutomatic);
-        CHECK_EQ(full->tileAnimation, (int)kAnimSlide);
-        CHECK_EQ(full->groupCells, 6);
-    }
 
-    // A layout saved before Live tile animation moved into it, as the mod
-    // saved it then: cells already held the old Tiles per group.
-    std::string older = OneGroupJson("");
-    older.replace(older.find("\"liveTileAnimation\":\"slide\","), 28, "");
-    older.replace(older.find("\"cells\":6"), 9, "\"cells\":8");
-    std::optional<Layout> before = LayoutFromJson(older, cells);
-    CHECK(before && before->unset == 1 << kAnimationChoice);
-    CHECK_EQ(cells, 8);
-    if (before) {
-        CHECK_EQ(before->groupCells, 8);
-        CHECK(CopyOldSettings(*before, old));
-        CHECK_EQ(before->tileAnimation, (int)kAnimFlip);
-        CHECK_EQ(before->groupCells, 8);
-    }
-
-    // No layout keys and no old values: defaults stay, and nothing to save.
+    // A layout with no keys has every choice marked, each at its default.
     std::optional<Layout> empty = LayoutFromJson("{}", cells);
     CHECK(empty && empty->unset == kUnsetAll);
-    if (empty) {
-        CHECK(!CopyOldSettings(*empty, OldSettings()));
-        CHECK_EQ(empty->columns, 2);
-        CHECK_EQ(empty->unset, 0);
-        empty->unset = kUnsetAll;
-        CHECK(CopyOldSettings(*empty, old));
-        CHECK_EQ(empty->picture, L"C:\\Old\\bg.jpg");
-        CHECK_EQ(empty->theme, (int)kDark);
-        CHECK_EQ(empty->groupCells, 8);
-    }
-}
-
-
-// TEST SETTING STORER
-// Stores `value` as setting `name` in the tests' own Windhawk settings key
-// (kTestSettingsKey), a number as a DWORD and text as a string.
-static void StoreTestSetting(wchar_t const* name, std::variant<DWORD, std::wstring> value) {
-    if (auto const* n = std::get_if<DWORD>(&value)) {
-        RegSetKeyValueW(g_settingsRoot, g_settingsKey.c_str(), name, REG_DWORD,
-                        n, sizeof(*n));
-    } else {
-        auto const& text = std::get<std::wstring>(value);
-        RegSetKeyValueW(g_settingsRoot, g_settingsKey.c_str(), name, REG_SZ,
-                        text.c_str(), (DWORD)((text.size() + 1) * sizeof(wchar_t)));
-    }
-}
-
-
-// TEST SETTINGS CLEARER
-// Clears every setting StoreTestSetting stored, with the key.
-static void ClearTestSettings() {
-    RegDeleteTreeW(HKEY_CURRENT_USER, kTestSettingsKey);
-}
-
-
-// STORED SETTING READ TEST
-// Checks that StoredSetting reads text and numbers as stored and tells a
-// missing value from an empty or 0 one, and that ReadOldSettings reads the
-// two settings Live tile animation and Tiles per group replaced.
-TEST(StoredSetting_ReadsOnlyWhatIsStored) {
-    ClearTestSettings();
-    CHECK(!StoredSetting(L"flipSeconds"));
-    OldSettings none = ReadOldSettings();
-    CHECK_EQ(none.cells, 0);
-    CHECK_EQ(none.choices[kAnimationChoice], -1);
-
-    StoreTestSetting(L"flipSeconds", DWORD(15));
-    StoreTestSetting(L"edgePadding", DWORD(0));
-    StoreTestSetting(L"startPosition", L"fixed");
-    StoreTestSetting(L"blank", L"");
-    StoreTestSetting(L"liveTileAnimation", L"flip");
-    StoreTestSetting(L"mediumTilesAcross", L"4");
-    CHECK_EQ(StoredSetting(L"flipSeconds").value_or(L"?"), L"15");
-    CHECK_EQ(StoredSetting(L"edgePadding").value_or(L"?"), L"0");
-    CHECK_EQ(StoredSetting(L"startPosition").value_or(L"?"), L"fixed");
-    CHECK_EQ(StoredSetting(L"blank").value_or(L"?"), L"");
-    CHECK(!StoredSetting(L"liveTiles.flipSeconds"));
-    OldSettings old = ReadOldSettings();
-    CHECK_EQ(old.cells, 8);
-    CHECK_EQ(old.choices[kAnimationChoice], (int)kAnimFlip);
-    StoreTestSetting(L"mediumTilesAcross", L"3");
-    CHECK_EQ(ReadOldSettings().cells, 6);
-    ClearTestSettings();
+    CHECK(empty && empty->columns == 2 && empty->groupCells == 6);
 }
 
 
@@ -899,47 +790,6 @@ TEST(LoadLayout_AbsentAndLoaded) {
     SaveLayout();
     CHECK(ReadBytes(box.path).value_or("").find("Renamed") != std::string::npos);
     CHECK(!FileExists(box.path + L".part"));
-}
-
-
-// MOVED SETTINGS LOAD TEST
-// Checks that LoadLayout copies the old Live tile animation and Tiles per
-// group into a layout saved without them and saves them, reflowing its tiles
-// into a copied width, while a layout's own cells are kept.
-TEST(LoadLayout_MigratesMovedSettings) {
-    LayoutSandbox box;
-    ClearTestSettings();
-    StoreTestSetting(L"liveTileAnimation", L"flip");
-    StoreTestSetting(L"mediumTilesAcross", L"4");
-    // As saved before Live tile animation moved into layout.json.
-    std::string text = ReadFixture(L"layout-minimal.json");
-    text.replace(text.find("\"liveTileAnimation\":\"slide\","), 28, "");
-    CHECK(WriteBytes(box.path, text));
-    CHECK(LoadLayout() == LayoutLoad::Loaded);
-    CHECK_EQ(g_layout.tileAnimation, (int)kAnimFlip);
-    CHECK_EQ(g_layout.groupCells, 6);
-    CHECK_EQ(g_grid.cells, 6);
-    std::string saved = ReadBytes(box.path).value_or("");
-    CHECK(saved.find("\"liveTileAnimation\":\"flip\"") != std::string::npos);
-    CHECK(saved.find("\"cells\":6") != std::string::npos);
-
-    // Saved before cells were: 6 across, then reflowed into the old 8.
-    g_layout = Layout();
-    g_layoutLoaded = false;
-    std::string older = text;
-    older.replace(older.find("\"cells\":6,"), 10, "");
-    CHECK(WriteBytes(box.path, older));
-    CHECK(LoadLayout() == LayoutLoad::Loaded);
-    CHECK_EQ(g_layout.groupCells, 8);
-    CHECK_EQ(g_grid.cells, 8);
-    // The Small tile below the Medium one moves up beside it.
-    CHECK(g_layout.groups.size() == 1 && g_layout.groups[0].tiles.size() == 3);
-    if (g_layout.groups.size() == 1 && g_layout.groups[0].tiles.size() == 3) {
-        CHECK_EQ(g_layout.groups[0].tiles[2].row, 0);
-    }
-    CHECK(ReadBytes(box.path).value_or("").find("\"cells\":8") !=
-          std::string::npos);
-    ClearTestSettings();
 }
 
 
@@ -1048,36 +898,4 @@ TEST(LayoutJson_RetiredOpenAnimationKey) {
         CHECK_EQ(out, want);
         CHECK(out.find("openAnimation") == std::string::npos);
     }
-}
-
-
-// OLD DATA MOVE TEST
-// Checks that MoveOldData moves layout.json and a website icon from the old
-// %LOCALAPPDATA% folder, pointing the icon's saved URI at its new place, and
-// removes the old caches and the folder once empty.
-TEST(MoveOldData_MovesLayoutAndIcons) {
-    std::wstring old = g_test.temp + L"\\MetrologyStartMenu";
-    std::wstring dir = g_test.temp + L"\\moved-data";
-    CreateDirectoryW(old.c_str(), nullptr);
-    CreateDirectoryW((old + L"\\sites").c_str(), nullptr);
-    CreateDirectoryW((old + L"\\art").c_str(), nullptr);
-    CreateDirectoryW(dir.c_str(), nullptr);
-    CHECK(WriteBytes(old + L"\\sites\\icon.png", "png"));
-    CHECK(WriteBytes(old + L"\\art\\cover.jpg", "jpg"));
-    std::string oldUri = winrt::to_string(FileUri(old + L"\\sites\\icon.png"));
-    CHECK(WriteBytes(old + L"\\layout.json",
-                     "{\"siteIcon\":\"" + oldUri + "\"}"));
-
-    MoveOldData(dir);
-    std::string newUri = winrt::to_string(FileUri(dir + L"\\sites\\icon.png"));
-    CHECK_EQ(ReadBytes(dir + L"\\layout.json").value_or(""),
-             "{\"siteIcon\":\"" + newUri + "\"}");
-    CHECK_EQ(ReadBytes(dir + L"\\sites\\icon.png").value_or(""), "png");
-    CHECK(GetFileAttributesW(old.c_str()) == INVALID_FILE_ATTRIBUTES);
-
-    // A second run, with nothing left to move, changes nothing.
-    MoveOldData(dir);
-    CHECK_EQ(ReadBytes(dir + L"\\layout.json").value_or(""),
-             "{\"siteIcon\":\"" + newUri + "\"}");
-    RemoveTree(dir);
 }
