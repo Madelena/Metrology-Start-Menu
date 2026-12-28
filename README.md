@@ -9,6 +9,16 @@ A faithful re-creation of the Windows 10 style Start menu with Live Tiles, made 
 > 
 > If you like this project, please consider supporting its maintenance by [sponsoring me](https://github.com/sponsors/Madelena) and [keeping my Claude well fed](https://ko-fi.com/Madelena)!
 
+## Install
+
+1. Install [Windhawk](https://windhawk.net), if you don't have it yet.
+2. In Windhawk, open **Explore** and search for [Metrology Start Menu](https://windhawk.net/mods/metrology-start-menu).
+3. Select **Details**, then **Install**, and accept the prompt.
+4. Open Start, and choose where your tiles come from: the apps pinned in Windows 11, tile groups from Windows 10, a Metrology layout file, or the "Life at a glance" template.
+5. Make it yours: right-click an empty part of the tile area and choose **Customize...**.
+
+To go back to the Windows 11 Start menu, turn the mod off in Windhawk.
+
 ## Features
 
 ### 🧱 Menu layout
